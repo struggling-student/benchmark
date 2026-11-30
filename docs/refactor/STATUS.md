@@ -71,7 +71,7 @@ Store changes no single WP owns; done by the manager once their inputs have merg
   `run.yaml` `engine.build` from `Engine.describe()["build"]` + `build_block(cell)` instead of `null` +
   `build_not_recorded`; the adapter's `amx_expected(cell)` (ADR-030 refines ADR-012) used by the store; vLLM:
   `VllmEngine.resolve_model_path(plan)` and `engine.patch_records` into `store._engine_block` (WP-3.3).
-- I-2 (after Phase 4): wire the Phase 4 monitors into `execute_cell` through the ADR-031 lifecycle. Notes from the
+- I-2 (after Phase 4; running in `refactor/i-2-monitor-wiring`, `../benchmark-wt/i-2`): wire the Phase 4 monitors into `execute_cell` through the ADR-031 lifecycle. Notes from the
   reports: split `"code: message"` warnings into `{code, message, fields}`; fill `summary.power.idle_baseline` from
   the campaign's `idle/` run (`measure_idle_baseline`, WP-4.2); call `PlacementMonitor.on_done(n)` at `done n` (duck-typed,
   else the last request has no after-run snapshot); set `expect_engine_report=True` and `wrapper_argv` for TinyLlama.c;
