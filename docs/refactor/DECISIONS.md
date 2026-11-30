@@ -425,7 +425,7 @@ the repository (brief §12.4), under `${BENCH_CACHE:-~/.cache/bench}` unless ove
 *Consequences.* Builds and models are found the same way on the laptop and on the cluster (`configs/cluster/*.env` sets
 the roots, WP-6.2). Two parallel WPs never invent their own paths.
 
-### ADR-028 — vLLM adapter and driver details — **proposed** (WP-3.3, for the manager to confirm)
+### ADR-028 — vLLM adapter and driver details — **accepted** (WP-3.3; manager, 2026-11-30)
 
 *Context.* ADR-004, ADR-007, ADR-009 and ADR-026 fix the engine API, the variants, the KV dtype and where builds live. Writing the
 adapter and the driver needed a few more choices; none changes a contract (`drivers/README.md`, `docs/results-format.md`).
