@@ -291,7 +291,7 @@ def collect_metadata(
     # Distribution spelling is fixed for these common packages, independent of imports.
     software_versions = {
         "python": platform.python_version(),
-        "llm_bench": __version__,
+        "bench": __version__,
         "vllm": _package_version("vllm"),
         "llamacpp": backend_version if config.backend == "llamacpp" else None,
         "torch": _package_version("torch"),

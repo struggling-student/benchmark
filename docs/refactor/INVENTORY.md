@@ -43,30 +43,30 @@ Verdicts: **keep** = move as is. **adapt** = new path plus changes. **delete** =
 
 | old path | role | verdict | new path | notes |
 |---|---|---|---|---|
-| `.gitignore` | ignore rules | adapt | `.gitignore` | `configs/cluster/*.env` (line 13) also swallows `cresco8.example.env`, so add `!configs/cluster/*.example.env`; replace `!configs/cluster/sapienza.example.env` (line 14). `results/*` (line 29) contradicts §7, so keep only `results/_local/` ignored. Drop `models/` ignore ambiguity. Add `*.csv.gz` handling only if LFS is chosen. |
-| `README.md` | badge/banner README for the old GPU+CPU project | history | `docs/history/old-README.md`; new `README.md` written in Phase 7 | Describes GPU, Docker, `sapienza.env`, `llm-bench`, "10 literature workloads". All obsolete. |
-| `assets/banner.svg` | 1200x320 README banner "LLM Inference Benchmark" | delete | none | Describes the old project; only referenced by README line 3. |
+| `.gitignore` | ignore rules | adapt | `.gitignore` | `configs/cluster/*.env` (line 13) also swallows `cresco8.example.env`, so add `!configs/cluster/*.example.env`; replace `!configs/cluster/sapienza.example.env` (line 14). `results/*` (line 29) contradicts §7, so keep only `results/_local/` ignored. Drop `models/` ignore ambiguity. Add `*.csv.gz` handling only if LFS is chosen. — done (WP-1.0) |
+| `README.md` | badge/banner README for the old GPU+CPU project | history | `docs/history/old-README.md`; new `README.md` written in Phase 7 | Describes GPU, Docker, `sapienza.env`, `llm-bench`, "10 literature workloads". All obsolete. — done (WP-1.0) |
+| `assets/banner.svg` | 1200x320 README banner "LLM Inference Benchmark" | delete | none | Describes the old project; only referenced by README line 3. — done (WP-1.0) |
 | `configs/cluster/sapienza.example.env` | sourced-shell cluster env template (72 lines) | adapt | `configs/cluster/cresco8.example.env` | Wrong cluster name. Contains GPU/CUDA, Docker image, `SLURM_GPU_REQUEST` vars. Lacks `BF16_FLAT_*` vars that scripts need (`scripts/run_cresco8_bf16_flat_campaign.sh:19-23`). See §8, §12. |
 | `configs/models/llama32_1b.yaml` | model manifest, 1B | adapt | `configs/models/llama-3.2-1b.yaml` | `model_revision: null` (line 5); variants `bf16`, `f16`, `q8_0`, `q4_k_m`. Needs pinned revision, f32/q8_0 per §2.2, key rename. |
 | `configs/models/llama31_8b.yaml` | model manifest, 8B | adapt | `configs/models/llama-3.1-8b.yaml` | Same; has no `bf16` llamacpp GGUF entry (lines 10-14, vLLM only). |
 | (missing) | none | new | `configs/models/llama-3.1-70b.yaml` | No 70B manifest exists. |
 | `configs/profiles/llamacpp_cpu_amx_hbm_flat.yaml` | llama.cpp AMX, flat HBM, 112 threads, interleave, `load_mode: none` | adapt | `configs/engines/llamacpp.yaml` + `configs/placements/{hbm,ddr}-{1s,2s}.yaml` | Split engine settings from placement. Hard-coded `thread_count: 112` (lines 17-18), `parallel_slots: 8`, `port: 8080`. |
 | `configs/profiles/vllm_cpu_amx_hbm_flat.yaml` | vLLM CPU AMX flat HBM, TP=2, `memory_binding: hbm` | adapt | `configs/engines/vllm.yaml` (+ `vllm-hbm.yaml`) | `tensor_parallel_size: 2` (line 14), `vllm_cpu_kvcache_space_gib: 8` (16), `vllm_cpu_omp_threads_bind: auto` (17), `num_reserved_cpu: 1` (18). `omp_threads_bind: auto` conflicts with brief §6.3 (explicit binding). |
-| `configs/profiles/llamacpp_cpu_avx512_hbm_flat.yaml` | same, AVX-512 pinned | delete | none | The brief has no ISA-pinning treatment (§2.3). The mechanism is documented in §7 below. |
-| `configs/profiles/llamacpp_cpu_amx_hbm_cache.yaml`, `llamacpp_cpu_avx512_hbm_cache.yaml` | cache-mode llama.cpp | delete | none | Cache mode is outside the matrix (§2.4). The measurement comments (lines 22-32) are duplicated in the investigation doc. |
-| `configs/profiles/vllm_cpu_amx_hbm_cache.yaml`, `vllm_cpu_avx512_hbm_cache.yaml`, `vllm_cpu_avx512_hbm_flat.yaml` | vLLM CPU variants | delete | none | Same reason (cache mode, ISA pinning). |
-| `configs/profiles/llamacpp_cpu.yaml`, `llamacpp_cpu_avx2.yaml`, `llamacpp_cpu_avx512.yaml` | generic 16-thread CPU baselines | delete | none | `thread_count: 16`, `cpu_mask: "0xffff"`, `numa_policy: isolate` (lines 11-14), `system_memory`; AVX2 is not in the matrix. |
-| `configs/profiles/llamacpp_cuda.yaml`, `vllm_gpu.yaml` | GPU profiles | delete | none | GPU is out of scope (§1.2). |
-| `configs/workloads/fixed_{32_32,128_32,256_32,512_32,1024_32,128_128,512_8,512_128,1024_128}.yaml` (9 files) | literature batch shapes, `number_of_prompts: 128`, 3 reps, 1 warm-up | history | `docs/history/fixed-workloads/` | Brief §5.2. Batch of 128 prompts, not single-request. The token shapes themselves can be re-expressed as batch-1 shapes in the new suites (e.g. 128/128, 512/128 are not in the new suites). |
-| `configs/workloads/fixed_30000_10000.yaml` | the only single-prompt fixed workload (`number_of_prompts: 1`) | history | `docs/history/fixed-workloads/` | It is already single-request (30000 in / 10000 out). It is not in the new suites. Candidate single-request use for a decision. |
-| `docs/01_CLUSTER_PREREQUISITES.md` | Slurm/GPU/CUDA/modules discovery guide (217 lines) | history | `docs/history/01_cluster_prerequisites.md` | Written for "an empty Sapienza cluster account" (line 3), GPU-oriented. Step 3a (lines 112-130) has valid CPU/NUMA discovery advice, to be folded into `docs/hardware.md`. |
+| `configs/profiles/llamacpp_cpu_avx512_hbm_flat.yaml` | same, AVX-512 pinned | delete | none | The brief has no ISA-pinning treatment (§2.3). The mechanism is documented in §7 below. — done (WP-1.0) |
+| `configs/profiles/llamacpp_cpu_amx_hbm_cache.yaml`, `llamacpp_cpu_avx512_hbm_cache.yaml` | cache-mode llama.cpp | delete | none | Cache mode is outside the matrix (§2.4). The measurement comments (lines 22-32) are duplicated in the investigation doc. — done (WP-1.0) |
+| `configs/profiles/vllm_cpu_amx_hbm_cache.yaml`, `vllm_cpu_avx512_hbm_cache.yaml`, `vllm_cpu_avx512_hbm_flat.yaml` | vLLM CPU variants | delete | none | Same reason (cache mode, ISA pinning). — done (WP-1.0) |
+| `configs/profiles/llamacpp_cpu.yaml`, `llamacpp_cpu_avx2.yaml`, `llamacpp_cpu_avx512.yaml` | generic 16-thread CPU baselines | delete | none | `thread_count: 16`, `cpu_mask: "0xffff"`, `numa_policy: isolate` (lines 11-14), `system_memory`; AVX2 is not in the matrix. — done (WP-1.0) |
+| `configs/profiles/llamacpp_cuda.yaml`, `vllm_gpu.yaml` | GPU profiles | delete | none | GPU is out of scope (§1.2). — done (WP-1.0) |
+| `configs/workloads/fixed_{32_32,128_32,256_32,512_32,1024_32,128_128,512_8,512_128,1024_128}.yaml` (9 files) | literature batch shapes, `number_of_prompts: 128`, 3 reps, 1 warm-up | history | `docs/history/fixed-workloads/` | Brief §5.2. Batch of 128 prompts, not single-request. The token shapes themselves can be re-expressed as batch-1 shapes in the new suites (e.g. 128/128, 512/128 are not in the new suites). — done (WP-1.0) |
+| `configs/workloads/fixed_30000_10000.yaml` | the only single-prompt fixed workload (`number_of_prompts: 1`) | history | `docs/history/fixed-workloads/` | It is already single-request (30000 in / 10000 out). It is not in the new suites. Candidate single-request use for a decision. — done (WP-1.0) |
+| `docs/01_CLUSTER_PREREQUISITES.md` | Slurm/GPU/CUDA/modules discovery guide (217 lines) | history | `docs/history/01_cluster_prerequisites.md` | Written for "an empty Sapienza cluster account" (line 3), GPU-oriented. Step 3a (lines 112-130) has valid CPU/NUMA discovery advice, to be folded into `docs/hardware.md`. — done (WP-1.0; file name kept upper-case) |
 | `docs/02_ENVIRONMENT_AND_MODEL_SETUP.md` | venv, providers, HF access, GGUF prep (176 lines) | adapt | `docs/setup.md` | Provider/Docker sections go. The "Prepare GGUF variants" part (118-151) is a good base. |
 | `docs/03_RUNNING_THE_BENCHMARKS.md` | composition, profiles, result dir (241 lines) | adapt | `docs/running.md` (the rest to `docs/history/`) | Mostly describes the old layout. Valid: flat binding contract (44-58), result dir (207-228) as history. |
-| `docs/04_METRICS_AND_RESULTS.md` | schema 2.0 metrics (93 lines) | history | `docs/history/04_metrics_and_results.md` | Replaced by `docs/metrics.md` and `docs/results-format.md`. |
-| `docs/05_CPU_HBM_ROADMAP.md` | CPU-HBM roadmap (96 lines) | history | `docs/history/05_cpu_hbm_roadmap.md` | Platform notes (lines 69-76) feed `docs/hardware.md`. |
-| `docs/06_LITERATURE_RESULTS.md` | published baselines per fixed workload (292 lines) | history | `docs/history/06_literature_results.md` | Brief §5.2 explicit. `tests/test_config.py:71-76` reads it, so it needs a test change. |
+| `docs/04_METRICS_AND_RESULTS.md` | schema 2.0 metrics (93 lines) | history | `docs/history/04_metrics_and_results.md` | Replaced by `docs/metrics.md` and `docs/results-format.md`. — done (WP-1.0; file name kept upper-case) |
+| `docs/05_CPU_HBM_ROADMAP.md` | CPU-HBM roadmap (96 lines) | history | `docs/history/05_cpu_hbm_roadmap.md` | Platform notes (lines 69-76) feed `docs/hardware.md`. — done (WP-1.0; file name kept upper-case) |
+| `docs/06_LITERATURE_RESULTS.md` | published baselines per fixed workload (292 lines) | history | `docs/history/06_literature_results.md` | Brief §5.2 explicit. `tests/test_config.py:71-76` reads it, so it needs a test change. — done (WP-1.0; file name kept upper-case) |
 | `docs/README.md` | docs index | adapt | `docs/README.md` | Rewrite per brief §10. |
-| `docs/investigations/llamacpp-placement-instability.md` | placement investigation (249 lines) | history | `docs/history/investigations/llamacpp-placement-instability.md` | Conclusions fold into `docs/engines/llamacpp.md`. §10 below. Brief §6.1 says read before changing placement. |
+| `docs/investigations/llamacpp-placement-instability.md` | placement investigation (249 lines) | history | `docs/history/investigations/llamacpp-placement-instability.md` | Conclusions fold into `docs/engines/llamacpp.md`. §10 below. Brief §6.1 says read before changing placement. — done (WP-1.0) |
 | `docs/refactor/BRIEF.md` | the brief | keep | `docs/refactor/BRIEF.md` | |
 | `pyproject.toml` | packaging | adapt | `pyproject.toml` | §11. |
 | `results/.gitkeep` | keeps `results/` dir | keep | `results/.gitkeep` | `.gitignore` must change (see above). |
@@ -74,27 +74,27 @@ Verdicts: **keep** = move as is. **adapt** = new path plus changes. **delete** =
 | `scripts/create_venv.sh` | creates venv, prints nvidia-smi/nvcc, installs `-e` | adapt | `scripts/setup-venv.sh` | Drop NVIDIA/CUDA probes (33-44). |
 | `scripts/preflight_check.sh` | wraps `llm_bench.cli preflight` | delete | none (replaced by `bench check`) | |
 | `scripts/run_benchmark.sh` | wraps `llm_bench.cli run` | delete | none (replaced by `bench run`) | |
-| `scripts/submit_cresco8.sh` | sbatch wrapper with hard-coded repo, logs, partition, node | delete | none (replaced by `slurm/run-cell.sbatch` + env file) | Environment-variable lessons (lines 56-98) move to `docs/engines/*.md`. §8. |
-| `scripts/submit_cresco8_bf16_campaign.sh` | 10 workloads x 4 profiles sbatch loop | delete | none (replaced by `bench campaign`) | Old campaign script (brief §8 removal list). Submission-order lesson (lines 38-41) to docs. |
-| `scripts/run_cresco8_bf16_flat_campaign.sh` | resumable serial campaign on one node via tmux+ssh (260 lines) | delete | none (idea: resumable skip-completed = `completed_cell`, lines 69-83) | Old campaign script. The ISA attestation block (122-162) is worth re-implementing in `bench check`. |
+| `scripts/submit_cresco8.sh` | sbatch wrapper with hard-coded repo, logs, partition, node | delete | none (replaced by `slurm/run-cell.sbatch` + env file) | Environment-variable lessons (lines 56-98) move to `docs/engines/*.md`. §8. — done (WP-1.0) |
+| `scripts/submit_cresco8_bf16_campaign.sh` | 10 workloads x 4 profiles sbatch loop | delete | none (replaced by `bench campaign`) | Old campaign script (brief §8 removal list). Submission-order lesson (lines 38-41) to docs. — done (WP-1.0) |
+| `scripts/run_cresco8_bf16_flat_campaign.sh` | resumable serial campaign on one node via tmux+ssh (260 lines) | delete | none (idea: resumable skip-completed = `completed_cell`, lines 69-83) | Old campaign script. The ISA attestation block (122-162) is worth re-implementing in `bench check`. — done (WP-1.0) |
 | `slurm/benchmark.sbatch` | job script with ISA masking + attestation, then `run_benchmark.sh` | adapt | `slurm/run-cell.sbatch` | Hard-coded `/lpor1/...` paths (32, 59); `awk` parse of YAML (33-34). §8. |
-| `src/llm_bench/__init__.py` | `__version__` from `sapienza-llm-bench` | adapt | `src/bench/__init__.py` | Distribution name change. |
-| `src/llm_bench/api_client.py` | async OpenAI streaming text client | adapt (heavily) | `drivers/vllm_driver.py` (+ `src/bench/engines/vllm.py`) | Not token-ID, not per-token, not batch 1. §5. |
-| `src/llm_bench/backends.py` | `VllmAdapter`, `LlamaCppAdapter` command builders + validators | adapt | `src/bench/engines/{base,vllm,llamacpp}.py` | §7. |
-| `src/llm_bench/cli.py` | `validate`, `prepare-model`, `preflight`, `run`, `compare` | adapt | `src/bench/cli.py` | New subcommands: `prepare, build, plan, run, campaign, check`. `compare` goes (analysis is out of scope). Logger-name gotcha at lines 25-29. |
-| `src/llm_bench/config.py` | config dataclasses + YAML loaders (schema "2.0") | adapt | `src/bench/config.py` | 776 lines, GPU/Docker/serving fields; rewrite for the engines/models/workloads/placements/campaigns split. Strict field checking (`_strict`, 191) is worth keeping. |
-| `src/llm_bench/hardware.py` | lscpu flags, NUMA sysfs, Flat/Cache detection, symbolic binding | adapt | `src/bench/topology.py` | §2, §3. |
-| `src/llm_bench/logging_config.py` | global logging, `LLM_BENCH_LOG_LEVEL` | adapt | `src/bench/logging.py` (name `bench`) | Logger namespace `llm_bench` (line 27) and env var name rename. |
-| `src/llm_bench/measurements.py` | per-repetition `measurements.json` (schema 1.0) | delete | none (superseded by `requests.jsonl`) | Built on `results.NUMERIC_METRICS`. |
-| `src/llm_bench/metadata.py` | run provenance (`metadata.json` schema 1.0): git, host, lscpu, binary/container identity, GPUs | adapt | `src/bench/store.py` (run.yaml) + `src/bench/topology.py` | GPU code (lines 93-165) and Docker go. §4. |
-| `src/llm_bench/preparation.py` | HF snapshot + GGUF conversion + `artifact-manifest.json` | adapt | `src/bench/prepare.py` (not in the brief tree) + `scripts/prepare-models.sh` | §1. |
-| `src/llm_bench/providers.py` | native/docker/apptainer command wrappers, numactl, env | adapt | `src/bench/engines/*.py` (+ small `src/bench/launch.py`) | Docker goes (lines 250-307). §3, §7. |
-| `src/llm_bench/results.py` | schema 2.0 summary, parsers, normalization, two-run compare (1507 lines) | delete | none | Replaced by `store.py`, `metrics.py`, `checks.py`. Parts to port: `_percentile` idea (`api_client.py:15`), finite-JSON writer. |
-| `src/llm_bench/runner.py` | lifecycle: offline and API runners, cleanup | adapt (small parts) | `src/bench/engines/base.py` (`_stop_process`, `_wait_ready`), `src/bench/campaign.py` | Process-group kill (88-101) and health wait (298-320) are reusable. The rest is replaced. |
-| `src/llm_bench/telemetry.py` | psutil process, Docker, nvidia-smi, RAPL CSV sampler | adapt | `src/bench/monitor/process.py`, `monitor/rapl.py` | Drop Docker/NVIDIA (54-112, 146-168). §4. |
-| `src/llm_bench/workloads.py` | deterministic text prompts by decode/encode fixpoint | adapt | `src/bench/workloads.py` | Produces text, not token IDs. The brief needs token-ID manifests with SHA-256. |
+| `src/llm_bench/__init__.py` | `__version__` from `sapienza-llm-bench` | adapt | `src/bench/__init__.py` | Distribution name change. — renamed to src/bench (WP-1.0) |
+| `src/llm_bench/api_client.py` | async OpenAI streaming text client | adapt (heavily) | `drivers/vllm_driver.py` (+ `src/bench/engines/vllm.py`) | Not token-ID, not per-token, not batch 1. §5. — renamed to src/bench (WP-1.0) |
+| `src/llm_bench/backends.py` | `VllmAdapter`, `LlamaCppAdapter` command builders + validators | adapt | `src/bench/engines/{base,vllm,llamacpp}.py` | §7. — renamed to src/bench (WP-1.0) |
+| `src/llm_bench/cli.py` | `validate`, `prepare-model`, `preflight`, `run`, `compare` | adapt | `src/bench/cli.py` | New subcommands: `prepare, build, plan, run, campaign, check`. `compare` goes (analysis is out of scope). Logger-name gotcha at lines 25-29. — renamed to src/bench (WP-1.0) |
+| `src/llm_bench/config.py` | config dataclasses + YAML loaders (schema "2.0") | adapt | `src/bench/config.py` | 776 lines, GPU/Docker/serving fields; rewrite for the engines/models/workloads/placements/campaigns split. Strict field checking (`_strict`, 191) is worth keeping. — renamed to src/bench (WP-1.0) |
+| `src/llm_bench/hardware.py` | lscpu flags, NUMA sysfs, Flat/Cache detection, symbolic binding | adapt | `src/bench/topology.py` | §2, §3. — renamed to src/bench (WP-1.0) |
+| `src/llm_bench/logging_config.py` | global logging, `LLM_BENCH_LOG_LEVEL` | adapt | `src/bench/logging.py` (name `bench`) | Logger namespace `llm_bench` (line 27) and env var name rename. — renamed to src/bench (WP-1.0) |
+| `src/llm_bench/measurements.py` | per-repetition `measurements.json` (schema 1.0) | delete | none (superseded by `requests.jsonl`) | Built on `results.NUMERIC_METRICS`. — renamed to src/bench (WP-1.0) |
+| `src/llm_bench/metadata.py` | run provenance (`metadata.json` schema 1.0): git, host, lscpu, binary/container identity, GPUs | adapt | `src/bench/store.py` (run.yaml) + `src/bench/topology.py` | GPU code (lines 93-165) and Docker go. §4. — renamed to src/bench (WP-1.0) |
+| `src/llm_bench/preparation.py` | HF snapshot + GGUF conversion + `artifact-manifest.json` | adapt | `src/bench/prepare.py` (not in the brief tree) + `scripts/prepare-models.sh` | §1. — renamed to src/bench (WP-1.0) |
+| `src/llm_bench/providers.py` | native/docker/apptainer command wrappers, numactl, env | adapt | `src/bench/engines/*.py` (+ small `src/bench/launch.py`) | Docker goes (lines 250-307). §3, §7. — renamed to src/bench (WP-1.0) |
+| `src/llm_bench/results.py` | schema 2.0 summary, parsers, normalization, two-run compare (1507 lines) | delete | none | Replaced by `store.py`, `metrics.py`, `checks.py`. Parts to port: `_percentile` idea (`api_client.py:15`), finite-JSON writer. — renamed to src/bench (WP-1.0) |
+| `src/llm_bench/runner.py` | lifecycle: offline and API runners, cleanup | adapt (small parts) | `src/bench/engines/base.py` (`_stop_process`, `_wait_ready`), `src/bench/campaign.py` | Process-group kill (88-101) and health wait (298-320) are reusable. The rest is replaced. — renamed to src/bench (WP-1.0) |
+| `src/llm_bench/telemetry.py` | psutil process, Docker, nvidia-smi, RAPL CSV sampler | adapt | `src/bench/monitor/process.py`, `monitor/rapl.py` | Drop Docker/NVIDIA (54-112, 146-168). §4. — renamed to src/bench (WP-1.0) |
+| `src/llm_bench/workloads.py` | deterministic text prompts by decode/encode fixpoint | adapt | `src/bench/workloads.py` | Produces text, not token IDs. The brief needs token-ID manifests with SHA-256. — renamed to src/bench (WP-1.0) |
 | `tests/test_cli.py` | 4 tests, logging flag | adapt | `tests/test_cli.py` | |
-| `tests/test_config.py` | 16 tests | adapt (partly delete) | `tests/test_config.py` | Counts/doc-coupled tests (lines 20-76) removed with the profiles/workloads/docs: list them in INVENTORY (rule 8). |
+| `tests/test_config.py` | 16 tests | adapt (partly delete) | `tests/test_config.py` | Counts/doc-coupled tests (lines 20-76) removed with the profiles/workloads/docs: list them in INVENTORY (rule 8). — partly done (WP-1.0; see section 4) |
 | `tests/test_hardware.py` | 5 tests | adapt | `tests/test_topology.py` | Keep (rename imports). Add SNC4 fixture. |
 | `tests/test_logging_config.py` | 11 tests | adapt | `tests/test_logging.py` | |
 | `tests/test_measurements.py` | 3 tests | delete | none | Code intentionally removed. |
@@ -163,6 +163,34 @@ Generic `slurm/benchmark.sbatch` has **no** `#SBATCH` directives (the sbatch opt
 | `tests/fixtures/raw_*.json` | 3 | delete (one optional keep) | `raw_llamacpp_bench.json` may stay as a `llama-bench` cross-check parser fixture |
 
 Each deletion is executed by the WP that removes the code, in the same commit, and noted here.
+
+### Removed or repointed in WP-1.0
+
+Baseline 84 passed; after WP-1.0 73 passed (11 test items removed, 2 repointed). Command:
+`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src .venv/bin/python -m pytest -q -p no:cacheprovider` (interpreter: the sibling venv used for the baseline).
+
+Removed (rule 8):
+- `tests/test_config.py::test_shipped_manifests_compose_complete_f16_matrix`: counts shipped profiles and workloads (2/10/13); the counts no longer hold.
+- `tests/test_config.py::test_literature_matched_workloads_preserve_reported_token_shapes`: reads the `fixed_*` workloads, now in `docs/history/fixed-workloads/`.
+- `tests/test_config.py::test_literature_results_document_covers_every_shipped_workload`: reads `docs/06_LITERATURE_RESULTS.md`, now in `docs/history/`.
+- `tests/test_config.py::test_cpu_isa_and_hbm_mode_are_part_of_resolved_profile`: loads the deleted `llamacpp_cpu_amx_hbm_cache.yaml` and a `fixed_*` workload; asserts cache mode.
+- `tests/test_config.py::test_vllm_cpu_amx_profile_resolves_bf16_runtime_controls`: loads the deleted `vllm_cpu_amx_hbm_cache.yaml` and a `fixed_*` workload.
+- `tests/test_config.py::test_vllm_cpu_flat_profile_binds_a_single_memory_tier[amx]` and `[avx512]`: the avx512 profile is deleted; the amx case loads a `fixed_*` workload and no kept workload exists in `configs/workloads/` yet.
+- `tests/test_config.py::test_vllm_gpu_profile_still_rejects_memory_binding`: loads the deleted `vllm_gpu.yaml`.
+- `tests/test_config.py::test_quantized_variants_are_llamacpp_only`: loads the deleted `llamacpp_cpu.yaml` and `vllm_gpu.yaml` and a `fixed_*` workload.
+- `tests/test_config.py::test_model_context_must_fit_workload`: loads the deleted `vllm_gpu.yaml` and a `fixed_*` workload.
+- `tests/test_modular_runtime.py::test_model_preparation_records_revision_hashes_and_quantization`: repointed (manager fix during merge): its preparation assertions (revision, artifact hashes, reuse) are kept; only the trailing block that composed an experiment from the deleted `vllm_gpu.yaml` and the moved `fixed_32_32.yaml` was removed.
+
+Repointed (same test, same assertions, kept file):
+- `tests/test_config.py::test_flat_profile_can_select_discovered_ddr_tier`: `llamacpp_cpu_avx512_hbm_flat.yaml` to `llamacpp_cpu_amx_hbm_flat.yaml`.
+- `tests/test_config.py::test_profile_rejects_cpu_gpu_offload`: `llamacpp_cpu.yaml` to `llamacpp_cpu_amx_hbm_flat.yaml` (the `gpu_layers: 0` line it edits is present there).
+
+Unused imports dropped from the two edited test files (`load_composed_experiment`, `load_model_manifest`, `resolve_experiment` in `test_config.py`; `load_composed_experiment` in `test_modular_runtime.py`).
+
+Other WP-1.0 facts:
+- `pyproject.toml` `[project.scripts]` changed: `llm-bench = "llm_bench.cli:main"` to `bench = "bench.cli:main"`. The distribution name `sapienza-llm-bench` is unchanged (later WP).
+- The rename also covers the `llm_bench` string keys in `src/bench/metadata.py` (`software_versions`) and `src/bench/results.py`, and the `BENCH_LOG_LEVEL` variable in `configs/cluster/sapienza.example.env` and `docs/03`.
+- Not renamed in WP-1.0 (outside its scope): the `LLM_BENCH_*` variables `LLM_BENCH_HOST`, `LLM_BENCH_PORT`, `LLM_BENCH_STARTUP_TIMEOUT_SECONDS` (code and `configs/cluster/sapienza.example.env`) and `LLM_BENCH_ISA_ATTESTATION` (`slurm/benchmark.sbatch`); the CLI `prog` name `llm-bench` in `src/bench/cli.py`; the distribution name `sapienza-llm-bench`.
 
 ## 5. Findings that shape the design
 

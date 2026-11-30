@@ -5,13 +5,14 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 build/
+drivers/**/build/
 dist/
 .pytest_cache/
 .ruff_cache/
 
 # Local cluster configuration and credentials
 configs/cluster/*.env
-!configs/cluster/sapienza.example.env
+!configs/cluster/*.example.env
 .env
 .env.*
 !.env.example
@@ -27,9 +28,8 @@ huggingface-cache/
 *.gguf
 *.sif
 
-# Benchmark products (retain only the empty-directory marker)
-results/*
-!results/.gitkeep
+# Local benchmark products (rule 4); cluster results never live in git
+results/_local/
 
 # Local scratch: extracted paper text, PDFs, and other working material
 tmp/

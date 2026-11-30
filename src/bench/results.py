@@ -243,7 +243,7 @@ COMPATIBILITY_FIELDS = (
     "socket_count",
     "numa_node_count",
     "software_versions.python",
-    "software_versions.llm_bench",
+    "software_versions.bench",
     "software_versions.vllm",
     "software_versions.torch",
     "software_versions.cuda_runtime",

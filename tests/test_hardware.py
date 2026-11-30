@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from llm_bench.config import ConfigurationError, config_from_mapping
-from llm_bench.hardware import (
+from bench.config import ConfigurationError, config_from_mapping
+from bench.hardware import (
     NumaNode,
     detect_xeon_max_hbm_mode,
     inspect_hardware,
@@ -55,7 +55,7 @@ def test_xeon_max_cache_mode_hides_hbm_from_numa() -> None:
 
 def test_hardware_report_keeps_requested_and_detected_evidence_separate(monkeypatch) -> None:
     monkeypatch.setattr(
-        "llm_bench.hardware.lscpu_values",
+        "bench.hardware.lscpu_values",
         lambda: {
             "Architecture": "x86_64",
             "Model name": "Intel(R) Xeon(R) CPU Max 9480",
@@ -64,7 +64,7 @@ def test_hardware_report_keeps_requested_and_detected_evidence_separate(monkeypa
         },
     )
     monkeypatch.setattr(
-        "llm_bench.hardware.numa_nodes",
+        "bench.hardware.numa_nodes",
         lambda: (
             NumaNode(0, "0-55", 512 * 1024**2),
             NumaNode(1, "56-111", 512 * 1024**2),
@@ -93,7 +93,7 @@ def test_symbolic_hbm_binding_resolves_from_flat_mode_evidence() -> None:
 
 def test_runtime_validation_rejects_hbm_mode_mismatch(monkeypatch) -> None:
     monkeypatch.setattr(
-        "llm_bench.hardware.inspect_hardware",
+        "bench.hardware.inspect_hardware",
         lambda config: {
             "cpu_features_required": ["amx_tile"],
             "cpu_features_missing": [],

@@ -33,7 +33,7 @@ done
 load_cluster_config "${CONFIG_PATH}"
 activate_bench_venv
 command=(
-    python -m llm_bench.cli preflight
+    python -m bench.cli preflight
     --model "${MODEL}"
     --workload "${WORKLOAD}"
     --profile "${PROFILE}"

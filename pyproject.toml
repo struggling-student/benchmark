@@ -22,7 +22,7 @@ dev = [
   "ruff",
 ]
 [project.scripts]
-llm-bench = "llm_bench.cli:main"
+bench = "bench.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
