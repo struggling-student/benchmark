@@ -799,3 +799,58 @@ files while requests run, which can disturb timing; the `on_done` hook gives the
 no longer holds once the module exists and is replaced by the manager (WP-3.4 report). Nothing here is cluster-validated:
 V-VLLM-2, V-VLLM-8, V-VLLM-9.
 *Amendment (manager, 2026-11-30).* The adapter passes `--expect-module-sha256 vllm.v1.worker.cpu_worker=<applied_file_sha256>`; before loading, the driver hashes the file Python imports for that module and exits 2 on a mismatch (WP-3.4 open question 1). A wrong bind target can no longer run stock code under the patched label; `detect_variant` stays the memory-side check.
+
+### ADR-037 — Metric definitions the results format leaves open — **proposed** (WP-5.1)
+
+*Context.* results-format §8 defines the metrics (brief §4.4, §4.5) but leaves some choices open: the percentile method,
+the first-k default, how depth buckets and missing stamps are treated, what "nominal bytes" counts, the shape of
+`calibration.roofline_gbps`, and which perf rows feed a window. Code: `src/bench/metrics.py`; hand-computed golden
+fixtures: `tests/golden/`.
+*Decision (proposed).*
+- **Percentiles** (`itl_p50/p90/p99_s`): linear interpolation between closest ranks, Hyndman & Fan (1996) type 7
+  (numpy's default `linear`). `itl_stdev_s` is the sample standard deviation (n − 1), like Stat (§4.3).
+- **`itl_first_k` = 8.** No source gives a value (brief, format, ADRs, prior art searched). It is a **choice**: the
+  steady part then exists for every ADR-015 decode shape with more than 9 output tokens. First-k needs at least k gaps,
+  steady more than k; otherwise `null` + `not_applicable`. To be revisited with cluster data (V-MET-2).
+- **`depth_bucket_tokens` = 256**, brief §4.4 ("for example every 256 positions"). Buckets are aligned to absolute
+  context positions, `[b·256, (b+1)·256)`, `position_end` exclusive; the bucket of the prompt end holds prompt
+  positions too, and `tokens` counts only decode tokens (`i ≥ 1`; token 0 comes from prefill). `tps` = tokens / sum
+  of their gaps.
+- **Output count.** `N = len(token_ids)` (what was generated). A different count from `output_tokens_requested` makes
+  the run invalid (WP-5.2), not the metric undefined.
+- **Missing and merged stamps.** A gap with a `null` stamp is left out of the `itl_*` family (`stamp_missing` says how
+  many); a depth bucket with such a gap has `tps: null`. With fewer stamps than tokens (merged stream items, ADR-004)
+  no gap is known: every gap metric and `decode_tps_by_depth` is `null` (`merged_stream_items`), while `ttft_s`,
+  `decode_tps`, `e2e_s` keep their definitions (they use `t_first_token`, `t_done` and N only). Nothing is interpolated.
+- **CV flag**: "above" is strictly greater than `cv_threshold`; a `null` CV is never above. `bench.metrics.cv_values`
+  is the input of WP-5.2's `cv` check; WP-5.1 implements no check.
+- **`nominal_bytes_per_token`** (decode only; prefill: `null` + `not_applicable`; per socket: `null`, the nominal is a
+  whole-model quantity). Weights: the seven layer matrices (q, k, v, o from `heads·head_dim`, `kv_heads·head_dim`;
+  gate, up, down from `intermediate`) in `weight_format`, plus `vocab × hidden` in `lm_head_format` (`embedding_format`
+  when tied). Bytes per element: f32 4, f16/bf16 2 (format definitions); `q8_0` = `(group_size + bytes(scale))/group_size`
+  with the artifact's `group_size` and `scale_storage_dtype` (else `scale_dtype`): 34/32 for llama.cpp
+  (`LC:ggml/src/ggml-common.h:251-255`), 36/32 for TinyLlama.c's f32 scales (ADR-010). Any other format, e.g.
+  `int8-w8a8-per-channel` whose scale dtype is not verified, gives `null` + `nominal_unknown`. Norm vectors are **not
+  counted** (their storage dtype is not recorded per artifact): for 8B Q8_0 the result is the prior-art 7 974 764 544 B
+  (X8:207) minus the f32 norms, 1 064 960 B (0.013%); a test pins it. KV: `2·layers·kv_heads·head_dim·bytes(kv_dtype)`
+  × `(prompt_tokens + output_tokens/2)`, the mean context length over the decode steps. Planning estimates
+  (`bench.estimate`, with assumed W8A8 scales and an empirical llama.cpp factor) are never used here.
+- **`roofline_fraction`**: `calibration.roofline_gbps.value` is `{tier: GB/s per socket}` (results-format §7.1 says "per
+  tier per socket" without a shape). Per socket: read GB/s of the placement's tier on that socket / roofline; total:
+  total read GB/s of the tier / (roofline × `placement.sockets`). Unknown → `null` + `calibration_missing`.
+- **Per-token phase fields**: prefill divides by `prompt_tokens`, decode by `N − 1` (§8.3); `load` has no per-token
+  fields. `j_per_*_net` subtracts the idle power (campaign `idle/power.csv.gz`, mean W per socket and domain) × window
+  (ADR-033); both package and DRAM must be known, per socket and in total (a total needs every socket).
+- **Which rows feed a window.** A request window is sliced from that request's own perf rows (`request_index = k`),
+  the load window from the rows without `request_index` (the load session), so a late row of the previous session can
+  never leak in. Slicing and derivation are `markers.derive_window` (ADR-032). Memory fields are Stats over `mem`
+  requests, compute fields over `compute` requests, `duration_s`, power and `nominal_bytes_per_token` over all
+  measured requests. Energy is powercap only; perf's RAPL events are not used (manager decision, STATUS I-2).
+- **Warnings** (§4.1): one per (code, reason), listing every field path and the request indexes. Field paths:
+  `requests.<request_index>.metrics.<name>`, `metrics.<name>`, `phases.<phase>.total.<name>`,
+  `phases.<phase>.per_socket.<socket id>.<name>`. New codes: `stamp_missing`, `trace_invalid`, `zero_duration`,
+  `merged_stream_items` (already a check name), `no_values`, `not_measured`, `nominal_unknown`, `derived_missing`,
+  `calibration_missing`, `idle_baseline_unavailable`, `perf_series_unreadable`, plus those of `derive_window`.
+*Consequences.* Each choice is local to `bench.metrics` and tested on hand-computed fixtures. The format text
+(results-format §8, §7.1 `roofline_gbps`) should state the choices once Lucian reviews it (Q-10); until then this ADR is
+the reference. V-MET-1 … V-MET-3. 2026-11-30.
