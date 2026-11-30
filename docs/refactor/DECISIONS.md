@@ -330,6 +330,15 @@ tokenizer is gated, and how the corpus (Q-06) and the tokenizers are pinned. The
   because the tokenizer library can still parse special-token literals in text, a text containing `<|` or producing an id
   ≥ BOS is refused. Manifest bytes are canonical (sorted keys, one top-level key per line, trailing newline).
 
+*Amendment (Lucian chose Hugging Face, 2026-11-30): corpus source.* `www.gutenberg.org` and `gutenberg.pglaf.org`
+resolve to 127.0.0.1 on the development machine. The corpus is therefore *The Last Man* (Mary Shelley, 1826), Project
+Gutenberg ebook 18247, extracted from the Hugging Face dataset `stas/gutenberg-100` at revision `23209fe8…`
+(`books-100.csv`, sha256 `2e164629…`, 34618890 bytes). `sources.json` `corpus.container` pins that file (repo, revision,
+path, sha256, size, row column/value, text column); the book's own `raw_sha256`/`size_bytes` stay the authority, and
+`bench.workloads.fetch_corpus` verifies both. The CSV keeps each ebook's original bytes as a Python bytes literal,
+decoded with `ast.literal_eval` only. Moby Dick (ebook 2701, the WP-2.1 candidate) is not in that dataset. 239458
+text tokens after cleaning; manifests built and verified (docs/workloads.md).
+
 ### ADR-024 — Planning node profile — **accepted** (manager decision, WP-2.2)
 
 *Context.* `bench plan` runs on the development machine, which is not the target node, and ADR-017's budgets must

@@ -3,12 +3,9 @@
 First version (WP-2.1). Decisions: ADR-014 (depth), ADR-015 (suites and manifests), ADR-022 (real engines refuse a
 missing manifest), ADR-023 (streams, index, pins). Shape sources: `docs/refactor/phase0/workloads-capacity-cost.md` §3.
 
-**Status of the data (read this first).** The manifests themselves are **not built yet**. The corpus could not be
-downloaded when this work package was implemented (`www.gutenberg.org` resolved to `127.0.0.1` on the development
-machine), so its sha256, byte size and token count are **not verified** and `sources.json` holds `null` for them.
-Everything else is in place: the code, the tokenizer pins (computed below), the index (all manifests `null` + warning)
-and the tests (built on a fixture corpus). To finish, see "Finishing the build". Until then real engines refuse every
-suite (ADR-022); only the `fake` engine runs, with a synthetic manifest.
+**Status of the data.** The `natural-v1` manifests are built (2026-11-30) and verify: 131072 ids per manifest, two
+manifests (one per distinct tokenizer), 604 KB each. The corpus comes from a pinned Hugging Face copy of a Project
+Gutenberg ebook, because `www.gutenberg.org` resolves to `127.0.0.1` on the development machine (see "Corpus").
 
 ## Suites
 
@@ -87,14 +84,19 @@ built for and must be refused (VALIDATION row V-WL-2).
 
 | field | value |
 | --- | --- |
-| book | Moby Dick; Or, The Whale (Herman Melville), Project Gutenberg ebook 2701 |
-| URL | `https://www.gutenberg.org/cache/epub/2701/pg2701.txt` (the standard Gutenberg plain-text path; **not fetched from the development machine, not verified**) |
-| sha256 of the raw file | `null` (not verified: file not downloaded) |
-| size in bytes | `null` (not verified) |
-| tokens | not verified; the build fails if the cleaned text has fewer than 131071 text tokens. Moby Dick is a long novel, but its Llama 3 token count was not measured |
+| book | *The Last Man*, Mary Wollstonecraft Shelley (London: Henry Colburn, 1826), Project Gutenberg ebook 18247 (release 2006-04-24, updated 2022-10-29, per the file header) |
+| container | Hugging Face dataset `stas/gutenberg-100`, revision `23209fe8d595664bd9c555f8e0305bd16d4ff437`, file `books-100.csv`, sha256 `2e1646296ca332659c9a3af6bae98d897e71355d87a78127e5334c9f41d24fb3` (equal to the LFS object id the Hub reports), 34618890 bytes; dataset card licence `apache-2.0`, derived from `stevez80/Sci-Fi-Books-gutenberg` per its README |
+| extraction | the row with `id == "18247"`; its `text` column is a Python bytes literal, decoded with `ast.literal_eval` (literals only, never code) into the raw ebook file |
+| sha256 of the raw file | `4b66d265497037685449e5c134bb7b448bcafcbf20e7fcec2bc93856788141e9` |
+| size in bytes | 1042957 (UTF-8 with BOM, CRLF line ends; one `*** START OF` line, one `*** END OF` line) |
+| tokens | 239458 text tokens after cleaning with both tokenizers (measured 2026-11-30); the stream uses the first 131071 |
+| content check | the cleaned body contains no `Gutenberg` reference and no `<|` literal (checked 2026-11-30) |
 
-The book was chosen because it is a long single English text in the public domain (Q-06 default). If its token count
-turns out too small the build says so and another ebook must be pinned (an ADR-023 amendment).
+**Why this copy.** Lucian chose Hugging Face on 2026-11-30 after the Gutenberg host turned out to be blocked here.
+`stas/gutenberg-100` is a single pinnable file that keeps each ebook's original bytes, header and licence included, so
+the strip rule below applies unchanged. Moby Dick (the first candidate) is not in this set; *The Last Man* is the
+longest English original in it with exactly one START and one END marker. **Not verified:** byte identity of the
+extracted file with the `pg18247.txt` that gutenberg.org serves today.
 
 **Header/footer stripping rule** (deterministic; `bench.workloads.STRIP_RULE`): keep the text strictly between the line
 that starts with `*** START OF` and the line that starts with `*** END OF`, both marker lines excluded. Exactly one of
@@ -104,15 +106,15 @@ each must exist, in that order, or the build fails.
 and tabs are removed from every line; runs of three or more LF become two; leading and trailing whitespace of the
 whole text is removed. Nothing else changes (no case folding, no Unicode normalisation).
 
-**Licence status.** Project Gutenberg distributes this ebook as a public-domain text in the United States, and each
-file begins with a licence header that allows use with almost no restrictions. I could not read the licence text of the
-file or the Gutenberg terms of use from this machine, so I do not quote them and the status below is **not verified
-from a source I read**: (1) the underlying 19th-century text is expected to be public domain; (2) the cleaned text
-removes the Project Gutenberg header, footer and licence, which is the form that Gutenberg's own terms describe for
-reuse of public-domain works, but that must be confirmed against the licence text in the downloaded file and
-`https://www.gutenberg.org/policy/permission.html` (URL from memory, not fetched) before the manifests are committed. What the repository commits is
-a list of token ids, not the text. The raw file stays in `${BENCH_CACHE:-$HOME/.cache/bench}/corpus/`, outside git,
-and is untrusted data: nothing from it is ever executed.
+**Licence status.** Source: the Project Gutenberg License contained in the extracted file itself (read 2026-11-30).
+Its preamble says works made from print editions not protected by U.S. copyright law may be copied and distributed in
+the United States and used for nearly any purpose, derivative works and research included; paragraph 1.C says the
+Foundation does not claim a right to prevent derivative works of a U.S. public-domain work "as long as all references
+to Project Gutenberg are removed". The cleaned text excludes the header, footer and licence, and the body contains no
+`Gutenberg` reference. What the repository commits is a list of token ids, not the text; the manifest's metadata
+names the source (ebook number, container) for provenance. Status outside the United States is not assessed (the file
+header asks readers elsewhere to check local law). The raw file and the container stay in
+`${BENCH_CACHE:-$HOME/.cache/bench}/corpus/`, outside git, and are untrusted data: nothing from them is executed.
 
 ## Tokenizer provenance
 
@@ -144,23 +146,23 @@ If `HF_TOKEN` is already set in the environment, a future maintainer may add off
 
 ```
 scripts/setup-venv.sh && .venv/bin/python -m pip install -e '.[tokenizers]'   # tokenizers library, needed for `build` only
-scripts/fetch-corpus.sh                                    # corpus into ${BENCH_CACHE:-~/.cache/bench}/corpus/
+scripts/fetch-corpus.sh                                    # container + extracted book into ${BENCH_CACHE:-~/.cache/bench}/corpus/, both sha256-checked
 .venv/bin/python -m bench.workloads fetch-tokenizers       # tokenizer.json files, sha256-checked, into the cache
 .venv/bin/python -m bench.workloads build                  # manifests + index.json (byte-identical rebuild)
 .venv/bin/python -m bench.workloads build --index-only     # rewrite index.json from the manifest files present
 .venv/bin/python -m bench.workloads verify                 # verify every manifest listed in the index
 ```
 
-### Finishing the build
+### Rebuilding
 
-1. On a machine that reaches Project Gutenberg run `scripts/fetch-corpus.sh`. With no pin it downloads, prints the
-   sha256 and size and exits with code 3 without installing the file.
-2. Read the file's licence header; put `raw_sha256` and `size_bytes` into `sources.json`; rerun the script (it must
-   print `ok`).
-3. `fetch-tokenizers`, `build`, `verify`; check the token count (the build fails if the corpus is too short), commit the
-   manifests and `index.json`, and update this document (token count, file sizes, licence check) and VALIDATION row V-WL-1.
-4. Expected size: about 0.9 MB of JSON per manifest at 131072 ids (≈ 7 bytes per id; an estimate, not measured), two
-   manifests. Warn if one exceeds 2 MB.
+`fetch-corpus.sh` (= `python -m bench.workloads fetch-corpus`) downloads the container only when the cached copy is
+missing or differs from its pin, then extracts the book and checks it against `raw_sha256`/`size_bytes`; any mismatch
+is an error. `build` then rewrites the two manifests and `index.json`; on 2026-11-30 a second build was byte-identical.
+Changing the book is an ADR-023 amendment: new pins in `sources.json`, a rebuild, and new prompt hashes for every
+suite.
+
+Note on the shortest prompts: the stream starts with the book's title page and table of contents, so the 32- and
+128-token prompts are that front matter (title, publisher, a list of chapter headings), not running prose.
 
 ## Long-prompt (RULER single-needle NIAH; WP-2.3, ADR-025)
 
