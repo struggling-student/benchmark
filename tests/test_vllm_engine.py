@@ -140,7 +140,10 @@ FAKE_VLLM = {
                 return self
 
             def shutdown(self):
-                pass
+                marker = os.environ.get("FAKE_VLLM_SHUTDOWN")
+                if marker:  # when the engine (and its workers) went away
+                    with open(marker, "w") as handle:
+                        handle.write(str(time.monotonic_ns()))
 
             async def generate(self, prompt, sampling_params, request_id):
                 behaviors = _behaviors()
@@ -192,7 +195,7 @@ def fake_vllm(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 def _clean_environment() -> dict[str, str]:
     """The test process's environment without anything that vLLM or the driver reads."""
-    drop = ("OMP_PROC_BIND", "OMP_PLACES", "FAKE_VLLM", "FAKE_VLLM_LOG")
+    drop = ("OMP_PROC_BIND", "OMP_PLACES", "FAKE_VLLM", "FAKE_VLLM_LOG", "FAKE_VLLM_SHUTDOWN")
     return {k: v for k, v in os.environ.items() if k not in drop and not k.startswith("VLLM_")}
 
 
@@ -474,18 +477,35 @@ def test_control_pipe_through_the_store_pipe_runs_every_request(
 ) -> None:
     pipe = ControlPipe()
     seen: list[int] = []
+    shutdown = tmp_path / "shutdown"
+    at_done: list[tuple[bool, bool]] = []
+    returned: list[int] = []
     try:
         argv = _driver_argv(
             tmp_path, **{"--perf-cycle": "mem,compute,none", "--measured-requests": "3"}
         )
         argv += ["--control-pipe", str(pipe.directory)]
-        process = _spawn(argv, fake_vllm)
-        log = pipe.serve(process, on_ready=seen.append, timeout_s=120)
+        process = _spawn(argv, fake_vllm, FAKE_VLLM_SHUTDOWN=str(shutdown))
+
+        def on_done(count: int) -> None:  # contract 1.1: the driver waits for `bye`
+            del count
+            time.sleep(0.2)
+            running = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            at_done.append((running is None, shutdown.exists()))
+            returned.append(time.monotonic_ns())
+
+        log = pipe.serve(process, on_ready=seen.append, on_done=on_done, timeout_s=120)
         assert process.wait(timeout=60) == 0, process.stderr.read().decode()
     finally:
         pipe.close()
     assert log.ready == [0, 1, 2, 3] == seen and log.done == 4 and not log.unexpected
+    # alive, engine not shut down, until `bye`; the engine shuts down after it
+    assert at_done == [(True, False)]
+    assert int(shutdown.read_text()) > returned[0]
     out = tmp_path / "out"
+    driver = read_json(out / "engine" / "driver.json")
+    assert driver["driver"]["contract"] == "1.1"
+    assert not any("instead of 'bye'" in note for note in driver["notes"])
     requests, markers, clock = _trace(out)
     assert [r["perf_group"] for r in requests] == [None, "mem", "compute", "none"]
     assert (
@@ -552,6 +572,43 @@ def test_control_pipe_wrong_line_or_end_of_file_exits_5(
     finally:
         pipe.close()
     assert read_json(tmp_path / "out" / "clock.json")["end"] is not None
+
+
+@pytest.mark.parametrize(
+    ("answer", "code"),
+    [(None, 0), (b"nonsense\n", 5), (b"go 3\n", 5)],
+    ids=["eof", "wrong-line", "go"],
+)
+def test_control_pipe_answer_after_done(
+    tmp_path: Path, fake_vllm: Path, answer: bytes | None, code: int
+) -> None:
+    """Contract 1.1: after `done n`, end of file ends the wait normally; any line but `bye` is
+    exit 5."""
+    pipe = ControlPipe()
+    try:
+        argv = _driver_argv(tmp_path) + ["--control-pipe", str(pipe.directory)]
+        process = _spawn(argv, fake_vllm)
+        reader, writer = _connect(pipe)
+        for index in range(3):
+            assert _read_line(reader) == f"ready {index}\n".encode()
+            os.write(writer, f"go {index}\n".encode())
+        assert _read_line(reader) == b"done 3\n"
+        if answer is None:
+            os.close(writer)
+        else:
+            os.write(writer, answer)
+        assert process.wait(timeout=60) == code
+        os.close(reader)
+        if answer is not None:
+            os.close(writer)
+    finally:
+        pipe.close()
+    out = tmp_path / "out"
+    notes = read_json(out / "engine" / "driver.json")["notes"]
+    assert any("instead of 'bye'" in note for note in notes) == (answer is None)
+    assert any("expected 'bye'" in note for note in notes) == (code == 5)
+    assert read_json(out / "clock.json")["end"] is not None
+    assert len(read_jsonl(out / "requests.jsonl")) == 3
 
 
 # --- server mode ----------------------------------------------------------------------------------

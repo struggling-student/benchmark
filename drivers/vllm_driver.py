@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""vLLM driver: implements `drivers/README.md` (contract 1.0) for the vLLM CPU backend (WP-3.3).
+"""vLLM driver: implements `drivers/README.md` (contract 1.1) for the vLLM CPU backend (WP-3.3).
 
 Default mode `in-process` (ADR-004): one `vllm.v1.engine.async_llm.AsyncLLM` in this process,
 prompts as `TokensPrompt` token ids, greedy, `ignore_eos`, exactly `--output-tokens` tokens per
@@ -60,6 +60,7 @@ from typing import Any, TextIO
 DRIVER_NAME = "vllm_driver"
 DRIVER_VERSION = "1.0"
 DRIVER_SOURCE = "drivers/vllm_driver.py"
+CONTRACT_VERSION = "1.1"  # drivers/README.md
 SCHEMA_VERSION = "1.0"
 CLOCK = "CLOCK_MONOTONIC"
 ENGINE_CLOCK_LABEL = (
@@ -108,7 +109,7 @@ class DriverExit(Exception):
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="vllm_driver.py",
-        description="vLLM driver (drivers/README.md contract 1.0).",
+        description=f"vLLM driver (drivers/README.md contract {CONTRACT_VERSION}).",
     )
     add = parser.add_argument
     add("--run-id", required=True)
@@ -377,8 +378,21 @@ class Pipe:
             shown = "end of file" if not line else repr(line)
             raise DriverExit(EXIT_PIPE, f"expected 'go {index}', got {shown}")
 
-    def done(self, count: int) -> None:
+    def finish(self, count: int) -> str | None:
+        """Write `done n`, then wait for `bye` or end of file before tearing down (contract 1.1,
+        `drivers/README.md` §2 step 6): the harness reads the process while it is alive. Returns a
+        note for `engine/driver.json` on end of file; any other line exits 5."""
         self._send(f"done {count}")
+        assert self._in is not None
+        line = self._in.readline()
+        if not line:
+            return (
+                f"control pipe: end of file instead of 'bye' after 'done {count}' "
+                "(the harness closed its end)"
+            )
+        if line.rstrip("\n") != "bye":
+            raise DriverExit(EXIT_PIPE, f"expected 'bye', got {line!r}")
+        return None
 
     def close(self) -> None:
         for handle in (self._out, self._in):
@@ -982,8 +996,8 @@ async def run(
             pending.extend(markers)
             append_jsonl(requests_path, request)
             flush_markers(markers_path, pending)
-        if pipe is not None:
-            pipe.done(total)
+        if pipe is not None and (note := pipe.finish(total)) is not None:
+            notes.append(note)
         if mismatched:
             code = EXIT_COUNT
             notes.append("at least one request produced a different number of tokens")
@@ -1071,7 +1085,12 @@ def finish(
         out / "engine" / "driver.json",
         {
             "schema_version": SCHEMA_VERSION,
-            "driver": {"name": DRIVER_NAME, "version": DRIVER_VERSION, "source": DRIVER_SOURCE},
+            "driver": {
+                "name": DRIVER_NAME,
+                "version": DRIVER_VERSION,
+                "source": DRIVER_SOURCE,
+                "contract": CONTRACT_VERSION,
+            },
             "engine": engine_info,
             "argv": [sys.argv[0], *argv],  # contract: argv[0] included
             "resolved": all_resolved,

@@ -1,4 +1,4 @@
-# Driver contract (version 1.0)
+# Driver contract (version 1.1)
 
 A **driver** is the small program that loads one engine, runs the requests of one cell and writes the trace. There is
 one driver per engine: `tinyllama_driver` (C, WP-3.1), `llamacpp_driver` (C++, WP-3.2), `vllm_driver.py` (Python,
@@ -7,9 +7,11 @@ language. The harness (`bench`) builds the command line in one place (`bench.eng
 
 Normative sources: brief §4 (measurement protocol), ADR-003 (trace and timing boundaries), ADR-004 (vLLM), ADR-005
 (llama.cpp), ADR-006 (TinyLlama.c), ADR-013 (prewarm), ADR-015 (manifests and caps), ADR-016 (perf groups and the
-control pipe). Output formats: `docs/results-format.md`. Validator: `bench.trace.validate_trace`.
+control pipe), ADR-034 and its amendment of 2026-11-30 (`bye` after `done n`). Output formats:
+`docs/results-format.md`. Validator: `bench.trace.validate_trace`.
 
-Status: contract only. No driver exists yet; nothing here is cluster-validated.
+Status: implemented by the TinyLlama.c, llama.cpp and vLLM drivers and the fake driver; tested locally only, nothing
+here is cluster-validated (`docs/refactor/VALIDATION.md`).
 
 ## 1. Command line
 
@@ -75,8 +77,11 @@ Clock: every stamp is an integer number of nanoseconds of `CLOCK_MONOTONIC` (`cl
    6. `t_done = t_token[output_tokens − 1]`; the `decode_end` marker carries the same value.
    7. **No file I/O between `t_submit` and `t_done`.** Markers of the request are buffered in memory. After `t_done`:
       append the request line to `requests.jsonl`, append the buffered markers to `markers.jsonl`, flush both.
-6. **End.** With a control pipe: write `done n` (n = W + R). Take the end anchor, rewrite `clock.json` atomically
-   (temporary file + rename), write `engine/driver.json`, exit.
+6. **End.** With a control pipe: write `done n` (n = W + R), then block until one line arrives (§3): `bye` or end of
+   file lets the driver go on, any other line exits 5. The engine stays loaded during the wait (the harness reads the
+   live process then, ADR-034). The wait lies after `t_done` of the last request and before the end anchor, outside
+   every timed window. Without a control pipe there is no wait. Then take the end anchor, rewrite `clock.json`
+   atomically (temporary file + rename), write `engine/driver.json`, exit.
 
 Decoding rule: greedy, EOS and EOT ignored, exactly `output_tokens` tokens. Native drivers use one shared argmax: the
 first index of the maximum logit (strict `>`), as in `TinyLlama.c@6647545:tools/xengine70/bench.h`. vLLM uses
@@ -96,7 +101,7 @@ the driver finishes the remaining requests and exits with code 6. Nothing is eve
 | FIFO | Direction | Lines |
 | --- | --- | --- |
 | `DIR/to-harness` | driver → harness | `ready <k>` before request `k`; `done <n>` after the last request |
-| `DIR/to-driver` | harness → driver | `go <k>` |
+| `DIR/to-driver` | harness → driver | `go <k>` after `ready <k>`; `bye` after `done <n>` (since 1.1) |
 
 - Lines are ASCII, one per message, terminated by `\n`; `<k>` and `<n>` are decimal.
 - Open order (avoids a deadlock): the driver opens `to-harness` for writing, then `to-driver` for reading; the
@@ -106,6 +111,13 @@ the driver finishes the remaining requests and exits with code 6. Nothing is eve
   end of file (the harness closed its end), makes the driver exit with code 5 after writing what it has.
 - The wait lies between `decode_end` of request `k−1` and `request_start` of request `k`, outside every timed
   window. The harness uses it to start and stop the perf group of request `k`.
+- After writing `done n` the driver blocks until it reads a line (since 1.1). `bye` ends the wait. End of file (the
+  harness closed its end: it failed or gave up) also ends the wait and is not an error: the driver adds a note to
+  `engine/driver.json` `notes` (`control pipe: end of file instead of 'bye' after 'done n' …`) and exits as it would
+  have. Any other line makes the driver exit with code 5; every request line is already written.
+- The harness writes `bye` only after it has read what it needs from the live process at `done n` (the after-run
+  placement snapshot, ADR-034), then closes `to-driver`. It also closes `to-driver` when it fails or its time budget
+  runs out, so a driver can never wait longer than the harness serves it.
 
 ## 4. Outputs
 
@@ -126,7 +138,7 @@ The harness redirects the driver's stdout and stderr to `engine/stdout.log` and 
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `schema_version` | string | `"1.0"` |
-| `driver` | object | `name`, `version` (string), `source` (path in this repository) |
+| `driver` | object | `name`, `version` (string), `source` (path in this repository), `contract` (the version of this contract the driver implements, `"1.1"`) |
 | `engine` | object or null | what the engine reports about itself: version or commit, build info, ISA flags; `null` + a note if nothing |
 | `argv` | list of strings | the full command line as received, `argv[0]` (the program) included |
 | `resolved` | object | every setting with the value actually used, including defaults the engine chose: `threads`, `prefill_batch`, `context_cap`, `kv_dtype`, and engine-specific ones (`flash_attention`, `prefill_ubatch`, `load_mode`, `max_num_batched_tokens`, `tensor_parallel_size`, …) |
@@ -141,7 +153,7 @@ The harness redirects the driver's stdout and stderr to `engine/stdout.log` and 
 | 2 | usage error (missing or malformed option, `input + output > context_cap`) |
 | 3 | input error: model or manifest unreadable, manifest sha256 mismatch, prompt longer than the manifest, token id outside the vocabulary |
 | 4 | engine error: load or forward failed |
-| 5 | control pipe error: unexpected line or end of file |
+| 5 | control pipe error: a line other than `go k` (after `ready k`) or `bye` (after `done n`), or end of file while waiting for `go k` |
 | 6 | at least one request produced a different number of tokens than requested (all lines written) |
 | 7 | an output file could not be written |
 
@@ -160,7 +172,17 @@ every non-zero case the files already written are kept (CLAUDE.md rule 4).
 
 The contract is versioned together with the trace schema (`bench.trace.TRACE_SCHEMA_VERSION`). A change bumps the
 version, adds a note to `docs/results-format.md` §11, and needs an ADR (PLAN.md: interfaces fixed in WP-1.1 change only
-by a manager decision).
+by a manager decision). A change that leaves every output file of §4 as it is (the control pipe, the command line)
+bumps only the contract version and is recorded in the table below, not in `docs/results-format.md` §11: the trace
+schema, and so the validator, stays where it is, and old runs stay valid.
+The contract version is recorded in `engine/driver.json` `driver.contract` (native drivers:
+`BENCH_CONTRACT_VERSION` in `drivers/common/bench.h`; `CONTRACT_VERSION` in `drivers/vllm_driver.py` and
+`src/bench/engines/fake_driver.py`).
+
+| Contract | Trace schema | Date | ADR | Change |
+| --- | --- | --- | --- | --- |
+| 1.0 | 1.0 | 2026-11-30 | ADR-003, ADR-016 | first version |
+| 1.1 | 1.0 | 2026-11-30 | ADR-034 amendment | after `done n` the driver waits for `bye` or end of file (§2 step 6, §3); `driver.contract` in `engine/driver.json` for every driver. A 1.1 driver needs a 1.1 harness (`bench.store.ControlPipe`): a 1.0 harness never writes `bye` and keeps `to-driver` open until the driver exits, so the run ends only at the harness timeout (with no timeout, never) |
 
 ## 8. Engine-specific options
 

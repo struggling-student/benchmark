@@ -236,17 +236,23 @@ def test_driver_answers_the_whole_protocol_by_hand(tmp_path: Path) -> None:
     try:
         process = _spawn(_driver_args(tmp_path, pipe=pipe.directory))
         reader, writer = _connect(pipe, process)
-        lines = b""
         for index in range(3):
-            lines += _read_line(reader)
+            assert _read_line(reader) == f"ready {index}\n".encode()
             os.write(writer, f"go {index}\n".encode())
-            time.sleep(0.05)
+        assert _read_line(reader) == b"done 3\n"
+        # contract 1.1: the driver waits for `bye` after `done n`
+        time.sleep(0.2)
+        assert process.poll() is None
+        os.write(writer, b"bye\n")
         assert process.wait(timeout=10) == 0
         os.close(reader)
         os.close(writer)
     finally:
         pipe.close()
     assert (tmp_path / "out" / "requests.jsonl").read_text().count("\n") == 3
+    driver = json.loads((tmp_path / "out" / "engine" / "driver.json").read_text())
+    assert driver["driver"]["contract"] == fake_driver.CONTRACT_VERSION == "1.1"
+    assert not any("instead of 'bye'" in note for note in driver["notes"])
 
 
 # --- driver exit codes ----------------------------------------------------------------------------
