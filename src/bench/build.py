@@ -34,6 +34,7 @@ Contract with the build scripts (what they receive, what they must leave in `--o
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import logging
@@ -108,6 +109,8 @@ class BuildPlan:
     clone_dir: Path | None
     image: str | None  # REF@DIGEST
     notes: tuple[str, ...] = ()
+    #: extra script options from `bench build` (`--require-amx`, `--mode`), appended to its argv
+    script_options: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,6 +178,10 @@ def _program_names(config: EngineConfig, mode: str) -> tuple[str, ...]:
     return tuple(names + [IMAGE_PROGRAM]) if mode == "image" else tuple(names)
 
 
+#: `--mode` values of scripts/build-llamacpp.sh (the only build script that has one).
+LLAMACPP_BUILD_MODES = ("auto", "cluster", "local")
+
+
 def plan_build(
     config: EngineConfig,
     *,
@@ -183,8 +190,44 @@ def plan_build(
     image: str | None = None,
     scripts_dir: Path | None = None,
     root: Path | None = None,
+    require_amx: bool = False,
+    build_mode: str | None = None,
 ) -> BuildPlan:
-    """Resolve what to build and from where. Raises `BuildError` for an unusable combination."""
+    """Resolve what to build and from where. Raises `BuildError` for an unusable combination.
+
+    `require_amx` passes `--require-amx` to a source build's script (brief §2.3: the script exits 3
+    unless AMX kernels are compiled in); `build_mode` passes llama.cpp's `--mode`. Neither applies
+    to image engines."""
+    plan = _plan_build(
+        config, source_repo=source_repo, clone=clone, image=image, scripts_dir=scripts_dir,
+        root=root,
+    )  # fmt: skip
+    options: list[str] = []
+    if require_amx:
+        if plan.mode != "source":
+            raise BuildError(
+                f"engine {config.key!r} is an image: --require-amx applies to source builds only "
+                "(the image's ISA is checked at run time)"
+            )
+        options.append("--require-amx")
+    if build_mode is not None:
+        if config.family != "llamacpp":
+            raise BuildError(f"--mode applies to llama.cpp builds only, not {config.key!r}")
+        if build_mode not in LLAMACPP_BUILD_MODES:
+            raise BuildError(f"--mode must be one of {', '.join(LLAMACPP_BUILD_MODES)}")
+        options += ["--mode", build_mode]
+    return dataclasses.replace(plan, script_options=tuple(options))
+
+
+def _plan_build(
+    config: EngineConfig,
+    *,
+    source_repo: Path | None,
+    clone: bool,
+    image: str | None,
+    scripts_dir: Path | None,
+    root: Path | None,
+) -> BuildPlan:
     if config.family == "fake":
         raise BuildError("the fake engine has nothing to build")
     scripts = scripts_dir if scripts_dir is not None else SCRIPTS_DIR
@@ -246,8 +289,8 @@ def plan_build(
 def _script_argv(plan: BuildPlan, source: str, out: str) -> list[str]:
     if plan.mode == "image":
         assert plan.image is not None
-        return ["bash", str(plan.script), "--image", plan.image, "--out", out]
-    return ["bash", str(plan.script), "--source", source, "--out", out]
+        return ["bash", str(plan.script), "--image", plan.image, "--out", out, *plan.script_options]
+    return ["bash", str(plan.script), "--source", source, "--out", out, *plan.script_options]
 
 
 def render_plan(plan: BuildPlan) -> str:
@@ -561,6 +604,8 @@ def run_build(
     repo_root: Path | None = None,
     root: Path | None = None,
     now: datetime | None = None,
+    require_amx: bool = False,
+    build_mode: str | None = None,
 ) -> BuildOutcome:
     """Build `config` and install it at `artifacts.build_dir(config)`. Returns the new `build.json`
     record. On failure nothing is installed and the staging directory (log, source tree, partial
@@ -572,6 +617,8 @@ def run_build(
         image=image,
         scripts_dir=scripts_dir,
         root=root,
+        require_amx=require_amx,
+        build_mode=build_mode,
     )
     if not plan.script.is_file():
         raise BuildError(f"build script not found: {plan.script}")
@@ -629,6 +676,7 @@ def run_build(
             "script": {
                 "path": plan.script.relative_to(plan.script.parent.parent).as_posix(),
                 "sha256": _sha256(plan.script),
+                "options": list(plan.script_options),
             },
             "log": LOG_FILE,
             "warnings": warnings,

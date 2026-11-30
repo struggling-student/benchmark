@@ -401,14 +401,15 @@ def _cmd_build(args: argparse.Namespace) -> int:
 
     config = load_engine(args.engine)
     try:
+        options = {"require_amx": args.require_amx, "build_mode": args.mode}
         plan = build.plan_build(
-            config, source_repo=args.source_repo, clone=args.clone, image=args.image
+            config, source_repo=args.source_repo, clone=args.clone, image=args.image, **options
         )
         if args.dry_run:
             print(build.render_plan(plan))
             return EXIT_OK
         outcome = build.run_build(
-            config, source_repo=args.source_repo, clone=args.clone, image=args.image
+            config, source_repo=args.source_repo, clone=args.clone, image=args.image, **options
         )
     except build.BuildError as exc:
         raise CliError(str(exc)) from exc
@@ -509,6 +510,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     build.add_argument(
         "--image", metavar="REF@DIGEST", help="image engines: must equal the pinned image"
+    )
+    build.add_argument(
+        "--require-amx",
+        action="store_true",
+        help="source builds: the build script fails (exit 3) unless AMX kernels are compiled in; "
+        "use it for cluster builds (brief §2.3)",
+    )
+    build.add_argument(
+        "--mode",
+        choices=("auto", "cluster", "local"),
+        help="llama.cpp only: the build script's --mode (default: the script's own, auto)",
     )
     build.add_argument(
         "--dry-run",

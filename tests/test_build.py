@@ -171,6 +171,7 @@ def test_a_build_from_a_local_repository_is_recorded_and_installed(
     assert record["script"] == {
         "path": "scripts/build-llamacpp.sh",
         "sha256": hashlib.sha256(script.read_bytes()).hexdigest(),
+        "options": [],  # no --require-amx / --mode given
     }
     assert record["warnings"] == [{"code": "build_script_warning", "message": "stub warning"}]
     assert (directory / "build.log").read_text(encoding="utf-8").strip() == "building"
@@ -528,3 +529,23 @@ def test_the_real_configs_dry_run_names_the_script_and_programs(
     assert "scripts/build-tinyllama.sh" in text
     assert "programs: tinyllama_driver_fp32, tinyllama_driver_q8" in text
     assert sys.executable  # the dry run never starts anything
+
+
+def test_require_amx_and_mode_reach_the_script(
+    tmp_path: Path, source: tuple[Path, str]
+) -> None:
+    """brief §2.3: a cluster build can require AMX through `bench build` (the script exits 3)."""
+    repo, commit = source
+    config = engine_at("llamacpp", commit)
+    write_script(tmp_path, "llamacpp")
+    scripts = tmp_path / "repo-root" / "scripts"
+    plan = build.plan_build(
+        config, source_repo=repo, scripts_dir=scripts, require_amx=True, build_mode="cluster"
+    )
+    assert plan.script_options == ("--require-amx", "--mode", "cluster")
+    assert "--out <staging> --require-amx --mode cluster" in build.render_plan(plan)
+    tinyllama = engine_at("tinyllama", commit)
+    with pytest.raises(build.BuildError, match="llama.cpp builds only"):
+        build.plan_build(tinyllama, source_repo=repo, scripts_dir=scripts, build_mode="local")
+    with pytest.raises(build.BuildError, match="source builds only"):
+        build.plan_build(c.load_engine("vllm"), require_amx=True)
