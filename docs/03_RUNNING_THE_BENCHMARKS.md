@@ -86,7 +86,7 @@ checks, or `run --dry-run` for the complete resolved configuration and provider 
 ```bash
 COMMON=(
   --model configs/models/llama32_1b.yaml
-  --workload configs/workloads/fixed_32_32.yaml
+  --workload docs/history/fixed-workloads/fixed_32_32.yaml
   --profile configs/profiles/llamacpp_cuda.yaml
   --provider apptainer
   --variant f16
@@ -176,7 +176,7 @@ as one fixed input length; doing so would falsely turn its “up to 16K” distr
 shape.
 
 The published measurements, hardware and software conditions, and valid comparison method for
-every preset are recorded in [06 - Literature result baselines](06_LITERATURE_RESULTS.md).
+every preset are recorded in [06 - Literature result baselines](history/06_LITERATURE_RESULTS.md).
 
 The shell wrapper is useful when the environment is stored in the private cluster config:
 
@@ -184,7 +184,7 @@ The shell wrapper is useful when the environment is stored in the private cluste
 bash scripts/run_benchmark.sh \
   --config configs/cluster/sapienza.env \
   --model configs/models/llama32_1b.yaml \
-  --workload configs/workloads/fixed_128_32.yaml \
+  --workload docs/history/fixed-workloads/fixed_128_32.yaml \
   --profile configs/profiles/vllm_gpu.yaml \
   --provider native --variant f16
 ```
@@ -196,7 +196,7 @@ request. Supply verified values to `sbatch`:
 
 ```bash
 sbatch <SITE_RESOURCE_OPTIONS> \
-  --export=ALL,BENCH_CONFIG="$PWD/configs/cluster/sapienza.env",MODEL_CONFIG="$PWD/configs/models/llama32_1b.yaml",WORKLOAD_CONFIG="$PWD/configs/workloads/fixed_128_32.yaml",PROFILE_CONFIG="$PWD/configs/profiles/llamacpp_cuda.yaml",BENCH_PROVIDER=apptainer,MODEL_VARIANT=f16 \
+  --export=ALL,BENCH_CONFIG="$PWD/configs/cluster/sapienza.env",MODEL_CONFIG="$PWD/configs/models/llama32_1b.yaml",WORKLOAD_CONFIG="$PWD/docs/history/fixed-workloads/fixed_128_32.yaml",PROFILE_CONFIG="$PWD/configs/profiles/llamacpp_cuda.yaml",BENCH_PROVIDER=apptainer,MODEL_VARIANT=f16 \
   slurm/benchmark.sbatch
 ```
 
@@ -238,4 +238,4 @@ Native offline comparisons across backends, CPU-versus-GPU, provider-mismatched,
 quantized-versus-F16 pairs are descriptive or incompatible. A shared schema never implies a shared
 measurement boundary.
 
-Continue with [04 — Metrics and results](04_METRICS_AND_RESULTS.md).
+Continue with [04 — Metrics and results](history/04_METRICS_AND_RESULTS.md).
