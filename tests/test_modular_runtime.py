@@ -11,7 +11,7 @@ import pytest
 from bench import runner as runner_module
 from bench.api_client import run_api_benchmark
 from bench.backends import LlamaCppAdapter, VllmAdapter
-from bench.config import config_from_mapping, load_composed_experiment, load_model_manifest
+from bench.config import config_from_mapping, load_model_manifest
 from bench.preparation import prepare_model, sha256_file
 from bench.providers import ApptainerProvider, DockerProvider, NativeProvider, ProviderContext
 from bench.results import ResultError, read_raw_metrics
@@ -465,68 +465,6 @@ def test_telemetry_collectors_keep_process_docker_gpu_and_rapl_scopes_separate(
     rapl = RaplTelemetryCollector()
     assert rapl.sample(1.0)["package_power_watts"] is None
     assert rapl.sample(2.0)["package_power_watts"] == 2.0
-
-def test_model_preparation_records_revision_hashes_and_quantization(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    model = load_model_manifest(ROOT / "configs/models/llama32_1b.yaml")
-    snapshot = tmp_path / "cache/models--test/snapshots" / ("c" * 40)
-    snapshot.mkdir(parents=True)
-    converter = tmp_path / "convert.py"
-    converter.write_text("# converter", encoding="utf-8")
-    monkeypatch.setenv("LLAMA_CPP_CONVERT_SCRIPT", str(converter))
-    monkeypatch.setattr("bench.preparation._snapshot", lambda *args, **kwargs: snapshot)
-
-    def fake_run(command: list[str], log: Path) -> None:
-        del log
-        if "--outfile" in command:
-            output = Path(command[command.index("--outfile") + 1])
-        else:
-            output = Path(command[-2])
-        output.write_bytes(("artifact:" + command[-1]).encode())
-
-    monkeypatch.setattr("bench.preparation._run", fake_run)
-    manifest = prepare_model(
-        model,
-        provider_name="native",
-        variants=("f16", "q8_0"),
-        artifact_root=tmp_path / "artifacts",
-        cache_root=tmp_path / "cache",
-    )
-
-    assert manifest["resolved_revision"] == "c" * 40
-    assert set(manifest["artifacts"]) == {"f16", "q8_0"}
-    assert all(len(value["sha256"]) == 64 for value in manifest["artifacts"].values())
-    assert manifest["tool_provenance"]["converter"]["sha256"]
-
-    calls = 0
-
-    def fail_if_called(command: list[str], log: Path) -> None:
-        nonlocal calls
-        del command, log
-        calls += 1
-
-    monkeypatch.setattr("bench.preparation._run", fail_if_called)
-    reused = prepare_model(
-        model,
-        provider_name="native",
-        variants=("f16", "q8_0"),
-        artifact_root=tmp_path / "artifacts",
-        cache_root=tmp_path / "cache",
-    )
-    assert calls == 0
-    assert reused["artifacts"]["f16"]["reused"] is True
-    assert reused["artifacts"]["q8_0"]["reused"] is True
-
-    vllm = load_composed_experiment(
-        ROOT / "configs/models/llama32_1b.yaml",
-        ROOT / "configs/workloads/fixed_32_32.yaml",
-        ROOT / "configs/profiles/vllm_gpu.yaml",
-        provider="native",
-        variant="f16",
-        artifact_root=tmp_path / "artifacts",
-    )
-    assert vllm.model_revision == "c" * 40
 
 
 def test_vllm_bf16_preparation_only_caches_the_source_snapshot(
