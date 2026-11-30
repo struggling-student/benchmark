@@ -1,0 +1,280 @@
+# Decision log (ADRs)
+
+Each ADR: context, options, decision, consequences, date. State is one of:
+
+- **accepted**: decided by the manager under brief §11.6 ("decide, record an ADR, move on"); Lucian may still
+  overturn it.
+- **proposed — needs Lucian**: expensive to undo or genuinely his (structure, schema contracts, which variants count
+  as "the" result). Work that depends on it waits for his answer at the Phase 0 checkpoint.
+
+Phase 0 evidence lives in `docs/refactor/phase0/` (four discovery notes; "engines note" = `engine-facts.md`,
+"workloads note" = `workloads-capacity-cost.md`). Citations use `repo@commit:path:line`. Short names: **TL** = TinyLlama.c, **X8** =
+`TL@6647545:docs/results/xengine-8b.md`, **X70** = `TL@6647545:docs/results/xengine-70b.md`, **LC** = llama.cpp at
+the proposed pin `b12864` (`2924a0e2`; code read at `b12867` = `0f72a869`, three commits later, none touching the
+cited files), **VL** = `vllm@v0.34.0` (`62d4bc3c`).
+
+---
+
+## Part A: corrections to the brief
+
+The brief stays the source of truth. Where Phase 0 found it wrong or incomplete, the correction is recorded here and
+the linked ADR is followed.
+
+| # | Brief | What is true | Evidence | Follow |
+| --- | --- | --- | --- | --- |
+| C1 | §2.3 llama.cpp AMX covers "Q8_0 (and Q4_0/Q4_1)" | AMX types are Q4_0, Q4_1, Q8_0, Q4_K, Q5_K, Q6_K, IQ4_XS; F16 is accepted into the buffer but runs AVX-512 only; F32/BF16 are rejected; MUL_MAT only | `LC:ggml/src/ggml-cpu/amx/common.h:106-115` | ADR-012 |
+| C2 | §2.3 "`EXE.AMX_BUSY` is non-zero in Q8 prefill windows" | True, and it is **zero in decode by design**: llama.cpp uses AMX only for matmuls with ≥ 2 rows (decode = 1 row runs a VNNI kernel); vLLM's int8 kernel uses AMX only when M > 4. `amx_expected` must be per phase | engines note §1b, §8 | ADR-012 |
+| C3 | §6.1 `--no-mmap` | The flag is now `-lm/--load-mode` (`none` = anonymous memory). Q8_0 weights in the AMX buffer are heap copies whatever the load mode | `LC:common/arg.cpp:2678` | ADR-011 |
+| C4 | §4.3 llama.cpp driver "following `native_cpp.cpp`" | `llama_decode`/`llama_batch_get_one` are deprecated in favour of `llama_batch_ext_*` + `llama_process`; `llama_kv_self_*` is gone (use `llama_memory_clear`); `use_mmap` became `load_mode`; `flash_attn_type` is an enum | `LC:include/llama.h:972-1017,1031,1110` | ADR-005 |
+| C5 | §2.2 KV dtypes "FP32 TinyLlama.c, F16 llama.cpp, BF16 vLLM" | vLLM's KV dtype follows the model dtype (`auto`): an FP32 model gets FP32 KV, a BF16/W8A8 model gets BF16. The 70B prior art ran FP32 KV in all three engines (llama.cpp `type_k=type_v=F32`) | `VL:vllm/config/cache.py:245`, `VL:vllm/utils/torch_utils.py:539-545`; X70:15,19 | ADR-009 |
+| C6 | §2.2 "every engine uses artifacts derived from that same revision" | Cannot hold for vLLM's Q8 cell if published W8A8 checkpoints are used: no RedHatAI model card names its base revision. The NousResearch 70B mirror's files also differ by hash from Meta's current `main` | engines note §8; HF model cards | ADR-008 |
+| C7 | §6.3 env vars | `VLLM_CPU_SGL_KERNEL` does not exist at the pin; AMX kernels are in every x86 build and chosen at run time (no build flag); `init_cpu_threads_env` is gone (threads are bound by OMP env vars per rank) | `VL:vllm/envs.py`, `VL:vllm/utils/ompmultiprocessing.py:71-120` | ADR-007 |
+| C8 | §6.3 patch "one line, fixed offset → topology" | It is 4 added + 1 removed lines; it still applies (`git apply --check` passes on v0.34.0). A correct generalization must pass a **list** of HBM nodes per rank (SNC4 has 4 per socket) and also fix `determine_available_memory`, which still reads the cores' node | `VL:vllm/v1/worker/cpu_worker.py:41-72,186-197`; `VL:csrc/cpu/utils.cpp:18-87` | ADR-007 |
+| C9 | §3.3 "`--numa distribute` puts threads on CPU-less HBM nodes" | It spreads threads round-robin over all nodes; on CPU-less nodes they are left unpinned. The rule "do not use it" stands | engines note §6 | — |
+| C10 | §3.3 / §6.2 "TinyLlama.c has `LLAMA_BENCH_PREWARM_SECONDS`" | Only for `run`/`runq --benchmark`: it is parsed in `app.c:169-175` and implemented as a static function (`app.c:469-488`). An in-process driver cannot reach it | `TL@c5c73e3:src/app/app.c` | ADR-013 |
+| C11 | §3.3 stall "about 1.5 s on 8B, up to 14 s on 70B … 46%" | 6–14 s on 70B with spans seen up to ≈ 21–23 s after the first forward; ≈ 1.5 s at 8B; the 46% loss is from a synthetic-KV run. The old xengine numbers predate the stall's discovery (2026-11-26) and are **not stall-controlled**: use them as indicative only | `TL@c5c73e3:docs/results/hbm-ddr-70b.md:168-187`, `hybrid-memory.md:218` | ADR-013 |
+| C12 | §5.2 TensorRT-LLM grid "128/2048, 2048/128, 5000/500, 20000/2000" | The current TensorRT-LLM perf-overview lists 1000/1000, 1024/1024, 1024/8192, 1024/32768, 8192/1024, 32768/1024; the other four are not in it (older versions not verified). InferenceMAX and Splitwise shapes verified | workloads note §3 | ADR-015 |
+| C13 | §5.2 `depth` "128 output tokens after a context of D" | A separate untimed context cannot be built in vLLM with prefix caching off and an empty KV per request | VL prefix caching / §4.1 | ADR-014 |
+| C14 | §4.2 R = 5 with §4.5 group split | R = 5 leaves one clean-timing request per cell | workloads note §5 | ADR-016 |
+| C15 | §2.4/§5.4 "64 GB HBM per socket"; "70B at 32K context in HBM" as the limiting case | Prior art budgets 56 GiB usable per socket. Weights, not KV, are the limit: no 70B cell fits `hbm-1s`; 70B TL Q8 does not fit `hbm-2s` (its AMX packed copy); a 32K context adds only 10–20 GiB | X70:143; `TL@c5c73e3:docs/configuration.md:98` | ADR-017 |
+| C16 | §6.2 TL "built from a path … Release preset" | TL has no library target or public header; the old drivers were CMake targets inside the TL tree. FP32 vs Q8 is chosen at link time | `TL@c5c73e3:CMakeLists.txt:157-170,206,216-217` | ADR-006 |
+| C17 | §2.2 Q8 prior art | TL can also import a W8A8 checkpoint (`export.py --hf-w8a8`), but that route is recorded as **failed** (-128 values on the VNNI decode path) | `TL@c5c73e3:docs/results/prefill-gap.md:236` | ADR-010 |
+| C18 | §3.1 "this repository already has … a shared streaming API client" | It sends text, runs concurrent requests, timestamps SSE chunks with `perf_counter` only. Not reusable for the measurement path | `src/llm_bench/api_client.py:56-141` | INVENTORY |
+| C19 | §3.1 symbolic `hbm`/`ddr` binding | It resolves to **all** CPU-less nodes of both sockets; no HBM↔socket pairing, no SNC4, no `--cpunodebind` | `src/llm_bench/hardware.py:228-254` | ADR-018 |
+| C20 | §8 tree | No module for `prepare`/`build`/campaign/trace; `.gitignore` would silently ignore `cresco8.example.env` and blocks committing `results/` | `.gitignore:13-14,29-30` | ADR-001 |
+| C21 | §6.1 placement vs the repo's own investigation | The investigation's measured fix was `numactl --interleave` over all HBM nodes + `OMP_PROC_BIND/PLACES` + `-lm none`, at 112 threads. The brief's 1-socket `--cpunodebind --membind` was used by the TL prior art (X8) but never measured in this repo; OMP variables are no-ops with `GGML_OPENMP=OFF` | `docs/investigations/llamacpp-placement-instability.md:197-224`; `TL@6647545:scripts/lib/xengine-common.sh:608-615` | ADR-011 |
+| C22 | §4.1 vLLM prefix caching "off" | Default is **on** in v0.34.0 for every platform; must be turned off explicitly. Chunked prefill is on; the chunk is 4096 × TP in-process and 2048 × TP in the server | `VL:vllm/config/cache.py:267`, `VL:vllm/engine/arg_utils.py:3066-3075` | ADR-007 |
+
+---
+
+## Part B: ADRs
+
+### ADR-001 — Target tree amendments — **proposed — needs Lucian**
+
+*Context.* Brief §8 is the default tree. Phase 0 found concepts with no home (C20).
+*Decision (proposed).* Keep §8 and add only:
+
+| Added path | Why |
+| --- | --- |
+| `src/bench/prepare.py` | model preparation (HF snapshot, GGUF conversion, TL export + Q8 repack orchestration, provenance) — ~550 lines of reusable logic from `preparation.py` |
+| `src/bench/build.py` | `bench build`: records commit/compiler/flags/ISA of each engine build (scripts do the building) |
+| `src/bench/campaign.py` | resumable campaign runner (Phase 6) |
+| `src/bench/trace.py` | the common trace schema and its validation (shared by drivers, metrics and tests) |
+| `src/bench/estimate.py` | capacity and wall-clock estimates (§5.4); kept apart from `workloads.py` so Phase 2 WPs own separate files |
+| `src/bench/placement.py` | placement resolution: treatment (`hbm-1s` …) + topology → cpu/mem node sets per engine |
+| `configs/workloads/manifests/` | committed token-ID manifests (ADR-015) |
+| `tools/repack_q8.py` | GGUF Q8_0 → TL repack (Python, not a driver) |
+| `drivers/CMakeLists.txt` | builds both native drivers against pinned engine checkouts |
+
+`.gitignore`: `!configs/cluster/*.example.env`; `results/_local/` instead of `results/*`; driver build dirs.
+Package `bench`, CLI `bench`, logger namespace `bench`, env prefix `BENCH_` (renames `llm_bench`, `llm-bench`,
+`LLM_BENCH_LOG_LEVEL`).
+*Consequences.* Phase 1 builds this tree. 2026-11-30.
+
+### ADR-002 — Engine pins — **accepted**
+
+| Engine | Pin | Notes |
+| --- | --- | --- |
+| llama.cpp | `b12864` = `2924a0e26b10f75e3f970443d5fca204cea4cae1` (published pre-release) | Must be ≥ `b12854`: older `llama-bench` rejects `-ctk/-ctv f32`. That rules out stable `v1.1.0` (`17152752`) and the prior art's `v1.0.0` (`b1b770d9`). `ggml-cpu/amx/` is byte-identical between v1.0.0 and the pin. Rejected `b12867` (unpublished tag of the day). |
+| vLLM | `v0.34.0` = `62d4bc3c7e33b1b6c906e233e6af2d3506c482ca` | Same version as the prior art. Run the official CPU image through Apptainer, pinned by digest: `docker.io/vllm/vllm-openai-cpu:v0.34.0-x86_64@sha256:b14c3a46a4b08852b32528643e070d57f3731cccb0fa33ef86d4f3b3f8ac36c4`. The CPU wheel needs glibc ≥ 2.39 (CRESCO8 glibc not checked), so the image is the default. |
+| TinyLlama.c | `develop` at `c5c73e36f074addc08d705da7635101cda19c785` | Engine sources identical to `6647545` (`git diff 6647545 develop -- src` is empty). |
+
+*Consequences.* Changing a pin is a new ADR. The llama.cpp build needs gcc ≥ 14 on the cluster: prior art found
+gcc-toolset-13 `-O3` builds crash in the AMX kernel (X8:584). 2026-11-30.
+
+### ADR-003 — Trace and timing boundaries — **accepted**
+
+*Context.* §4.3 needs one trace schema for all engines; the old `bench.h` loop had TTFT and total decode only.
+*Decision.*
+- Every driver writes one JSON line per request to `requests.jsonl`, with ns integers from `CLOCK_MONOTONIC`
+  (`time.monotonic_ns()` in Python), plus one `CLOCK_REALTIME` anchor pair `(realtime_ns, monotonic_ns)` taken
+  back-to-back at process start and again at the end (drift check).
+- `t_submit`: immediately before the first prefill call (native) / before `add_request` (vLLM).
+- `t_token[0] = t_first_token`: after the argmax of the first token (native) / when the first streamed item is
+  received (vLLM). Argmax time is inside the trace, as in the prior art (`bench.h`).
+- `t_token[i]`: after the argmax of token i. `t_done = t_token[output_tokens-1]`.
+- Phase markers (`load_start`, `load_end`, `prewarm_start`, `prewarm_end`, `request_start[k]`, `prefill_start`,
+  `first_token`, `decode_end`) written by the driver as they happen, to `markers.jsonl`, same clock.
+- Engine self-reports are stored under `engine/` and never replace the trace.
+*Consequences.* WP-1.1 writes the schema (`src/bench/trace.py`, `docs/results-format.md`); every driver is tested
+against it. 2026-11-30.
+
+### ADR-004 — vLLM driver: in-process `AsyncLLM` — **accepted** (cluster check pending)
+
+*Context.* §4.3 leaves in-process vs server to an ADR. At the pin V1 is the only engine; on CPU the EngineCore
+always runs in a separate process (ZMQ), and the OMP binding manager only runs with the multiprocess executor.
+Engine timestamps exist only for the first and last token (`first_token_ts`, `last_token_ts`, engine-process
+`time.monotonic()`); `arrival_time` is wall clock; `LLM(...)` disables stats; DELTA outputs are merged when the
+consumer lags (`VL:vllm/v1/engine/output_processor.py:58-80`).
+*Options.* (a) `LLM.generate`: no per-token stream. (b) `AsyncLLM` in-process with DELTA streaming. (c) OpenAI
+server + streaming client (prior art, ≈ 7 ms TTFT transport).
+*Decision.* (b): `AsyncLLM` with `disable_log_stats=False`, `RequestOutputKind.DELTA`, `detokenize=False`,
+`TokensPrompt`, `SamplingParams(temperature=0, ignore_eos=True, max_tokens=N, min_tokens=N)`,
+`enable_prefix_caching=False`, `max_num_seqs=1`. `t_token[i]` = `time.monotonic_ns()` per streamed item in the
+frontend. Every item must carry exactly one token; a merged item marks the request `invalid` (reason
+`merged_stream_items`). Engine-core `first_token_ts`/`last_token_ts` are stored as secondary evidence; the
+difference to the frontend clock is the measured IPC overhead, reported per request. (c) stays implemented as
+`--vllm-mode server` for a cross-check on day one, not as a result.
+*Consequences.* VALIDATION V-VLLM-3 measures the IPC overhead and merge rate on the cluster. 2026-11-30.
+
+### ADR-005 — llama.cpp driver API — **accepted**
+
+*Decision.* The C++ driver uses the API of the pin: `llama_model_load_from_file`, `load_mode = none`,
+`llama_batch_ext_*` + `llama_process(DECODE)`, `llama_memory_clear` before each request, explicit
+`flash_attn_type`, `type_k/type_v`, `n_ctx = cap`, `n_batch`/`n_ubatch` recorded, `n_threads = cores used`, a strict
+threadpool cpumask (as `TL@6647545:tools/xengine70/native_cpp.cpp:50-60`), greedy by own argmax over logits (same code
+as the TL driver). `llama-bench` (`-p/-n/-d/-fa/-ctk/-ctv/-lm none -o jsonl`) is kept as a cross-check only.
+2026-11-30.
+
+### ADR-006 — TinyLlama.c driver build without touching the engine — **accepted**
+
+*Context.* C16. The engine must not be edited (rule 7).
+*Decision.* `drivers/CMakeLists.txt` compiles `drivers/tinyllama_driver.c` + `drivers/common/` against the source
+files of a pinned TL checkout given by path (two targets: FP32 and Q8, matching TL's link-time `engine_q8`). The
+exact source list is read from the pinned `CMakeLists.txt` at build time and recorded. A written request in
+`docs/requests/tinyllama.md` asks for an installable library + public header (J.1), a prewarm API (J.2), a
+JSON placement report callable from a driver (J.3), and `--prompt-ids` + exact-length output for the CLI cross-check
+(J.4).
+*Consequences.* The driver build may break when TL changes internals; the pin protects campaigns. 2026-11-30.
+
+### ADR-007 — vLLM in Flat mode: stock and patched variants — **accepted** (cluster check pending)
+
+*Context.* C7, C8, C22. Stock v0.34.0 migrates the process's pages and membinds strictly to the first core's NUMA
+node (`init_cpu_memory_env`), overriding `numactl`.
+*Decision.*
+- Two engine variants: `vllm` (stock) and `vllm-hbm` (patched). `variant` and `patched: true|false` are in every
+  `run.yaml` and in the run id; a patched result is never labelled stock.
+- `patches/vllm-cpu-worker-hbm.patch` replaces the fixed offset with `BENCH_VLLM_MEMORY_NODES` = one comma list per
+  rank separated by `|` (mirroring `VLLM_CPU_OMP_THREADS_BIND`), computed by `bench` from topology discovery. A list
+  of several nodes makes `init_cpu_memory_env` interleave (SNC4). The same node set is used in
+  `determine_available_memory`.
+- Application: a patched copy of `cpu_worker.py` is bind-mounted read-only over the image's file (the prior-art
+  method); the patch file is the source of truth and `bench build` regenerates the copy and records its sha256.
+- Placement check: per-worker `numa_maps` after load must show ≥ the documented share on the requested tier; the
+  check names the variant that actually ran.
+- A patch-free candidate exists for TP=1 (`CPU_VISIBLE_MEMORY_NODES=<hbm node>` triggers the fallback branch,
+  `cpu_worker.py:63-70`); it is tested on day one and, if it works, becomes a third labelled variant only by a new
+  ADR.
+- Always set: explicit `VLLM_CPU_OMP_THREADS_BIND` (never `auto`; it misplaces ranks on SNC4), explicit KV bytes,
+  `--no-enable-prefix-caching`, recorded `max_num_batched_tokens`. Never set `OMP_PROC_BIND`/`OMP_PLACES`.
+2026-11-30.
+
+### ADR-008 — vLLM's Q8 cell and model revisions — **proposed — needs Lucian**
+
+*Context.* C6. GGUF is not supported on the vLLM CPU backend at the pin (out-of-tree plugin, CUDA/ROCm only).
+Published W8A8 checkpoints (per-channel int8 weights, dynamic per-token int8 activations, lm_head not quantized,
+BF16 embeddings): `RedHatAI/Llama-3.2-1B-Instruct-quantized.w8a8@9c406c48`,
+`RedHatAI/Meta-Llama-3.1-8B-Instruct-quantized.w8a8@024e24cb` (prior art), `RedHatAI/Meta-Llama-3.1-70B-Instruct-quantized.w8a8@17eefeb1`.
+*Options.* (a) use the published checkpoints, label `base_revision: unstated`; (b) make our own with llm-compressor
+from the pinned base (same base guaranteed; cost: calibration of 70B on CPU, recipe choices become ours).
+*Proposed.* (a) for v1, labelled `weight_format: int8-w8a8-per-channel`, `base_revision: unstated`; (b) as a later
+option. Model bases: 70B = `NousResearch/Meta-Llama-3.1-70B-Instruct@d50656ee28e2c2906d317cbbb6fcb55eb4055a84` (prior
+art, keeps comparability); 8B and 1B = the official `meta-llama/*` repos, revision resolved and pinned at the first
+`bench prepare` with `HF_TOKEN`.
+
+### ADR-009 — KV-cache dtype policy — **proposed — needs Lucian**
+
+*Context.* C5. TL is FP32-only; llama.cpp defaults to F16 and supports F32 on CPU without flash-attention constraints
+(only a quantized V cache needs FA); vLLM follows the model dtype.
+*Proposed.* **FP32 cells: matched F32 KV in all three engines** (llama.cpp `-ctk f32 -ctv f32`, vLLM `dtype=float32`
+→ F32 KV, TL native). This is what the 70B prior art did. **Q8 cells: native** (TL F32, llama.cpp F16, vLLM BF16),
+with optional matched runs (llama.cpp F32) for the `depth` suite only. `kv_dtype` recorded in every run either way.
+
+### ADR-010 — TinyLlama.c Q8 treatment — **proposed — needs Lucian**
+
+*Options.* (a) gs32 repack of the llama.cpp Q8_0 GGUF blocks (numerically identical weights to llama.cpp;
+`repack_q8.py` must be generalized: it is 70B-only and breaks on the tied 1B model); (b) TL's own gs64 export;
+(c) W8A8 import (recorded as failed, C17).
+*Proposed.* (a) is the only TL Q8 treatment in the first matrix (`weight_format: q8_0`, `group_size: 32`,
+`scale_dtype: f16` stored as TL's FP32 scales — recorded as such). (b) is not run by default (it doubles TL's Q8
+cells); it can be added later as a labelled second treatment by ADR. (c) is not used.
+
+### ADR-011 — llama.cpp placement and settings — **accepted** (cluster check pending)
+
+*Decision.* No `--numa`. `-lm none` (anonymous memory, replaces `--no-mmap`). `GGML_OPENMP=OFF` (prior art), so no
+`OMP_*` variables. 1 socket: `numactl --cpunodebind=<cores' node(s) of socket s> --membind=<target node(s) of socket
+s>`; 2 sockets: `--cpunodebind` both sockets, `--interleave` across the two sockets' target nodes. Node sets come
+from topology (ADR-018), never literals. Threads = cores used, strict cpumask. Flash attention: on (recorded).
+Rationale: the repo's investigation shows unpinned threads and mmap-from-Lustre cause the 20× instability; the brief's
+explicit binding plus `-lm none` addresses both causes, and the 1-socket membind is what the TL prior art used (X8,
+`xengine-common.sh:608-615`). It is not yet measured in this repository's harness → VALIDATION V-LC-2.
+
+### ADR-012 — AMX expectation is per phase — **accepted**
+
+*Decision.* `amx_expected` is set per (cell, phase): **prefill** `true` for Q8 cells in all three engines (llama.cpp
+Q8_0 ≥ 2-row matmuls, vLLM W8A8 M > 4, TL AMX-INT8 prefill); **decode** `false` everywhere (llama.cpp and vLLM
+use VNNI for 1-row matmuls; TL decodes with AVX-512); **all FP32 phases** `false` (no FP32 tiles; vLLM's oneDNN runs
+FP32 in strict mode unless `ONEDNN_DEFAULT_FPMATH_MODE` is set, which we do not set). The validity check requires
+`EXE.AMX_BUSY > 0` only where expected and reports, never fails, a non-zero value where not expected. The raw
+encoding of `EXE.AMX_BUSY` is resolved at run time from `perf list` and recorded (it is not in the prior art).
+2026-11-30.
+
+### ADR-013 — Prewarm for every engine — **accepted**
+
+*Decision.* Per process, after load and before warm-up requests: ≥ 30 s of untimed compute (configurable, default
+30). Native drivers re-implement TL's recipe for both engines: repeated forwards of the first `min(prompt, 1024)`
+tokens from position 0 with no logits, until the time is reached. vLLM: repeated requests with the same prompt
+prefix and `max_tokens=1` until the time is reached. Then W warm-up requests of the measured shape. Prewarm start/end
+are markers.
+
+### ADR-014 — `depth` = prompt length — **accepted**
+
+*Context.* C13.
+*Decision.* A depth cell is `(input = D, output = 128)`. Decode-at-depth comes from the trace (`decode_tps`,
+`decode_tps_by_depth`); TTFT at D comes free. `llama-bench -d` and TL `--warm-context` remain cross-checks.
+Depth cells overlap the prefill-sweep; the planner may skip `D/1` sweep points when the `D/128` cell is in the same
+campaign (recorded in the plan output). 2026-11-30.
+
+### ADR-015 — Workload suites and token-ID manifests — **accepted** (corpus pending Q-06)
+
+*Decision.*
+- Context cap per shape = `ceil128(input + output)`, identical in all engines; it sets llama.cpp `n_ctx`, vLLM
+  `max_model_len`, TL `--context-length`.
+- Suites: `smoke` 32/8, 128/16 · `prefill-sweep` {128 … 32768}/1 · `decode` 128/{128, 512, 2048} · `depth`
+  {2048, 8192, 32768}/128 (D=0 is `decode 128/128`) · `shapes` 1024/1024, 1024/8192, 8192/1024 (InferenceMAX,
+  verified), 1500/13 and 1020/129 (Splitwise medians, verified), 2048/128, 128/2048, 5000/500 (cited "not verified")
+  · `long-prompt` 16384, 32768, 65536 / 128 (+ optional `xl` 130944/128). 20000/2000 dropped.
+- Manifests: natural text from a fixed redistributable corpus, tokenized once with the pinned tokenizer, special-token
+  parsing off, exactly one BOS (128000) at index 0 counted in `input_tokens`, no chat template. Prefix-nested: one
+  stream per distinct `tokenizer.json` sha256; prompt of length n = `ids[:n]`. JSON, with a sha256 per length over the
+  little-endian uint32 bytes of `ids[:n]`. Stored in `configs/workloads/manifests/`. Random IDs rejected (they defeat
+  the greedy-agreement check). The old `fixed_*` workloads and `docs/06_LITERATURE_RESULTS.md` go to `docs/history/`.
+
+### ADR-016 — Repeats: R = 6 — **accepted**
+
+*Decision.* Default W = 1, R = 6: requests cycle MEM group, COMPUTE group, no perf (2 of each), within one process.
+The harness switches perf groups between requests at driver-signalled boundaries (the driver waits on a control
+pipe after each request). Locally, without perf, all 6 are clean. Configurable. Deviation from brief §4.2 (R = 5).
+
+### ADR-017 — Capacity rules — **accepted**
+
+*Decision.* Usable HBM = 56 GiB per socket until the HBM nodes' `MemTotal` is measured on day one; DDR per socket
+from topology. Resident bytes per engine: weights (TL Q8 + its AMX packed copy; llama.cpp Q8_0 × 1.118 for the AMX
+buffer, from X8:233) + KV at the cap in the engine's KV dtype + workspace `max(2 GiB, 8% of weights)` (calibrated on
+X70 RSS). Cells that do not fit are `skip: capacity` in the plan and in `index.csv`, never attempted.
+
+### ADR-018 — Topology model — **accepted**
+
+*Decision.* `topology.py` discovers, from sysfs only: nodes with CPUs (DDR+cores) and memory-only nodes; the socket
+of each CPU (`physical_package_id`); the HBM node(s) local to each socket or SNC sub-node, paired by NUMA distance
+(`/sys/devices/system/node/node*/distance`, smallest distance from the CPU node); Flat/Cache/SNC mode; SMT. A
+placement treatment (`hbm-1s` …) resolves to `{cpus, cpu_nodes, mem_nodes}` per engine rank. Fixtures: Quadrant
+(4 nodes), SNC4 (16 nodes), laptop (1 node), Cache (2 nodes). Pairing by distance is an inference to be checked on
+the cluster (V-TOPO-1).
+
+### ADR-019 — Results storage — **accepted** (schema itself needs Lucian, see ADR-020)
+
+*Decision.* Results committed under `results/<campaign>/` as in brief §7; series gzip-compressed; per-run budget warn
+above 20 MB; **no Git LFS** in v1 (the cluster's git-lfs availability is unknown and the budget should keep runs
+small); `results/_local/` git-ignored.
+
+### ADR-020 — Results schema v1 — **proposed — needs Lucian**
+
+*Decision (proposed).* Brief §7 layout as written, plus `markers.jsonl` and `trace` fields per ADR-003,
+`schema_version: "1.0"` in every file. WP-1.1 writes `docs/results-format.md` field by field; it is shown to Lucian
+before any engine work merges (schema contract, brief §11.6).
+
+### ADR-021 — Process per cell — **accepted**
+
+*Decision.* One process per cell as brief §4.2 says. A per-suite process mode (saves ≈ 20% of campaign time, one
+prewarm per process) is a possible later option by ADR; not implemented in v1.

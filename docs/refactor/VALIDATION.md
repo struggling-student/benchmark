@@ -1,0 +1,51 @@
+# Validation status and first-day cluster runbook
+
+Nothing in this repository is cluster-validated yet: CRESCO8 is down. Local tests prove function, never performance
+(brief §12.2). Every WP adds or updates rows here.
+
+States: **—** not implemented · **impl** implemented · **local** tested locally (command named) · **cluster**
+validated on the cluster (job id named).
+
+## 1. Feature status
+
+| ID | Feature | Impl | Local test | Cluster | Day-one check |
+| --- | --- | --- | --- | --- | --- |
+| V-TOPO-1 | Topology discovery, HBM↔socket pairing by NUMA distance (ADR-018) | — | — | — | R-03 |
+| V-TOPO-2 | SNC4 handling | — | — | — | R-03 (SNC4 node, if one is available) |
+| V-PLACE-1 | Placement treatments `hbm/ddr × 1s/2s` resolve without node literals | — | — | — | R-03 |
+| V-LC-1 | llama.cpp `b12864` AMX build (gcc ≥ 14, `GGML_NATIVE`, `GGML_OPENMP=OFF`) | — | — | — | R-04 |
+| V-LC-2 | llama.cpp 1-socket `--cpunodebind/--membind` + `-lm none` placement is stable (ADR-011) | — | — | — | R-08 |
+| V-LC-3 | llama.cpp native driver: exact counts, trace valid | — | — | — | R-07 |
+| V-TL-1 | TinyLlama.c out-of-tree driver build at `c5c73e3` (ADR-006) | — | — | — | R-05 |
+| V-TL-2 | TL gs32 repack: blocks identical to the GGUF | — | — | — | R-07 (agreement) |
+| V-VLLM-1 | vLLM `v0.34.0` image by digest runs under Apptainer; glibc/AVX-512/AMX seen | — | — | — | R-06 |
+| V-VLLM-2 | Stock vLLM lands on DDR in Flat mode (finding); patched `vllm-hbm` lands on HBM; check names the variant | — | — | — | R-09 |
+| V-VLLM-3 | In-process `AsyncLLM` driver: IPC overhead (frontend vs engine-core `first_token_ts`), merged-item rate = 0 | — | — | — | R-07 |
+| V-VLLM-4 | Patch-free route `CPU_VISIBLE_MEMORY_NODES=<hbm>` at TP=1 (candidate, ADR-007) | — | — | — | R-09 |
+| V-PERF-1 | perf groups available without multiplexing; `EXE.AMX_BUSY` encoding resolved | — | — | — | R-02 |
+| V-PERF-2 | `hbm_cas_rd` = 32 B/count, `ddr_cas_rd` = 64 B/count re-verified on the pinned engines | — | — | — | R-10 |
+| V-PERF-3 | UPI flit bytes (64/9 is an unverified assumption) | — | — | — | R-10 |
+| V-AMX-1 | `EXE.AMX_BUSY > 0` in Q8 prefill, 0 in decode, 0 in FP32 (ADR-012) | — | — | — | R-07 |
+| V-RAPL-1 | Per-socket package + DRAM energy readable; HBM not in DRAM domain (documented) | — | — | — | R-02 |
+| V-STALL-1 | 30 s prewarm removes the kernel-mode stall from measured windows (ADR-013) | — | — | — | R-11 |
+| V-CAP-1 | Usable HBM per socket (`MemTotal` of HBM nodes) vs the 56 GiB budget (ADR-017) | — | — | — | R-03 |
+| V-PY-1 | Cluster Python version and venv build (`scripts/setup-venv.sh`) | — | — | — | R-01 |
+
+## 2. First day back on the cluster (runbook draft)
+
+All commands run on a compute node in a Slurm allocation, never on the login node. Exact commands are filled in by
+the WP that implements each step; until then the step says what to check.
+
+| Step | Check | Pass criterion |
+| --- | --- | --- |
+| R-01 | Python, venv, `bench check` | `bench check` runs; Python version recorded |
+| R-02 | `bench check --perf`: `sudo -n perf` available; MEM and COMPUTE groups open without multiplexing; RAPL pkg/ram per socket | every event enabled/running = 100%, or a named `null` reason |
+| R-03 | `bench check --topology` on a Flat Quadrant node (and SNC4 if available) | discovered CPU/HBM nodes, socket pairing and HBM `MemTotal` match `numactl --hardware` |
+| R-04 | `scripts/build-llamacpp.sh` at `b12864` | build log shows AMX enabled; provenance recorded |
+| R-05 | `scripts/build-tinyllama.sh` at `c5c73e3` | FP32 and Q8 driver targets build with AMX available |
+| R-06 | Pull the vLLM image by digest; run `bench check --engine vllm` | the image starts; AMX ISA detected by vLLM |
+| R-07 | Pilot cell set (`bench campaign pilot`), 1B smoke on all engines | all runs `status: valid`; FP32 greedy agreement across engines; AMX per phase as ADR-012 |
+| R-08 | llama.cpp 8B Q8 `hbm-1s` × 5 launches | decode CV ≤ 5%, placement ≥ threshold on HBM |
+| R-09 | vLLM 8B W8A8 `hbm-1s`: stock, patched, and the `CPU_VISIBLE_MEMORY_NODES` route | stock → DDR (finding), patched → HBM, route → recorded result |
+| R-10 | Byte calibration: TL 8B Q8 decode on `hbm-1s` and `ddr-1s` | bytes per token within 5% of nominal with 32 B (HBM) / 64 B (DDR) |
+| R-11 | One cell with prewarm 0 and one with 30 s | the stall shows in the 0 s run's first window and not in the measured windows of the 30 s run |
