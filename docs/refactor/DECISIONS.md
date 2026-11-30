@@ -437,3 +437,45 @@ delivers standalone monitors that follow it and never edits `store.py`; the mana
 the three merge (one integration change, logged). Time stamps that are sliced by markers use CLOCK_MONOTONIC ns, the
 drivers' clock (ADR-003). Missing permissions, files or events give `None` plus a warning (brief §4.5). ADR numbers
 027–030 are reserved for the Phase 3 WPs and 032–034 for WP-4.1–4.3.
+
+### ADR-034 — Placement evidence monitor (WP-4.3) — **accepted** (local tests only; cluster check pending)
+
+*Context.* Brief §4.4/§4.6: the requested placement must match the measured one. `stop()` runs after the driver exited,
+when `/proc/<pid>/numa_maps` is gone, so the end-of-run snapshot must be taken while the process is alive. ADR-031's
+hooks give `on_ready(k)` only.
+
+*Decision.* `bench.monitor.placement.PlacementMonitor` (`name = "placement"`), a standalone ADR-031 monitor.
+- **Processes.** The driver pid (`on_process`) and every descendant, re-discovered at each snapshot from the parent pids in
+  `/proc/*/stat`. Role: `main` for the driver pid; `rank-<r>` for a descendant whose `Cpus_allowed_list` lies inside
+  exactly one rank's CPUs (multi-rank placements only) or that the harness named with `assign_rank(pid, r)`; otherwise
+  `child`. A `child` is compared with the union of all ranks' memory nodes, so with several ranks a worker on another
+  rank's node is only detected if its rank is known: warning `rank_attribution_unverified` says so. With a single rank
+  (llama.cpp, TinyLlama.c, vLLM TP=1) every process is compared with that rank's nodes.
+- **Moments.** `after_load` = the first `on_ready` (drivers/README.md §2-3: `ready 0` comes after load and prewarm, so
+  weights, KV cache and stacks are resident). `after_run`, in order of preference: `on_done(n)` (optional extra hook,
+  not in the ADR-031 protocol: the harness calls it when `done n` arrives and the driver has not exited; the only moment
+  that covers the last request), else the last `on_ready` (`k = W+R-1`, before the last request; the gap is the last
+  request's KV pages, recorded in `request_index`), else one attempt in `stop()`. If none succeeds, `measured.after_run` is
+  `null` with the warning `placement_after_run_missing`. A snapshot reads `numa_maps` and `numastat -p` of each process
+  (numa_maps of a 100 GB process can take seconds; both moments lie outside every timed window).
+- **Numbers.** Bytes per node come from `numa_maps` (pages x `kernelpagesize_kB`; per kind anon/file/heap/stack, hugetlb
+  in `huge`, a subset); `numastat -p` (MiB with two decimals, so about 5 KiB resolution) is stored and is the fallback
+  basis only when numa_maps is unreadable (`basis` says which). Per-policy bytes (`bind`, `interleave`, `default`) are
+  kept as evidence. Tier: a node with cores is `ddr`; a memory-only node of a Flat-mode machine is `hbm` (ADR-018); no
+  `hbm` in Cache mode; unknown topology gives `null`. Socket: `Topology.socket_of_node`.
+- **Check inputs, no threshold.** Per process and total: `bytes_total`, `bytes_on_requested_nodes`,
+  `share_on_requested_nodes`, `bytes_on_requested_tier`, `share_on_requested_tier`, `bytes_on_other_nodes_by_tier`,
+  `bytes_on_cpu_nodes` and `landing` (dominant tier and node, share on the cores' own nodes: the stock-vLLM signature of
+  ADR-007). Each process is compared with its own rank's nodes; the total is the sum of those. `variant_detected` is
+  `null`: WP-5.2 derives it from `landing` and the engine variant.
+- **Engine report.** Files matching `engine_report_paths` (default `engine/placement_report.json`,
+  `engine/*placement*`; a parameter, the TinyLlama.c file name is not yet documented by WP-3.1) are listed in
+  `engine_reports`; JSON up to 256 KiB is also embedded in `engine_reports_parsed`. `expect_engine_report=True` (the store
+  sets it for TinyLlama.c) turns a missing report into `placement_report_unavailable`.
+- **No /proc (macOS):** every field `null`, warnings `numa_maps_unavailable`, `topology_not_provable`,
+  `placement_unavailable`. Vanished pid: `process_vanished`; unreadable: `numa_maps_permission_denied`.
+- Raw text is kept in `placement/numa_maps-<moment>-<when>-<pid>.txt.gz` and `placement/numastat-<moment>-<when>-<pid>.txt`;
+  `placement.json` follows results-format §7.8 plus additive fields.
+*Why not a sampler thread.* It would catch the process alive at the end, but adds a thread that reads large `numa_maps`
+files while requests run, which can disturb timing; the `on_done` hook gives the same moment outside the timed window.
+

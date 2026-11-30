@@ -273,3 +273,5 @@ needed because it imported the removed functions).
 | WP-2.2 | — | `configs/campaigns/core.yaml`, `configs/campaigns/full.yaml` | campaigns of Q-08; `pilot.yaml` header recomputed |
 | WP-2.3 | — | `tools/long_prompt/`, `scripts/fetch-long-prompt.sh`, `tests/test_long_prompt.py` | RULER single-needle importer, fetch script, tests (tree amendment) |
 | WP-2.3 | — | `configs/workloads/manifests/long-prompt-v1/` | `sources.json`, `index.json` and two manifests (one per distinct `tokenizer.json` sha256), ADR-025 |
+| WP-4.3 | — | `src/bench/monitor/placement.py`, `tests/test_placement_evidence.py`, `tests/fixtures/numa/` | placement evidence monitor (ADR-034); fixtures are hand-made `numa_maps`/`numastat -p` text and `proc` trees, not recordings from the cluster |
+
