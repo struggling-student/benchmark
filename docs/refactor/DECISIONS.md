@@ -425,7 +425,7 @@ the repository (brief §12.4), under `${BENCH_CACHE:-~/.cache/bench}` unless ove
 *Consequences.* Builds and models are found the same way on the laptop and on the cluster (`configs/cluster/*.env` sets
 the roots, WP-6.2). Two parallel WPs never invent their own paths.
 
-### ADR-029 — `bench prepare`: revisions, snapshots, artifacts — **proposed** (WP-3.5 design, to be confirmed by the manager)
+### ADR-029 — `bench prepare`: revisions, snapshots, artifacts — **accepted** (WP-3.5 design; confirmed by the manager at review, 2026-11-30)
 
 *Context.* ADR-008/Q-07 pin the model bases, ADR-010 fixes the TinyLlama.c Q8 treatment and ADR-026 fixes where
 artifacts live and what `artifact.json` holds. They leave open how a null revision becomes a pin, what "complete
