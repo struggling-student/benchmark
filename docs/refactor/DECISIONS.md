@@ -425,7 +425,7 @@ the repository (brief §12.4), under `${BENCH_CACHE:-~/.cache/bench}` unless ove
 *Consequences.* Builds and models are found the same way on the laptop and on the cluster (`configs/cluster/*.env` sets
 the roots, WP-6.2). Two parallel WPs never invent their own paths.
 
-### ADR-030 — Native adapters and `bench build` details — **proposed** (WP-3.6; the manager confirms at the review gate)
+### ADR-030 — Native adapters and `bench build` details — **accepted** (WP-3.6; confirmed by the manager at review, 2026-11-30)
 
 *Context.* ADR-005, ADR-006, ADR-011 and ADR-026 leave open how the harness addresses the two native drivers and what
 exactly `bench build` hands the build scripts and expects back.
