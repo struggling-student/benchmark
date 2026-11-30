@@ -58,7 +58,7 @@ Integration branch: `refactor/three-engine` (from `develop` at `0ed09ae`). Nothi
 | WP-3.4 | vLLM HBM patch | Opus | `refactor/wp-3.4-vllm-patch`, `../benchmark-wt/wp-3.4` | running | 2026-11-30 |
 | WP-3.5 | Model preparation | Sonnet | merged (`0ac00c8`) | done (ADR-029 accepted) | 2026-11-30 |
 | WP-3.6 | llama.cpp and TinyLlama.c adapters, `bench build` | Sonnet | merged (`1807084`) | done | 2026-11-30 |
-| WP-4.1 | perf groups and slicing | Opus | `refactor/wp-4.1-perf`, `../benchmark-wt/wp-4.1` | running | 2026-11-30 |
+| WP-4.1 | perf groups and slicing | Opus | merged | done (ADR-032) | 2026-11-30 |
 | WP-4.2 | RAPL, process sampling, power | Sonnet | merged | done (ADR-033) | 2026-11-30 |
 | WP-4.3 | Placement evidence | Sonnet | merged | done (ADR-034) | 2026-11-30 |
 | WP-5.1 … WP-7.3 | see `PLAN.md` | — | — | not started | 2026-11-30 |
@@ -76,10 +76,17 @@ Store changes no single WP owns; done by the manager once their inputs have merg
   the campaign's `idle/` run (`measure_idle_baseline`, WP-4.2); call `PlacementMonitor.on_done(n)` at `done n` (duck-typed,
   else the last request has no after-run snapshot); set `expect_engine_report=True` and `wrapper_argv` for TinyLlama.c;
   vLLM worker pids for `assign_rank` are not yet obtainable (open).
+  perf (WP-4.1): `probe_perf(xeon_max=...)` before the driver command (unavailable → `perf_cycle: [none]`), pass it
+  as `PerfMonitor(probe=...)`, `on_process` right after launch (covers load), `on_ready(k, protocol.perf_group(k))` from
+  `ControlPipe.serve`, `stop()` only after `markers.jsonl`/`clock.json` are complete; merge `summary["perf"]`.
+  Energy source for `phases.*.energy_*`: powercap (WP-4.2) — independent of perf availability and carries DRAM; the
+  perf RAPL events stay as a cross-check (manager decision, 2026-11-30).
 - Results-format additions to put to Lucian with Q-10 (not applied: the format is under his review): `process.csv.gz`;
   `summary.power.sockets`/`notes`; §7.8 additive placement fields and raw files `placement/numa_maps-*.txt.gz`,
   `placement/numastat-*.txt`; new warning codes from WP-4.2/4.3 (`process_unavailable`, `numa_maps_*`, `process_vanished`,
   `numastat_*`, `placement_*`, `topology_unavailable`, `topology_not_provable`, `rank_attribution_unverified`).
+  From WP-4.1: `perf/windows.json`, `perf/mem-load.raw.txt.gz`, empty `request_index` for load/idle rows (§7.6 says
+  `int`), idle files `perf-<group>.csv.gz`; `summary.perf` extra keys (`reason`, `command_prefix`, `events`, `sessions`).
 
 ## Blockers
 
@@ -90,7 +97,7 @@ Store changes no single WP owns; done by the manager once their inputs have merg
 
 ## Local environment notes
 
-- `scripts/setup-venv.sh` creates `.venv` (Python 3.14.2 locally); `.venv/bin/python -m pytest -q` → 693 passed (TinyLlama.c driver tests need `BENCH_TINYLLAMA_REPO=<local clone>`, else they skip).
+- `scripts/setup-venv.sh` creates `.venv` (Python 3.14.2 locally); `.venv/bin/python -m pytest -q` → 725 passed (TinyLlama.c driver tests need `BENCH_TINYLLAMA_REPO=<local clone>`, else they skip).
 - Still on old code, replaced later: `slurm/benchmark.sbatch` + `scripts/_common.sh` (WP-6.2, currently broken: they call
   removed scripts).
 - Local machine: macOS arm64. Engine runs here prove function only (brief §6.2, §12).
