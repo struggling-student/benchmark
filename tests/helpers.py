@@ -11,11 +11,37 @@ from typing import Any
 from bench import config as c
 from bench.engines.base import CellPlan
 from bench.engines.fake import FakeEngine, synthetic_ids
+from bench.monitor import MonitorContext, MonitorResult
 from bench.placement import resolve
 from bench.store import ManifestInfo, RunResult, execute_cell, prompt_sha256, reserve_run
 from bench.topology import virtual
 
 STARTED = datetime(2026, 11, 30, 12, 0, 0, tzinfo=timezone.utc)
+
+
+class _ProbeAvailable:
+    available = True
+    reason = None
+
+
+class StandInPerf:
+    """A monitor named `perf` whose probe says perf is available, so the store keeps the
+    configured `perf_cycle`; it measures nothing and writes nothing."""
+
+    name = "perf"
+    probe = _ProbeAvailable()
+
+    def start(self, ctx: MonitorContext) -> None:
+        del ctx
+
+    def on_process(self, pid: int) -> None:
+        del pid
+
+    def on_ready(self, request_index: int, group: str | None) -> None:
+        del request_index, group
+
+    def stop(self) -> MonitorResult:
+        return MonitorResult(self.name)
 
 
 def run_fake(
@@ -34,8 +60,10 @@ def run_fake(
     timeout_s: float | None = None,
     on_ready: Callable[[int], None] | None = None,
     engine_class: type[FakeEngine] = FakeEngine,
+    monitors: Any = None,
 ) -> RunResult:
-    """Run one cell of the `smoke` suite with the fake engine into `<results>/<campaign|adhoc>/`."""
+    """Run one cell of the `smoke` suite with the fake engine into `<results>/<campaign|adhoc>/`.
+    `monitors` goes to `execute_cell` (`None`: the real default set; `()`: no monitor)."""
     engine_config = c.load_engine("fake")
     model = c.load_model("llama-3.2-1b")
     suite = c.load_workload("smoke")
@@ -83,6 +111,7 @@ def run_fake(
         use_control_pipe=use_control_pipe,
         timeout_s=timeout_s,
         on_ready=on_ready,
+        monitors=monitors,
     )
 
 

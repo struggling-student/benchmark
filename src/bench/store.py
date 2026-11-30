@@ -8,11 +8,20 @@ Layout and every field: `docs/results-format.md`. This module implements, for on
    topology, resolved placement, command). Only `engine.resolved` is filled in afterwards, from the
    driver's own `engine/driver.json`.
 3. The driver runs as a subprocess. With a control pipe the harness answers `ready k` with `go k`
-   (`ControlPipe`); this is where a perf group will be switched (WP-4.1).
-4. The trace is validated with `bench.trace.validate_trace`. `summary.json` gets `status`, the
-   validity checks and the warnings. **No metric is computed here**: metric, perf, power and
-   placement-evidence fields are `null` with a warning that names the work package.
-5. One row is appended to `<campaign dir>/index.csv`.
+   (`ControlPipe`).
+4. Monitors (Phase 4, ADR-031) observe the run: `start(ctx)` before launch, `on_process(pid)` right
+   after it, `on_ready(k, group)` before `go k` (the perf group switch, ADR-016), the optional
+   `on_done(n)` at `done n` (ADR-034), and `stop()` after the driver exited, also on failure. The
+   perf probe runs before the driver command is built: without perf, `protocol.perf_cycle` is
+   `[none]` (results-format §7.1). A monitor that raises is recorded as a `monitor_error` warning
+   and never stops the run. The default set is `default_monitors`; `execute_cell(monitors=...)`
+   replaces it (tests, stand-ins).
+5. The trace is validated with `bench.trace.validate_trace`. `summary.json` gets `status`, the
+   validity checks, the warnings and the monitors' fragments (`perf`, `power`, `peak_rss_bytes`,
+   `process_tree`, `rss_by_node_bytes`); `power.idle_baseline` points at the campaign's `idle/`
+   baseline when there is one. **No metric is computed here**: metric and phase fields are `null`
+   with a warning that names the work package.
+6. One row is appended to `<campaign dir>/index.csv`.
 
 A failed, crashed or killed driver, or a harness error, still leaves a run directory with
 `status: invalid` and the reason (brief §4.6). Nothing is deleted or overwritten (CLAUDE.md rule 4).
@@ -52,6 +61,7 @@ from .config import (
     WorkloadSuite,
 )
 from .engines.base import CellPlan, CollectedTrace, Command, Engine, RunPaths
+from .monitor import MonitorContext, MonitorResult, warning_from_text
 from .topology import Topology
 from .trace import Problem, write_json
 from .types import ResolvedPlacement
@@ -61,12 +71,15 @@ __all__ = [
     "SCHEMA_VERSION",
     "ControlPipe",
     "ManifestInfo",
+    "MonitorFactory",
+    "MonitorSetup",
     "PipeLog",
     "Reservation",
     "RunResult",
     "StoreError",
     "binary_identity",
     "campaign_dir",
+    "default_monitors",
     "environment_info",
     "execute_cell",
     "file_sha256",
@@ -83,6 +96,9 @@ INDEX_FILE = "index.csv"
 RUN_FILE = "run.yaml"
 SUMMARY_FILE = "summary.json"
 PLACEMENT_FILE = "placement.json"
+IDLE_DIR = "idle"
+IDLE_SUMMARY_FILE = "summary.json"
+IDLE_RECORD_FILE = "idle.yaml"
 ENV_PREFIXES = (
     "LLAMA_",
     "GGML_",
@@ -378,9 +394,14 @@ class ControlPipe:
         process: subprocess.Popen[bytes],
         *,
         on_ready: Callable[[int], None] | None = None,
+        on_done: Callable[[int], None] | None = None,
         timeout_s: float | None = None,
     ) -> PipeLog:
-        """Serve the driver until it exits. Raises `TimeoutError` after `timeout_s` seconds."""
+        """Serve the driver until it exits. Raises `TimeoutError` after `timeout_s` seconds.
+
+        `on_ready(k)` runs before `go k` is written (the driver waits for it); `on_done(n)` runs
+        when `done n` arrives (the driver does not wait: it writes `clock.json` and
+        `engine/driver.json`, then exits)."""
         log = PipeLog()
         deadline = None if timeout_s is None else time.monotonic() + timeout_s
         reader = os.open(self.to_harness, os.O_RDONLY | os.O_NONBLOCK)
@@ -401,7 +422,7 @@ class ControlPipe:
                 pending += chunk
                 while b"\n" in pending:
                     raw, pending = pending.split(b"\n", 1)
-                    self._handle(raw.decode("ascii", "replace"), process, log, on_ready)
+                    self._handle(raw.decode("ascii", "replace"), log, on_ready, on_done)
                 if exited and not chunk:
                     break
                 if not chunk:
@@ -426,9 +447,9 @@ class ControlPipe:
     def _handle(
         self,
         line: str,
-        process: subprocess.Popen[bytes],
         log: PipeLog,
         on_ready: Callable[[int], None] | None,
+        on_done: Callable[[int], None] | None = None,
     ) -> None:
         parts = line.split()
         if len(parts) == 2 and parts[0] == "ready" and parts[1].isdigit():
@@ -443,6 +464,8 @@ class ControlPipe:
             os.write(writer, f"go {index}\n".encode("ascii"))
         elif len(parts) == 2 and parts[0] == "done" and parts[1].isdigit():
             log.done = int(parts[1])
+            if on_done is not None:
+                on_done(log.done)
         else:
             log.unexpected.append(line)
             logger.warning("unexpected line on the control pipe: %r", line)
@@ -458,6 +481,218 @@ class ControlPipe:
                 self.directory.rmdir()
             except OSError:
                 pass
+
+
+# --------------------------------------------------------------------------------------------------
+# Monitors (ADR-031 lifecycle; the monitor modules never touch the store)
+# --------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class MonitorSetup:
+    """What a monitor factory knows when it builds the monitors of one run: the cell (its protocol
+    as configured, before a missing perf turns `perf_cycle` into `[none]`), the placement, the
+    topology and the `numactl`/`taskset` prefix of the driver command."""
+
+    plan: CellPlan
+    placement: ResolvedPlacement
+    topology: Topology
+    wrapper: tuple[str, ...]
+
+
+#: Builds the monitors of one run. Each monitor follows `bench.monitor.Monitor` (duck-typed).
+MonitorFactory = Callable[[MonitorSetup], Sequence[Any]]
+
+#: Where each known monitor writes, relative to the run directory (results-format §3, ADR-032 to
+#: ADR-034): perf under `perf/`; RAPL (`power.csv.gz`), process (`process.csv.gz`) and placement
+#: (`placement.json`, `placement/…`) at the top. Any other monitor gets `<run dir>/<name>/`.
+MONITOR_OUTPUT_DIRS: Mapping[str, str] = {
+    "perf": "perf",
+    "rapl": "",
+    "process": "",
+    "placement": "",
+}
+
+#: summary.json fields a monitor fills; named in a `monitor_error` warning when it fails.
+_MONITOR_FIELDS: Mapping[str, tuple[str, ...]] = {
+    "perf": ("perf", "phases"),
+    "rapl": ("power",),
+    "process": ("peak_rss_bytes",),
+    "placement": ("rss_by_node_bytes",),
+}
+
+#: summary.json fields that only the store writes; a monitor fragment cannot replace them.
+_STORE_FIELDS = frozenset(
+    {
+        "schema_version",
+        "run_id",
+        "cell_id",
+        "status",
+        "reasons",
+        "warnings",
+        "checks",
+        "driver_exit_code",
+        "driver_signal",
+        "requests",
+        "size_bytes",
+        "monitors",
+    }
+)
+
+#: summary.json fields that a monitor of the default set provides (results-format §7.5).
+_MONITORED_FIELDS = ("perf", "power", "peak_rss_bytes", "rss_by_node_bytes")
+
+
+def default_monitors(setup: MonitorSetup) -> list[Any]:
+    """The Phase 4 monitors: perf (probed here, before the driver command exists, ADR-032), RAPL,
+    process RSS and placement evidence. Without perf, powercap or `/proc` (macOS) each one returns
+    `None` fields plus warnings that name the reason."""
+    from .monitor.perf import PerfMonitor, probe_perf
+    from .monitor.placement import PlacementMonitor
+    from .monitor.process import ProcessMonitor
+    from .monitor.rapl import RaplMonitor
+
+    probe = probe_perf(xeon_max=setup.topology.xeon_max)
+    return [
+        PerfMonitor(probe=probe),
+        RaplMonitor(),
+        ProcessMonitor(),
+        PlacementMonitor(
+            # TinyLlama.c reports its own page placement (brief §6.2): a missing report warns
+            expect_engine_report=setup.plan.engine.family == "tinyllama",
+            wrapper_argv=list(setup.wrapper),
+        ),
+    ]
+
+
+@dataclass(slots=True)
+class _Slot:
+    monitor: Any
+    name: str
+    output_dir: Path | None = None
+    started: bool = False  # start() was called (it may have raised)
+    usable: bool = True  # False once start() raised: no further hooks except stop()
+    result: MonitorResult | None = None
+    errors: list[str] = field(default_factory=list)
+
+
+class _Monitors:
+    """Drives a set of monitors through the ADR-031 lifecycle. Every call is guarded: a monitor
+    that raises gets a `monitor_error` warning naming it and the exception type, the others go on
+    and the run is never stopped by it."""
+
+    def __init__(self, monitors: Sequence[Any] = ()) -> None:
+        self.slots: list[_Slot] = []
+        self.warnings: list[dict[str, Any]] = []
+        self._reported: set[tuple[str, str, str]] = set()
+        for index, monitor in enumerate(monitors):
+            name = getattr(monitor, "name", None)
+            if not isinstance(name, str) or not name:
+                name = f"{type(monitor).__name__}-{index}"
+            self.slots.append(_Slot(monitor, name))
+
+    @classmethod
+    def build(
+        cls, factory: MonitorFactory | Sequence[Any] | None, setup: MonitorSetup
+    ) -> _Monitors:
+        if factory is None:
+            factory = default_monitors
+        if not callable(factory):
+            return cls(list(factory))
+        try:
+            return cls(list(factory(setup)))
+        except Exception as exc:  # no monitor: the run still happens, without evidence
+            logger.exception("%s: the monitor factory failed", setup.plan.run_id)
+            built = cls()
+            built.warnings.append(
+                warning(
+                    "monitor_error",
+                    f"the monitor factory raised {type(exc).__name__}: {exc}; "
+                    "this run has no monitors",
+                    list(_MONITORED_FIELDS),
+                )
+            )
+            return built
+
+    def _guard(self, slot: _Slot, hook: str, call: Callable[[], Any]) -> tuple[bool, Any]:
+        try:
+            return True, call()
+        except Exception as exc:
+            message = f"monitor {slot.name} raised {type(exc).__name__} in {hook}: {exc}"
+            slot.errors.append(message)
+            logger.warning("%s", message, exc_info=True)
+            key = (slot.name, hook.split("(")[0], type(exc).__name__)
+            if key not in self._reported:  # once per monitor, hook and exception type
+                self._reported.add(key)
+                fields = list(_MONITOR_FIELDS.get(slot.name, ()))
+                self.warnings.append(warning("monitor_error", message, fields))
+            return False, None
+
+    def perf_status(self) -> tuple[bool, str]:
+        """Whether perf counters will be collected: a monitor named `perf` whose `probe` (a
+        `bench.monitor.perf.PerfProbe`, taken before the driver command) is available."""
+        for slot in self.slots:
+            if slot.name != "perf":
+                continue
+            probe = getattr(slot.monitor, "probe", None)
+            if probe is None:
+                return False, "the perf monitor was built without a probe"
+            if getattr(probe, "available", False) is True:
+                return True, ""
+            return False, str(getattr(probe, "reason", None) or "the perf probe failed")
+        return False, "no perf monitor in this run's monitor set"
+
+    def start(self, context_for: Callable[[_Slot], MonitorContext]) -> None:
+        for slot in self.slots:
+            slot.started = True
+
+            def begin(slot: _Slot = slot) -> None:
+                ctx = context_for(slot)
+                slot.output_dir = ctx.output_dir
+                ctx.output_dir.mkdir(parents=True, exist_ok=True)
+                slot.monitor.start(ctx)
+
+            slot.usable, _ = self._guard(slot, "start", begin)
+
+    def on_process(self, pid: int) -> None:
+        for slot in self.slots:
+            if slot.usable:
+                self._guard(slot, "on_process", lambda s=slot: s.monitor.on_process(pid))
+
+    def on_ready(self, request_index: int, group: str | None) -> None:
+        for slot in self.slots:
+            if slot.usable:
+                self._guard(
+                    slot,
+                    f"on_ready({request_index})",
+                    lambda s=slot: s.monitor.on_ready(request_index, group),
+                )
+
+    def on_done(self, requests_done: int) -> None:
+        for slot in self.slots:
+            hook = getattr(slot.monitor, "on_done", None)
+            if slot.usable and callable(hook):
+                self._guard(slot, f"on_done({requests_done})", lambda h=hook: h(requests_done))
+
+    def stop(self) -> None:
+        """Stop every started monitor (also one whose `start` raised: it may hold a thread or a
+        perf process). Call only after the driver exited."""
+        for slot in self.slots:
+            if not slot.started or slot.result is not None:
+                continue
+            ok, result = self._guard(slot, "stop", slot.monitor.stop)
+            if not ok:
+                continue
+            if not isinstance(result, MonitorResult):
+                message = (
+                    f"monitor {slot.name}: stop() returned {type(result).__name__}, "
+                    "not a MonitorResult; its results are dropped"
+                )
+                slot.errors.append(message)
+                fields = list(_MONITOR_FIELDS.get(slot.name, ()))
+                self.warnings.append(warning("monitor_error", message, fields))
+                continue
+            slot.result = result
 
 
 # --------------------------------------------------------------------------------------------------
@@ -584,10 +819,10 @@ def _checks(
         ) and "manifest_hash" not in {f["check"] for f in failures}:
             fail("manifest_hash", "a request carries a different manifest_sha256")
     for name, why in (
-        ("placement_match", "placement evidence is collected in WP-4.3"),
-        ("amx_prefill", "perf is not collected yet (WP-4.1)"),
-        ("amx_unexpected", "perf is not collected yet (WP-4.1)"),
-        ("no_multiplexing", "perf is not collected yet (WP-4.1)"),
+        ("placement_match", "evidence is in placement.json; the check is evaluated in WP-5.2"),
+        ("amx_prefill", "evidence is in perf/windows.json; the check is evaluated in WP-5.2"),
+        ("amx_unexpected", "evidence is in perf/windows.json; the check is evaluated in WP-5.2"),
+        ("no_multiplexing", "evidence is summary.perf.min_running_pct; evaluated in WP-5.2"),
         ("prefix_cache_off", "applies to vLLM only (WP-3.3)"),
         ("cv", "metrics are computed in WP-5.1"),
     ):
@@ -703,6 +938,7 @@ class _Context:
     run_warnings: list[dict[str, Any]]
     command: Command | None = None
     manifest_path: Path | None = None
+    monitors: _Monitors | None = None
 
 
 def _relative_to(path: Path | None, base: Path) -> str | None:
@@ -768,6 +1004,7 @@ def _run_record(ctx: _Context) -> dict[str, Any]:
 
 
 def _placement_record(ctx: _Context) -> dict[str, Any]:
+    """Fallback `placement.json` when no placement monitor wrote one (results-format §7.8)."""
     return {
         "schema_version": SCHEMA_VERSION,
         "requested": {"resolved": ctx.placement.to_dict(), "wrapper": list(ctx.wrapper)},
@@ -778,8 +1015,9 @@ def _placement_record(ctx: _Context) -> dict[str, Any]:
         "engine_reports": [],
         "warnings": [
             warning(
-                "placement_report_unavailable",
-                "numastat and numa_maps evidence is collected in WP-4.3",
+                "placement_unavailable",
+                "no placement monitor wrote placement.json for this run (not in the monitor set, "
+                "not started, or it failed: see summary.json warnings)",
                 ["snapshots", "measured.bytes_by_tier", "measured.share_on_requested_tier"],
             ),
             *[w for w in ctx.run_warnings if w["code"] == "topology_not_provable"],
@@ -793,8 +1031,6 @@ _NOT_COMPUTED_FIELDS = (
     "phases",
     "parameters",
     "load_s",
-    "peak_rss_bytes",
-    "rss_by_node_bytes",
 )
 
 
@@ -830,6 +1066,7 @@ def _index_row(ctx: _Context, summary: Mapping[str, Any]) -> dict[str, Any]:
         "measured_requests": protocol.measured_requests,
         "started_utc": _utc(ctx.reservation.started),
         "node": socket.gethostname(),
+        "peak_rss_bytes": summary.get("peak_rss_bytes"),
         "warnings_count": len(summary["warnings"]),
     }
     return row
@@ -866,16 +1103,39 @@ def append_index(directory: Path, row: Mapping[str, Any]) -> None:
         os.close(descriptor)
 
 
-def _log_ready(plan: CellPlan) -> Callable[[int], None]:
-    def on_ready(index: int) -> None:
-        group = plan.protocol.perf_group(index)
-        logger.info(
-            "request %d is ready; perf group %s would start here (perf switching: WP-4.1)",
-            index,
-            group,
-        )
+def _monitor_context(ctx: _Context, slot: _Slot) -> MonitorContext:
+    plan, run_dir = ctx.plan, ctx.reservation.run_dir
+    relative = MONITOR_OUTPUT_DIRS.get(slot.name, slot.name)
+    return MonitorContext(
+        run_id=plan.run_id,
+        run_dir=run_dir,
+        output_dir=run_dir / relative if relative else run_dir,
+        placement=ctx.placement,
+        topology=ctx.topology,
+        interval_ms=plan.protocol.perf_interval_ms,
+        perf_cycle=tuple(plan.protocol.perf_cycle),
+        warmup_requests=plan.protocol.warmup_requests,
+        measured_requests=plan.protocol.measured_requests,
+    )
 
-    return on_ready
+
+def _without_perf(ctx: _Context, monitors: _Monitors) -> None:
+    """results-format §7.1: `perf_cycle: [none]` when perf is unavailable. Applied before the
+    driver command is built, so the driver labels its requests the same way."""
+    available, reason = monitors.perf_status()
+    protocol = ctx.plan.protocol
+    if available or tuple(protocol.perf_cycle) == ("none",):
+        return
+    ctx.plan = dataclasses.replace(
+        ctx.plan, protocol=dataclasses.replace(protocol, perf_cycle=("none",))
+    )
+    ctx.run_warnings.append(
+        warning(
+            "perf_unavailable",
+            f"{reason}: perf_cycle {list(protocol.perf_cycle)} was replaced by [none]",
+            ["protocol.perf_cycle"],
+        )
+    )
 
 
 def execute_cell(
@@ -894,6 +1154,7 @@ def execute_cell(
     use_control_pipe: bool = True,
     timeout_s: float | None = None,
     on_ready: Callable[[int], None] | None = None,
+    monitors: MonitorFactory | Sequence[Any] | None = None,
 ) -> RunResult:
     """Run one cell through the engine lifecycle into `reservation.run_dir`.
 
@@ -901,7 +1162,10 @@ def execute_cell(
     `invalid` run, never an exception). Raises `StoreError` only when the run directory is not
     empty (it is never reused) and `KeyboardInterrupt` after finalizing the interrupted run.
     `model_path` and `manifest_path` default to the engine's synthetic inputs
-    (`write_synthetic_inputs`), which only test engines provide.
+    (`write_synthetic_inputs`), which only test engines provide. `monitors` is a factory
+    (`MonitorSetup -> monitors`) or a ready list; `None` means `default_monitors`. `on_ready(k)`
+    is called after the monitors, before `go k`. The plan's protocol is the one configured: when
+    perf is unavailable the run uses `perf_cycle: [none]` instead (results-format §7.1).
     """
     run_dir = reservation.run_dir
     if any(run_dir.iterdir()):
@@ -949,7 +1213,28 @@ def execute_cell(
     harness_error: str | None = None
     pipe_log: PipeLog | None = None
     interrupted = False
+
+    def ready(index: int) -> None:  # before `go index`: the perf group switch (ADR-016)
+        group = ctx.plan.protocol.perf_group(index)
+        log.debug("request %d is ready (perf group %s)", index, group)
+        if ctx.monitors is not None:
+            ctx.monitors.on_ready(index, group)
+        if on_ready is not None:
+            on_ready(index)
+
+    def done(count: int) -> None:
+        log.debug("driver reported done %d", count)
+        if ctx.monitors is not None:
+            ctx.monitors.on_done(count)
+
     try:
+        # Monitors first: the perf probe decides `perf_cycle` before the command exists.
+        setup = MonitorSetup(
+            plan=plan, placement=placement, topology=topology, wrapper=tuple(wrapper)
+        )
+        ctx.monitors = _Monitors.build(monitors, setup)
+        _without_perf(ctx, ctx.monitors)
+        plan = ctx.plan
         # Inputs: the engine's own, unless the caller supplied them.
         if model_path is None or manifest_path is None:
             maker = getattr(engine, "write_synthetic_inputs", None)
@@ -975,13 +1260,13 @@ def execute_cell(
         engine.prepare_cell(plan, paths)
         ctx.command = engine.command(plan, placement, paths)
         _write_yaml(run_dir / RUN_FILE, _run_record(ctx))  # before launch (results-format §7.1)
+        ctx.monitors.start(lambda slot: _monitor_context(ctx, slot))
         log.info("launching %s: %s", plan.run_id, ctx.command.render())
         process = engine.launch(ctx.command, paths)
+        ctx.monitors.on_process(process.pid)  # right after launch: perf covers the load
         if pipe is not None:
             try:
-                pipe_log = pipe.serve(
-                    process, on_ready=on_ready or _log_ready(plan), timeout_s=timeout_s
-                )
+                pipe_log = pipe.serve(process, on_ready=ready, on_done=done, timeout_s=timeout_s)
             except TimeoutError as exc:
                 harness_error = str(exc)
                 process.kill()
@@ -1011,6 +1296,13 @@ def execute_cell(
             process.wait()
         if pipe is not None:
             pipe.close()
+    # The driver has exited, so markers.jsonl and clock.json are as complete as they will get.
+    if ctx.monitors is not None:
+        try:
+            ctx.monitors.stop()
+        except KeyboardInterrupt:
+            interrupted = True
+            harness_error = harness_error or "interrupted by the user"
 
     if collected is None:
         try:
@@ -1034,6 +1326,163 @@ def execute_cell(
     if interrupted:
         raise KeyboardInterrupt
     return result
+
+
+def _merge_monitors(ctx: _Context, summary: dict[str, Any], warnings: list[dict[str, Any]]) -> None:
+    """Monitor results into summary.json: fragments by key (first monitor wins, store fields are
+    never replaced), warnings as §4.1 objects, and per monitor its files and errors (`monitors`).
+    Fragments and files that results-format 1.0 does not list are kept as they are."""
+    monitors = ctx.monitors
+    run_dir = ctx.reservation.run_dir
+    if monitors is None:  # the harness failed before the monitors existed
+        warnings.append(
+            warning(
+                "monitor_error",
+                "the run ended before its monitors were built",
+                list(_MONITORED_FIELDS),
+            )
+        )
+        summary["monitors"] = []
+        return
+    warnings.extend(monitors.warnings)
+    owner: dict[str, str] = {}
+    codes_of: dict[str, list[str]] = {}
+    records = []
+    for slot in monitors.slots:
+        result = slot.result
+        files: list[str] = []
+        if result is not None:
+            for key, value in result.summary.items():
+                if key in _STORE_FIELDS:
+                    warnings.append(
+                        warning(
+                            "monitor_conflict",
+                            f"monitor {slot.name} tried to set summary field {key!r}; ignored",
+                        )
+                    )
+                elif key in owner:
+                    warnings.append(
+                        warning(
+                            "monitor_conflict",
+                            f"monitor {slot.name} also set summary field {key!r}; the value of "
+                            f"monitor {owner[key]} is kept",
+                            [key],
+                        )
+                    )
+                else:
+                    owner[key] = slot.name
+                    summary[key] = value
+            parsed = [warning_from_text(text) for text in result.warnings]
+            warnings.extend(parsed)
+            codes_of[slot.name] = sorted({w["code"] for w in parsed})
+            for path in result.files:
+                path = Path(path)
+                absolute = path if path.is_absolute() else run_dir / path
+                name = _relative_to(absolute, run_dir) or str(path)
+                files.append(name)
+                if not absolute.exists():
+                    warnings.append(
+                        warning(
+                            "monitor_file_missing",
+                            f"monitor {slot.name} listed {name}, which does not exist",
+                        )
+                    )
+                elif Path(name).is_absolute():
+                    warnings.append(
+                        warning(
+                            "monitor_file_outside_run",
+                            f"monitor {slot.name} wrote {name} outside the run directory",
+                        )
+                    )
+        elif slot.started and not slot.errors:
+            slot.errors.append(f"monitor {slot.name} returned no result")
+        elif not slot.started:
+            slot.errors.append(
+                f"monitor {slot.name} was not started (the run failed before launch)"
+            )
+        records.append(
+            {
+                "name": slot.name,
+                "output_dir": _relative_to(slot.output_dir, run_dir) if slot.output_dir else None,
+                "files": files,
+                "errors": list(slot.errors),
+            }
+        )
+    summary["monitors"] = records
+    for key in _MONITORED_FIELDS:
+        if key not in owner:
+            warnings.append(
+                warning(
+                    "monitor_missing",
+                    f"no monitor of this run produced summary field {key!r}",
+                    [key],
+                )
+            )
+            continue
+        value = summary.get(key)
+        empty = value is None or (isinstance(value, Mapping) and value.get("available") is False)
+        if empty and not any(key in w.get("fields", ()) for w in warnings):
+            # the monitors' text warnings may carry no field paths: name the null field here
+            codes = codes_of.get(owner[key], [])
+            because = f"; its warnings: {', '.join(codes)}" if codes else ""
+            warnings.append(
+                warning(
+                    "monitor_no_value",
+                    f"monitor {owner[key]} measured nothing for {key!r}{because}",
+                    [key],
+                )
+            )
+
+
+def _idle_baseline(ctx: _Context) -> tuple[str | None, dict[str, Any] | None]:
+    """`summary.power.idle_baseline` (results-format §7.5): the path of the campaign's idle
+    baseline, `idle/summary.json` relative to the campaign directory (§6.3), when it exists and
+    was taken on this node. Never measured here: the baseline is taken once per campaign."""
+    fields = ["power.idle_baseline"]
+    if ctx.campaign is None:
+        return None, warning(
+            "idle_baseline_unavailable",
+            "ad-hoc run: there is no campaign, so no campaign idle baseline (results-format §6.3)",
+            fields,
+        )
+    idle_dir = ctx.reservation.campaign_dir / IDLE_DIR
+    relative = f"{IDLE_DIR}/{IDLE_SUMMARY_FILE}"
+    try:
+        json.loads((idle_dir / IDLE_SUMMARY_FILE).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None, warning(
+            "idle_baseline_unavailable",
+            f"campaign {ctx.campaign} has no {relative}: no idle baseline was taken",
+            fields,
+        )
+    except (OSError, ValueError) as exc:
+        return None, warning(
+            "idle_baseline_unavailable",
+            f"campaign {ctx.campaign}: {relative} is unreadable ({type(exc).__name__})",
+            fields,
+        )
+    node = None
+    try:
+        record = yaml.safe_load((idle_dir / IDLE_RECORD_FILE).read_text(encoding="utf-8"))
+        node = record.get("node") if isinstance(record, Mapping) else None
+    except (OSError, yaml.YAMLError):
+        node = None
+    here = socket.gethostname()
+    if node is None:
+        return relative, warning(
+            "idle_baseline_node_unverified",
+            f"{IDLE_DIR}/{IDLE_RECORD_FILE} names no node: the baseline may come from another "
+            f"node than {here}",
+            fields,
+        )
+    if node != here:
+        return None, warning(
+            "idle_baseline_unavailable",
+            f"the campaign idle baseline was taken on {node}, this run on {here} "
+            "(brief §4.5: same node)",
+            fields,
+        )
+    return relative, None
 
 
 def _finalize(
@@ -1060,7 +1509,8 @@ def _finalize(
             )
         )
     _write_yaml(run_dir / RUN_FILE, record)
-    write_json(run_dir / PLACEMENT_FILE, _placement_record(ctx))
+    if not (run_dir / PLACEMENT_FILE).exists():  # the placement monitor's file is never replaced
+        write_json(run_dir / PLACEMENT_FILE, _placement_record(ctx))
 
     size_bytes = _directory_size(run_dir)  # excludes summary.json itself, written next
     checks, reasons = _checks(plan, exit_code, signal_name, collected, size_bytes, harness_error)
@@ -1070,27 +1520,6 @@ def _finalize(
             "metrics_not_computed",
             "metrics are computed in WP-5.1",
             list(_NOT_COMPUTED_FIELDS),
-        )
-    )
-    warnings.append(
-        warning(
-            "perf_unavailable",
-            "perf counter collection is implemented in WP-4.1; no perf series were written",
-            ["perf", "phases"],
-        )
-    )
-    warnings.append(
-        warning(
-            "rapl_unavailable",
-            "RAPL power collection is implemented in WP-4.2; no power.csv.gz was written",
-            ["power"],
-        )
-    )
-    warnings.append(
-        warning(
-            "placement_report_unavailable",
-            "placement evidence is collected in WP-4.3",
-            ["rss_by_node_bytes"],
         )
     )
     if size_bytes > SIZE_BUDGET_BYTES:
@@ -1131,6 +1560,12 @@ def _finalize(
     }
     if signal_name is not None:
         summary["driver_signal"] = signal_name
+    _merge_monitors(ctx, summary, warnings)
+    idle_path, idle_warning = _idle_baseline(ctx)
+    if isinstance(summary.get("power"), dict):
+        summary["power"]["idle_baseline"] = idle_path
+    if idle_warning is not None:
+        warnings.append(idle_warning)
     write_json(run_dir / SUMMARY_FILE, summary)
     try:
         append_index(ctx.reservation.campaign_dir, _index_row(ctx, summary))
