@@ -139,26 +139,27 @@ def test_run_yaml_has_the_fields_of_the_format(tmp_path: Path) -> None:
     assert record["created_utc"].endswith("Z")
 
 
-def test_summary_has_null_metrics_and_names_the_work_packages(tmp_path: Path) -> None:
+def test_summary_has_null_monitored_fields_and_computed_metrics(tmp_path: Path) -> None:
     # No monitor (monitored fields: test_store_monitors.py): every monitored field is null and
-    # a `monitor_missing` warning names it; metrics still name their work package.
+    # a `monitor_missing` warning names it. Metrics and checks: test_store_finalize.py (I-3).
     result = run_fake(tmp_path, monitors=())
     summary = read_summary(result)
     assert summary["status"] == "valid" and summary["reasons"] == []
     assert summary["driver_exit_code"] == 0
     assert summary["requests"] == {"warmup": 1, "measured": 6, "written": 7}
-    for name in ("metrics", "metrics_by_perf_group", "phases", "load_s", "peak_rss_bytes"):
-        assert summary[name] is None, name
+    assert summary["peak_rss_bytes"] is None
+    for name in ("metrics", "metrics_by_perf_group", "phases", "load_s"):
+        assert summary[name] is not None, name
     assert summary["perf"]["available"] is False and summary["power"]["available"] is False
     warnings = {w["code"]: w for w in summary["warnings"]}
-    assert "WP-5.1" in warnings["metrics_not_computed"]["message"]
+    assert "metrics_not_computed" not in warnings
     missing = {
         name for w in summary["warnings"] if w["code"] == "monitor_missing" for name in w["fields"]
     }
     assert missing == {"perf", "power", "peak_rss_bytes", "rss_by_node_bytes"}
     assert summary["checks"]["driver_exit"]["result"] == "pass"
     assert summary["checks"]["trace_valid"]["result"] == "pass"
-    assert summary["checks"]["amx_prefill"]["result"] == "skipped"
+    assert summary["checks"]["amx_prefill"]["result"] == "pass"  # fp32: AMX not expected
     assert summary["size_bytes"] > 0
 
 
@@ -176,7 +177,7 @@ def test_placement_json_has_null_evidence_and_the_topology(tmp_path: Path) -> No
     assert placement["warnings"][0]["code"] == "placement_unavailable"
 
 
-def test_index_row_has_keys_status_and_empty_metrics(tmp_path: Path) -> None:
+def test_index_row_has_keys_status_and_metrics(tmp_path: Path) -> None:
     result = run_fake(tmp_path, checkpoint="q8", monitors=())  # no process monitor: no peak RSS
     (row,) = _index(tmp_path / "adhoc")
     assert list(row) == list(INDEX_COLUMNS)
@@ -188,8 +189,10 @@ def test_index_row_has_keys_status_and_empty_metrics(tmp_path: Path) -> None:
     assert (row["input_tokens"], row["output_tokens"], row["context_cap"]) == ("32", "8", "128")
     assert (row["warmup_requests"], row["measured_requests"]) == ("1", "6")
     assert row["campaign"] == "" and row["skip_reason"] == ""
-    for name in ("ttft_s_median", "decode_tps_median", "cv_flag", "load_s", "peak_rss_bytes"):
-        assert row[name] == "", name
+    assert row["peak_rss_bytes"] == ""
+    for name in ("ttft_s_median", "decode_tps_median", "load_s"):  # values: test_store_finalize
+        assert float(row[name]) > 0, name
+    assert row["cv_flag"] in ("true", "false")  # synthetic timing: either is possible
     assert int(row["warnings_count"]) == len(read_summary(result)["warnings"])
 
 
