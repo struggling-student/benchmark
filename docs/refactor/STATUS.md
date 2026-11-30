@@ -5,12 +5,13 @@ Last update: 2026-11-30.
 
 ## Phase
 
-**Phase 3: engines — running (started 2026-11-30, Lucian's "Start Phase 3").** First wave: WP-3.1, WP-3.3, WP-3.5,
-WP-3.6. WP-3.2 follows WP-3.1 (shared timing core), WP-3.4 follows WP-3.3. Deviation from `PLAN.md`: its first wave
-lists WP-4.1 instead of WP-3.6; Lucian asked for Phase 3, so Phase 4 waits for his go. Before the wave the manager
-fixed the build and model stores (ADR-026, `bench.artifacts`). No model weights are downloaded (`HF_TOKEN` is not
-set); local engine tests use synthetic fixtures. Any Phase 3 merge that writes results still waits for Lucian's review
-of `docs/results-format.md` (Q-10).
+**Phases 3 and 4 — running in parallel (started 2026-11-30).** Lucian said "Start Phase 3", then "Start Phase 4 in
+parallel" and chose to lift the parallel-WP cap from 4 to 7 (brief §11.3) for it. Phase 3 first wave: WP-3.1, WP-3.3,
+WP-3.5, WP-3.6; WP-3.2 follows WP-3.1, WP-3.4 follows WP-3.3. Phase 4: WP-4.1, WP-4.2, WP-4.3. Before each wave the
+manager fixed the shared interfaces: build and model stores (ADR-026, `bench.artifacts`) and the monitor interface
+(ADR-031, `bench.monitor`; the manager wires monitors into the store after Phase 4 merges). No model weights are
+downloaded (`HF_TOKEN` is not set); local tests use synthetic fixtures. Any merge that writes results still waits for
+Lucian's review of `docs/results-format.md` (Q-10).
 
 Phase 2: workloads — done (2026-11-30).
 
@@ -57,7 +58,10 @@ Integration branch: `refactor/three-engine` (from `develop` at `0ed09ae`). Nothi
 | WP-3.4 | vLLM HBM patch | Opus | — | waiting for WP-3.3 | 2026-11-30 |
 | WP-3.5 | Model preparation | Sonnet | `refactor/wp-3.5-prepare`, `../benchmark-wt/wp-3.5` | running | 2026-11-30 |
 | WP-3.6 | llama.cpp and TinyLlama.c adapters, `bench build` | Sonnet | `refactor/wp-3.6-native-adapters`, `../benchmark-wt/wp-3.6` | running | 2026-11-30 |
-| WP-4.1 … WP-7.3 | see `PLAN.md` | — | — | not started | 2026-11-30 |
+| WP-4.1 | perf groups and slicing | Opus | `refactor/wp-4.1-perf`, `../benchmark-wt/wp-4.1` | running | 2026-11-30 |
+| WP-4.2 | RAPL, process sampling, power | Sonnet | `refactor/wp-4.2-power`, `../benchmark-wt/wp-4.2` | running | 2026-11-30 |
+| WP-4.3 | Placement evidence | Sonnet | `refactor/wp-4.3-placement-evidence`, `../benchmark-wt/wp-4.3` | running | 2026-11-30 |
+| WP-5.1 … WP-7.3 | see `PLAN.md` | — | — | not started | 2026-11-30 |
 
 ## Blockers
 
@@ -68,7 +72,7 @@ Integration branch: `refactor/three-engine` (from `develop` at `0ed09ae`). Nothi
 
 ## Local environment notes
 
-- `scripts/setup-venv.sh` creates `.venv` (Python 3.14.2 locally); `.venv/bin/python -m pytest -q` → 397 passed.
+- `scripts/setup-venv.sh` creates `.venv` (Python 3.14.2 locally); `.venv/bin/python -m pytest -q` → 399 passed.
 - Still on old code, replaced later: `legacy_config.py` + `preparation.py` (WP-3.5), `telemetry.py` (WP-4.2), `slurm/benchmark.sbatch` + `scripts/_common.sh` (WP-6.2, currently broken: they call
   removed scripts).
 - Local machine: macOS arm64. Engine runs here prove function only (brief §6.2, §12).

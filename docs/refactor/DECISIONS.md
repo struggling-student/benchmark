@@ -424,3 +424,16 @@ the repository (brief §12.4), under `${BENCH_CACHE:-~/.cache/bench}` unless ove
 
 *Consequences.* Builds and models are found the same way on the laptop and on the cluster (`configs/cluster/*.env` sets
 the roots, WP-6.2). Two parallel WPs never invent their own paths.
+
+### ADR-031 — Monitor interface — **accepted** (manager decision, before Phase 4)
+
+*Context.* Lucian asked for Phase 4 in parallel with Phase 3 and lifted the parallel-WP cap from 4 to 7 for it
+(2026-11-30). WP-4.1, WP-4.2 and WP-4.3 all need the same lifecycle hooks in the harness; three agents editing
+`bench.store.execute_cell` at once would conflict.
+
+*Decision.* `src/bench/monitor/__init__.py` (manager-owned) defines `Monitor` (`start(ctx)`, `on_process(pid)`,
+`on_ready(k, group)` before `go k`, `stop() -> MonitorResult`), `MonitorContext` and `MonitorResult`. Each Phase 4 WP
+delivers standalone monitors that follow it and never edits `store.py`; the manager wires them into `execute_cell` after
+the three merge (one integration change, logged). Time stamps that are sliced by markers use CLOCK_MONOTONIC ns, the
+drivers' clock (ADR-003). Missing permissions, files or events give `None` plus a warning (brief §4.5). ADR numbers
+027–030 are reserved for the Phase 3 WPs and 032–034 for WP-4.1–4.3.
