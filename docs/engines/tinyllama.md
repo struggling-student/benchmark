@@ -1,0 +1,110 @@
+# TinyLlama.c
+
+First version (WP-3.6). It describes how the benchmark runs TinyLlama.c: settings, environment, placement, AMX, KV
+dtype and what is verified. **Nothing here is cluster-validated** (CRESCO8 is down; `docs/refactor/VALIDATION.md`,
+V-TL-1 to V-TL-3). Local tests prove that the command and environment are built as described, never performance.
+
+Sources: **brief** = `docs/refactor/BRIEF.md`; **ADR-n**, **C-n** = `docs/refactor/DECISIONS.md`; **TL-config:n** =
+`TinyLlama.c@c5c73e3:docs/configuration.md` line n; **TL-arch:n** = `TinyLlama.c@c5c73e3:docs/architecture.md` line n
+(both read with `git show`, never checked out); **prior art** = `docs/refactor/phase0/tinyllama-prior-art.md`;
+**driver** = `drivers/README.md`, `drivers/tinyllama_driver.c` (WP-3.1, not written yet).
+
+## 1. What runs
+
+| Item | Value | Source |
+| --- | --- | --- |
+| Engine | TinyLlama.c `develop` at `c5c73e36f074addc08d705da7635101cda19c785`, stock; engine sources identical to the old `6647545` | ADR-002 |
+| Programs | `tinyllama_driver_fp32` and `tinyllama_driver_q8`: the driver compiled and linked against the engine's own sources, FP32 or Q8 chosen at link time (the engine has no library or public header) | ADR-006, C16 |
+| Model | `bench.artifacts.load_model_artifact(model, checkpoint, "tinyllama")`, file name `checkpoint`: the v3 export (FP32) or the gs32 repack of the llama.cpp Q8_0 blocks (Q8, `scale_storage_dtype` f32, exact) | ADR-010, ADR-026 |
+| Adapter | `src/bench/engines/tinyllama.py` (`bench.engines.tinyllama.ENGINE`) | WP-3.6 |
+| Processes | one per cell; two sockets are the engine's own tensor parallelism inside the process | TL-arch:41 |
+
+The engine must not be edited (rule 6). Needs go to `docs/requests/tinyllama.md` (WP-3.1).
+
+## 2. The command
+
+```
+env LLAMA_SOCKETS=.. LLAMA_PLACEMENT=.. LLAMA_PLACEMENT_STRICT=.. LLAMA_KERNELS=.. [LLAMA_PREFILL_BATCH=..] \
+    numactl --physcpubind=<cpu list> <build>/tinyllama_driver_<fp32|q8> <common driver arguments>
+```
+
+There are no engine-specific driver options; everything engine-specific is in the environment. The environment is part
+of the recorded command (`run.yaml` `command.env`), so every value used is recorded (brief §6.2).
+
+| Variable | Value | Why | Source |
+| --- | --- | --- | --- |
+| `LLAMA_SOCKETS` | the placement's socket count (`1` or `2`) | explicit, "for controlled comparisons"; unset it would be 2 on a dual-socket HBM node | TL-config:94, 140 |
+| `LLAMA_PLACEMENT` | `hbm-only` for `hbm-*`, `ddr` for `ddr-*` | "`hbm-only` binds all planned data to socket-local HBM"; "strict `ddr` binds the same arenas to DDR". The `hbm` preset keeps an untied input embedding in DDR, so it is not the all-HBM treatment | TL-config:96, 138-140; TL-arch:166 |
+| `LLAMA_PLACEMENT_STRICT` | `1` (setting `placement_strict`) | page placement is verified and a page on the wrong node fails the run; `hbm-only` requires it, and `0` on `ddr` selects the legacy fallback. The adapter refuses `hbm-*` with `placement_strict: false` and notes `0` as "placement not enforced" | TL-config:97, 141 |
+| `LLAMA_KERNELS` | `auto` (setting `kernels`) | `auto` takes AVX-512, and AMX for batched prefill where it can run | TL-config:57 |
+| `LLAMA_PREFILL_BATCH` | the `prefill_batch` setting, only when not `null` | prompt tokens per forward pass; unset it is the engine's default, which depends on the kernel (128 FP32 one socket, 64 two, 1024 W8A8 on AMX-INT8) and is recorded by the engine | TL-config:73; TL-arch:66 |
+
+The config `env` may carry other `LLAMA_*` variables (they pass through and are recorded). It must not set the five
+above: the adapter refuses that, so a value has exactly one source.
+
+**Deliberately not set:**
+
+- `LLAMA_BENCH_PREWARM_SECONDS`: it exists only with the CLI's `--benchmark` (TL-config:110), which the driver does not
+  use (C10). The driver prewarms itself from `--prewarm-seconds`, ADR-013.
+- `LLAMA_THREADS`: the driver receives `--threads` (the number of CPUs in the list) and decides what to do with it. Whether
+  the driver exports `LLAMA_THREADS` is WP-3.1's; it must record the team size it used in `engine/driver.json`.
+- `LLAMA_TOPOLOGY` (auto), `LLAMA_PRECISION` (FP32 stays FP32; `bf16` would add AMX-BF16 to FP32 prefill, which ADR-012
+  forbids for this matrix), `LLAMA_THP`, `LLAMA_PROFILE` and the other diagnostics.
+- On a development machine without NUMA the engine runs only with `LLAMA_TOPOLOGY=virtual:SxT` and scalar or AVX-512
+  kernels (brief §6.2). Export it in the shell; it passes through the parent environment but is not part of the recorded
+  adapter environment. Such runs prove function only.
+
+## 3. Is TinyLlama.c wrapped in `numactl`? Yes, for the CPU set only
+
+The engine reads the topology and the process's allowed CPUs itself and binds its own memory, so the wrapper is
+`numactl --physcpubind=<explicit list>` and nothing else:
+
+- It selects the socket and keeps reserved cores free. "A job bound to one socket (`numactl --cpunodebind`, a one-socket
+  allocation) therefore keeps one [socket]" (TL-arch:64); `LLAMA_THREADS` defaults to "every allowed CPU for one team"
+  (TL-config:92); "Teams pin one worker per allowed physical core and verify the affinity" (TL-arch:191). With the explicit
+  list from `bench.placement` the allowed CPUs are exactly the one-thread-per-core set (first SMT sibling only, reserved
+  cores excluded).
+- It adds **no memory policy**. Every owned region is one anonymous `mmap` bound to one node with `mbind` before first
+  touch, queried page by page afterwards, and a bind failure is fatal (TL-arch:158-162; TL-config:138-141, 171). A
+  `--membind` or `--interleave` underneath would add nothing and could hide a TinyLlama.c planning failure.
+
+The engine's placement report goes to `engine/` as evidence (`drivers/README.md` §4); `docs/refactor/BRIEF.md` §6.2 asks
+for it to be stored.
+
+## 4. AMX (ADR-012)
+
+`auto` and `amx` take AMX-INT8 for batched W8A8 prefill when the group size is a multiple of 64, or 32 when `dim` and
+`hidden_dim` are multiples of 128 (TL-arch:67; for the 1B model `dim` 2048 and `hidden_dim` 8192 would qualify, **not
+verified on the node**). Decode runs AVX-512 and FP32 never gets AMX unless `LLAMA_PRECISION=bf16` (not set)
+(TL-config:57-58). `amx_expected(cell)` is `{prefill: true for q8, decode: false}`, and `prefill: false` for `kernels`
+`scalar` or `avx512`, or `prefill_batch` 1 (no batched GEMM; TL-config:73). `bench.store` currently takes `amx_expected`
+from `Cell.amx_expected` and does not call the adapter.
+
+## 5. KV dtype, Q8 treatment
+
+The engine has only an F32 KV cache; both classes record `kv_dtype: f32` (ADR-009; `config.py` refuses another value).
+With `LLAMA_ATTN=amx` (the W8A8 default on AMX hosts) the engine also keeps a persistent BF16 copy of K and V, which costs
+half the FP32 cache again (TL-config:65, 176); this is engine behaviour, recorded in the engine's report, and enters the
+capacity estimate only if `bench.estimate` models it (not checked here). Q8 is the gs32 repack of the llama.cpp Q8_0
+blocks (ADR-010); TinyLlama.c's own gs64 export and the W8A8 import (recorded as failed, C17) are not used.
+
+## 6. Quirks and fairness notes
+
+- SNC4: TL-config:138 documents Flat and Quadrant nodes only. On a topology with more than one CPU node per socket the
+  adapter notes "sub-NUMA clustering ... not verified" (`placement_notes`, visible in the golden files); it does not
+  refuse.
+- The old cross-engine numbers (6647545) are not stall-controlled (C11); this benchmark prewarms for 30 s (ADR-013).
+- The prior art compared engines on one node, same ids, 128 greedy tokens, EOS ignored; the driver contract keeps that.
+- The engine's own default prefill batch differs from the other engines'; it is left at the engine default and recorded
+  unless a campaign sets `prefill_batch` for all engines.
+
+## 7. Verified and not verified
+
+| Statement | State |
+| --- | --- |
+| Command, wrapper and environment for every placement × fixture × checkpoint are what the golden files show (`tests/fixtures/engines/tinyllama/`) | local test |
+| `hbm-only` with strict placement works on a Flat-Quadrant node under `numactl --physcpubind` and lands on the socket's own HBM | not verified (V-TL-3) |
+| `LLAMA_SOCKETS=1` with `--physcpubind` on socket 1 runs on socket 1's HBM | not verified (V-TL-3) |
+| SNC4 behaviour of `LLAMA_PLACEMENT` | not verified |
+| The driver honours `--threads` and `--prefill-batch` alongside the environment above | not verified (WP-3.1, V-TL-1) |
+| AMX-INT8 prefill is used for the gs32 repack of the 1B and 8B models | not verified (V-AMX-1) |
