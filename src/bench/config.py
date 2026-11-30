@@ -33,7 +33,10 @@ KIND_DIRS = {
     "campaign": "campaigns",
 }
 CHECKPOINT_CLASSES = ("fp32", "q8")
-ENGINE_FAMILIES = ("llamacpp", "vllm", "tinyllama")
+# Families that load a model artifact (the per-family blocks of a model config).
+ARTIFACT_FAMILIES = ("llamacpp", "vllm", "tinyllama")
+# `fake` is the test engine of `bench.engines.fake`: it has no model artifact and no upstream.
+ENGINE_FAMILIES = (*ARTIFACT_FAMILIES, "fake")
 SHAPE_TAGS = ("prefill-heavy", "decode-heavy", "balanced", "depth", "long-prompt")
 TIERS = ("hbm", "ddr")
 CAMPAIGN_TIERS = ("pilot", "core", "full")
@@ -627,10 +630,10 @@ def _parse_model(fields: _Fields, stem: str) -> ModelConfig:
     assert ck is not None
     checkpoints: dict[str, dict[str, Artifact]] = {}
     for checkpoint in CHECKPOINT_CLASSES:
-        per_class = ck.child(checkpoint, ENGINE_FAMILIES)
+        per_class = ck.child(checkpoint, ARTIFACT_FAMILIES)
         assert per_class is not None
         checkpoints[checkpoint] = {}
-        for family in ENGINE_FAMILIES:
+        for family in ARTIFACT_FAMILIES:
             art = per_class.child(family, _ARTIFACT_FIELDS)
             assert art is not None
             checkpoints[checkpoint][family] = _artifact(art, family, hf_id, revision, warnings)
@@ -712,6 +715,7 @@ _FAMILY_SETTINGS: dict[str, dict[str, tuple[bool, Check[Any]]]] = {
         "kernels": (True, _enum(("auto", "scalar", "avx512", "amx"))),
         "placement_strict": (True, _bool),
     },
+    "fake": {},
 }
 
 
