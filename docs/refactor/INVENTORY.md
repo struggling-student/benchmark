@@ -44,7 +44,7 @@ Verdicts: **keep** = move as is. **adapt** = new path plus changes. **delete** =
 | old path | role | verdict | new path | notes |
 |---|---|---|---|---|
 | `.gitignore` | ignore rules | adapt | `.gitignore` | `configs/cluster/*.env` (line 13) also swallows `cresco8.example.env`, so add `!configs/cluster/*.example.env`; replace `!configs/cluster/sapienza.example.env` (line 14). `results/*` (line 29) contradicts §7, so keep only `results/_local/` ignored. Drop `models/` ignore ambiguity. Add `*.csv.gz` handling only if LFS is chosen. — done (WP-1.0) |
-| `README.md` | badge/banner README for the old GPU+CPU project | history | `docs/history/old-README.md`; new `README.md` written in Phase 7 | Describes GPU, Docker, `sapienza.env`, `llm-bench`, "10 literature workloads". All obsolete. — done (WP-1.0) |
+| `README.md` | badge/banner README for the old GPU+CPU project | history | `docs/history/old-README.md`; new `README.md` written in Phase 7 (done, WP-7.1a) | Describes GPU, Docker, `sapienza.env`, `llm-bench`, "10 literature workloads". All obsolete. — done (WP-1.0) |
 | `assets/banner.svg` | 1200x320 README banner "LLM Inference Benchmark" | delete | none | Describes the old project; only referenced by README line 3. — done (WP-1.0) |
 | `configs/cluster/sapienza.example.env` | sourced-shell cluster env template (72 lines) | adapt | `configs/cluster/cresco8.example.env` | Wrong cluster name. Contains GPU/CUDA, Docker image, `SLURM_GPU_REQUEST` vars. Lacks `BF16_FLAT_*` vars that scripts need (`scripts/run_cresco8_bf16_flat_campaign.sh:19-23`). See §8, §12. — done (WP-6.2: replaced by `configs/cluster/cresco8.example.env`; the old file removed; GPU, Docker and `SLURM_GPU_REQUEST` variables dropped, Slurm values renamed `BENCH_SLURM_*` so they cannot collide with Slurm's own `SLURM_*` job variables) |
 | `configs/models/llama32_1b.yaml` | model manifest, 1B | adapt | `configs/models/llama-3.2-1b.yaml` | `model_revision: null` (line 5); variants `bf16`, `f16`, `q8_0`, `q4_k_m`. Needs pinned revision, f32/q8_0 per §2.2, key rename. — removed (WP-3.5): replaced by `llama-3.2-1b.yaml`; revision recorded by `bench prepare --record-revision` |
@@ -65,7 +65,7 @@ Verdicts: **keep** = move as is. **adapt** = new path plus changes. **delete** =
 | `docs/04_METRICS_AND_RESULTS.md` | schema 2.0 metrics (93 lines) | history | `docs/history/04_metrics_and_results.md` | Replaced by `docs/metrics.md` and `docs/results-format.md`. — done (WP-1.0; file name kept upper-case) |
 | `docs/05_CPU_HBM_ROADMAP.md` | CPU-HBM roadmap (96 lines) | history | `docs/history/05_cpu_hbm_roadmap.md` | Platform notes (lines 69-76) feed `docs/hardware.md`. — done (WP-1.0; file name kept upper-case) |
 | `docs/06_LITERATURE_RESULTS.md` | published baselines per fixed workload (292 lines) | history | `docs/history/06_literature_results.md` | Brief §5.2 explicit. `tests/test_config.py:71-76` reads it, so it needs a test change. — done (WP-1.0; file name kept upper-case) |
-| `docs/README.md` | docs index | adapt | `docs/README.md` | Rewrite per brief §10. |
+| `docs/README.md` | docs index | adapt | `docs/README.md` | Rewrite per brief §10. — done (WP-7.1a) |
 | `docs/investigations/llamacpp-placement-instability.md` | placement investigation (249 lines) | history | `docs/history/investigations/llamacpp-placement-instability.md` | Conclusions fold into `docs/engines/llamacpp.md`. §10 below. Brief §6.1 says read before changing placement. — done (WP-1.0) |
 | `docs/refactor/BRIEF.md` | the brief | keep | `docs/refactor/BRIEF.md` | |
 | `pyproject.toml` | packaging | adapt | `pyproject.toml` | §11. — done (WP-1.2: distribution `bench`, deps trimmed) |
@@ -348,6 +348,7 @@ Edits outside the owned list: `tests/test_cli.py`, `tests/test_config.py`, `test
 | WP-7.2 | — | `tools/check_docs.py`, `tests/test_docs.py`, `tests/fixtures/docs/` | docs link, path, CLI and reference checker (PLAN Phase 7); the fixtures are a small repository for its tests, not documentation |
 
 | I-4 | `campaign.idle_dir_for`, `campaign._node_dir_name` | moved to `store.idle_dir_for` / `store.idle_node_dir_name` | the store owns the results layout; `_idle_baseline` uses this node's baseline; `index.csv` created atomically with its header; Slurm scripts use `--pending`, `--record-skips`, `--campaign-id` |
+| WP-7.1a | — | `README.md` (rewritten), `docs/README.md` (rewritten), `docs/overview.md`, `docs/running.md`, `docs/metrics.md`; `docs/refactor/VALIDATION.md` §2 | guides and the first-day runbook; legacy `docs/03_RUNNING_THE_BENCHMARKS.md` content absorbed (flat binding contract in `running.md` §4.4; its result directory belongs to the old layout), the file is retired by WP-7.1b |
 ### Removed in I-3 (manager integration)
 
 - `store._checks` (the stub checks, with `trace_valid` built from `Engine.collect` problems), the `metrics_not_computed`
