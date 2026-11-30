@@ -1,0 +1,33 @@
+{
+  "schema_version": "1.0",
+  "requested": {
+    "treatment": null,
+    "tier": "hbm",
+    "sockets": 1,
+    "policy": "membind",
+    "ranks": [
+      {
+        "socket": 0,
+        "cpus": [
+          0,
+          1
+        ],
+        "cpu_nodes": [
+          0
+        ],
+        "mem_nodes": [
+          8
+        ]
+      }
+    ],
+    "wrapper_argv": []
+  },
+  "snapshots": [],
+  "measured": {
+    "after_load": null,
+    "after_run": null
+  },
+  "variant_detected": null,
+  "engine_reports": [],
+  "warnings": []
+}

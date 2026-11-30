@@ -1,0 +1,8 @@
+{
+  "available": true,
+  "min_running_pct": 71.5,
+  "groups": {
+    "mem": [],
+    "compute": []
+  }
+}

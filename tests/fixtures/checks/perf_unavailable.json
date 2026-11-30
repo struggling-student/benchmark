@@ -1,0 +1,5 @@
+{
+  "available": false,
+  "reason": "perf_event_paranoid=2 and no sudo",
+  "min_running_pct": null
+}
