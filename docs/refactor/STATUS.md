@@ -5,7 +5,11 @@ Last update: 2026-11-30.
 
 ## Phase
 
-**Phase 7 — starting (2026-11-30; Lucian: "Start Phase 7 when Phase 6 is merged").** See the work board.
+**Phase 7 — running (started 2026-11-30; Lucian: "Start Phase 7 when Phase 6 is merged").** WP-7.1 is split in two
+with disjoint files: WP-7.1a (README, `docs/README.md`, overview, running, metrics, VALIDATION §2 runbook) and WP-7.1b
+(setup, hardware, workloads, engines; retires `docs/02_*`/`docs/03_*` to `docs/history/`). WP-7.2 builds the link and
+consistency checker (`tools/check_docs.py`) in parallel; the manager runs it on the new docs after 7.1 merges. WP-7.3
+(fresh Opus review with only the brief and the repository) follows.
 
 **Phase 6 — done (2026-11-30).** WP-6.1 (`bench campaign`), WP-6.2 (Slurm scripts, `cresco8.example.env`,
 `scripts/_env.sh`), F-1 and the manager integration I-4 merged. `slurm/submit-campaign.sh --dry-run` ran end to end
@@ -80,7 +84,10 @@ Integration branch: `refactor/three-engine` (from `develop` at `0ed09ae`). Nothi
 | I-4 | Idle baseline per node in the store, `index.csv` header race, Slurm wiring | Opus (manager) | `36db292`, `4e1e274` | done | 2026-11-30 |
 | WP-6.2 | Slurm scripts, `cresco8.example.env`, `scripts/_env.sh` | Sonnet | merged (`9d984a0`) | done (ADR-040 accepted after the end-to-end dry run; V-SLURM-1..5, R-12) | 2026-11-30 |
 | F-1 | Follow-ups: monitor warning fields, `metrics.py` per-group nulls and AMX totals | Sonnet | merged (`2c2f1c9`) | done | 2026-11-30 |
-| WP-7.1 … WP-7.3 | see `PLAN.md` | — | — | not started (after Phase 6 merges) | 2026-11-30 |
+| WP-7.1a | Docs: README, index, overview, running, metrics, cluster runbook | Sonnet | `refactor/wp-7.1a-docs-guides`, `../benchmark-wt/wp-7.1a` | running | 2026-11-30 |
+| WP-7.1b | Docs: setup, hardware, workloads, engines; retire legacy guides | Sonnet | `refactor/wp-7.1b-docs-reference`, `../benchmark-wt/wp-7.1b` | running | 2026-11-30 |
+| WP-7.2 | Docs link, path, CLI, ADR and V-row checker | Haiku | `refactor/wp-7.2-docs-checks`, `../benchmark-wt/wp-7.2` | running | 2026-11-30 |
+| WP-7.3 | Fresh independent review | Opus | — | not started (after 7.1/7.2 merge) | 2026-11-30 |
 
 ## Manager integration backlog
 
