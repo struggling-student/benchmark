@@ -328,3 +328,5 @@ Edits outside the owned list: `tests/test_cli.py`, `tests/test_config.py`, `test
 | WP-2.3 | — | `configs/workloads/manifests/long-prompt-v1/` | `sources.json`, `index.json` and two manifests (one per distinct `tokenizer.json` sha256), ADR-025 |
 | WP-4.2 | — | `src/bench/monitor/rapl.py`, `src/bench/monitor/process.py`, `tests/test_rapl.py`, `tests/test_process.py`, `tests/fixtures/powercap/` | RAPL and process monitors (ADR-031, ADR-033); replace `telemetry.py` |
 | WP-4.2 | `src/bench/telemetry.py` | — | removed: only `tests/test_modular_runtime.py` imported it; Docker, NVIDIA and the one-CSV session are dropped by design |
+| WP-4.3 | — | `src/bench/monitor/placement.py`, `tests/test_placement_evidence.py`, `tests/fixtures/numa/` | placement evidence monitor (ADR-034); fixtures are hand-made `numa_maps`/`numastat -p` text and `proc` trees, not recordings from the cluster |
+

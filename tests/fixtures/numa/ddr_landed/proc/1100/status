@@ -1,0 +1,7 @@
+Name:	llamacpp_driver
+State:	S (sleeping)
+Pid:	1100
+PPid:	1
+Cpus_allowed:	ff
+Cpus_allowed_list:	0-3
+Mems_allowed_list:	0-3
