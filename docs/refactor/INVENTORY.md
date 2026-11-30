@@ -273,3 +273,8 @@ needed because it imported the removed functions).
 | WP-2.2 | — | `configs/campaigns/core.yaml`, `configs/campaigns/full.yaml` | campaigns of Q-08; `pilot.yaml` header recomputed |
 | WP-2.3 | — | `tools/long_prompt/`, `scripts/fetch-long-prompt.sh`, `tests/test_long_prompt.py` | RULER single-needle importer, fetch script, tests (tree amendment) |
 | WP-2.3 | — | `configs/workloads/manifests/long-prompt-v1/` | `sources.json`, `index.json` and two manifests (one per distinct `tokenizer.json` sha256), ADR-025 |
+| WP-3.1 | — | `drivers/common/` (`bench.h`, `bench.c`, `bench_selftest.c`, `CMakeLists.txt`) | engine-neutral native timing core of the driver contract (static library `bench_common`, also for WP-3.2); `bench_selftest` probes SHA-256, the manifest reader and the JSON writer for the tests (ADR-027) |
+| WP-3.1 | — | `drivers/tinyllama_driver.c`, `drivers/CMakeLists.txt` | TinyLlama.c driver programs `tinyllama_driver_fp32`/`_q8`, built against the pinned tree (ADR-006, ADR-027) |
+| WP-3.1 | — | `scripts/build-tinyllama.sh` | build script and `build-facts.json` (ADR-026) |
+| WP-3.1 | — | `tests/drivers/test_tinyllama_driver.py` | driver tests on a synthetic TinyLlama.c model; skipped without cmake, a C compiler or a TinyLlama.c tree |
+| WP-3.1 | — | `docs/requests/tinyllama.md` | requests to TinyLlama.c (Q-11), R-1 to R-10 |

@@ -424,3 +424,53 @@ the repository (brief §12.4), under `${BENCH_CACHE:-~/.cache/bench}` unless ove
 
 *Consequences.* Builds and models are found the same way on the laptop and on the cluster (`configs/cluster/*.env` sets
 the roots, WP-6.2). Two parallel WPs never invent their own paths.
+
+### ADR-027 — TinyLlama.c driver and the native timing core — **proposed** (WP-3.1 design, to be confirmed by the manager)
+
+*Context.* ADR-006 compiles the TinyLlama.c driver against the pinned tree because TinyLlama.c has no library
+(`docs/requests/tinyllama.md` R-1). Several details are not fixed by `drivers/README.md` or ADR-006: how the driver
+gets placement evidence, what happens when the engine ends the process, when the vocabulary is checked, and how the
+`LLAMA_*` environment and the driver's options interact. WP-3.2 reuses `drivers/common/` from C++.
+
+*Decision.*
+
+- **One engine-neutral core.** `drivers/common/bench.{h,c}` (C11 + POSIX, `extern "C"`, static library
+  `bench_common`) owns everything the contract fixes: option parsing, the manifest reader and SHA-256, the clock
+  anchor, markers, prewarm, the control pipe, the W/R loop with its own argmax and exactly `output_tokens` tokens,
+  `requests.jsonl`, `driver.json` and the exit codes. An engine supplies a `BenchEngine` table of callbacks
+  (`configure`, `load`, `prefill` returning the last row's logits, `decode`, `reset`, `after_requests`,
+  `describe_engine`, `describe_resolved`, `finish`, `failure`). Nothing between `t_submit` and `t_done` writes or
+  allocates in the core; records and markers are written after `t_done`.
+- **Engine failures.** TinyLlama.c's `fail()` calls `exit()` (R-5). The core registers an `atexit` handler before
+  `load`; if the process ends before the core's normal end, the handler appends the pending markers, lets the engine
+  write its report (`finish`), completes `clock.json` and `driver.json` (with the engine's failure message as a note)
+  and calls `_exit(4)` (`_exit(7)` if those writes fail).
+- **Vocabulary check after load.** A native engine knows its vocabulary only after load (R-6). The core checks
+  `ids < vocab` after `load_end` and before `prewarm_start` (still exit 3, still before any request); the input
+  sha256 and length checks stay before load.
+- **Placement evidence.** The driver compiles TinyLlama.c's own `src/app/report.c` unchanged and writes its schema-v2
+  report to `<output-dir>/engine/placement_report.json` at the end of the run or after an engine failure (R-3). After
+  the last request it calls `engine_kv_stats` with page verification (unless `LLAMA_KV_VERIFY=0`, as the app) and
+  records the result in `driver.json` `engine.kv`. The KV evidence is therefore taken once per run, outside every
+  timed window.
+- **Environment.** `--threads` sets `LLAMA_THREADS` and `--prefill-batch` sets `LLAMA_PREFILL_BATCH`; a different
+  value already in the environment is refused with exit 2. `LLAMA_PROFILE` other than `0` is refused with exit 2,
+  because it times inside the measured windows (R-8). App-only variables (`LLAMA_BENCH_PREWARM_SECONDS`,
+  `LLAMA_TOKENS_OUT`) are ignored with a note. Every `LLAMA_*` value is recorded in `driver.json`
+  `resolved.llama_env`, with the ones the driver set listed in `resolved.llama_env_set_by_driver`.
+- **Prefill and prewarm.** Prefill uses `engine_forward_batch` in chunks of `engine_max_batch` (logits of the last
+  row only, `LOGITS_ALL` storage when `LLAMA_PREFILL_LOGITS=all`, as the app's `run_sequence`); decode uses
+  `engine_forward`. The prewarm repeats the same chunks over the first `min(input_tokens, 1024)` tokens without
+  logits, as the app's `bench_prewarm` (R-2).
+- **Empty KV cache.** There is no reset call; each request restarts at position 0, which rewrites the cache (the
+  guarantee stated in TinyLlama.c's `src/app/app.c:477-480`, R-7).
+- **Build.** `drivers/CMakeLists.txt` sets TinyLlama.c's Release flags (`-O3`, asserts on) as a cache entry before
+  `project()` and adds the pinned tree with `add_subdirectory`. The two programs link the same OBJECT libraries as
+  `run`/`runq`. `scripts/build-tinyllama.sh` records AMX as "compiled" (`options.amx_compiled`, the condition of
+  `src/kernels/gemm.c:212-213`) and the build host's `amx_tile` flag separately, because TinyLlama.c dispatches AMX
+  at run time. `--require-amx` makes a build without AMX kernels fail (exit 3).
+
+*Consequences.* A run whose engine fails still leaves a complete `clock.json`/`driver.json` and the engine report.
+The order "vocabulary after load" differs from `drivers/README.md` §2 step 2 (reported as a contract gap). The driver
+must follow TinyLlama.c's CMake target names and `report.c` globals at every new pin; the configure step fails with
+a message if a target is missing. WP-3.2 links `bench_common` and implements `BenchEngine` for llama.cpp.
