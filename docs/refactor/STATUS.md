@@ -83,10 +83,8 @@ Store changes no single WP owns; done by the manager once their inputs have merg
   Linux (falls back to the last `on_ready`); fix = a `bye` line from the harness after `done n`, a contract amendment for
   all drivers; (b) nothing writes `<campaign>/idle/` yet (`idle.yaml` with `node`, `summary.json` per §6.3) — campaign
   runner (WP-6.1); (c) placement/RAPL/process text warnings lose `fields` — use perf's `code: message [fields]` form.
-- I-3 (running in `refactor/i-3-finalize`, `../benchmark-wt/i-3`; Lucian: "Start Phase 6 when I-3 is merged", then "Start Phase 7 when Phase 6 is merged"; "Lift the parallel cap to 7 for Phase 6"): call the metrics entry point and `evaluate_run` at finalize; per-request
-  `metrics` into `requests.jsonl`, `metrics`/`phases`/`checks`/`status`/`reasons` into `summary.json`, `index_status` into
-  `index.csv` (+ `cv_flag`); `write_agreement` at campaign level; `variant_detected`/`variant_check` into `summary.json`;
-  keep the store's `harness` check; drop the store's stub `_checks` and overlapping placeholder warnings (WP-5.2 notes). Changes written result files; may merge before Q-10 (Lucian, 2026-11-30).
+- I-3 (done, `796d54e`): metrics and checks at finalize; `requests.jsonl` gets `metrics` once (driver bytes kept, one
+  atomic replace); `checks.harness` always present; agreement campaign-only; adapter `collect` problems fail `trace_valid`.
 - I-2 (done, merged): wire the Phase 4 monitors into `execute_cell` through the ADR-031 lifecycle. Notes from the
   reports: split `"code: message"` warnings into `{code, message, fields}`; fill `summary.power.idle_baseline` from
   the campaign's `idle/` run (`measure_idle_baseline`, WP-4.2); call `PlacementMonitor.on_done(n)` at `done n` (duck-typed,
@@ -97,6 +95,8 @@ Store changes no single WP owns; done by the manager once their inputs have merg
   `ControlPipe.serve`, `stop()` only after `markers.jsonl`/`clock.json` are complete; merge `summary["perf"]`.
   Energy source for `phases.*.energy_*`: powercap (WP-4.2) — independent of perf availability and carries DRAM; the
   perf RAPL events stay as a cross-check (manager decision, 2026-11-30).
+- Follow-ups from I-3: `metrics.py` should name empty `metrics_by_perf_group` Stats and expose per-phase AMX totals
+  (the store patches both today); `agreement.csv` appends are not locked against concurrent Slurm jobs (WP-6.1).
 - Calibration: `roofline_gbps`/`ref_ghz` stay null (`calibration_missing`). Candidate for the Xeon Max node profile:
   552 GB/s HBM and 262 GB/s DDR read per socket (prior art, `docs/hardware.md` §8, not re-measured on the pinned stack);
   decide with WP-6.x whether a node profile may fill them, labelled.
