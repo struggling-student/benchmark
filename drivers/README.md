@@ -40,7 +40,8 @@ Status: contract only. No driver exists yet; nothing here is cluster-validated.
 | `--control-pipe` | path | no | Directory with the two FIFOs of §3. Absent: no waiting between requests. |
 
 Engine options (for example llama.cpp flash attention or KV type, vLLM mode) may follow the common options. Each
-driver documents them in `docs/engines/<engine>.md` and echoes its full argv into `engine/driver.json`.
+driver documents them in `docs/engines/<engine>.md` and echoes its full argv into `engine/driver.json`. §8 lists them
+per driver.
 
 Placement (CPU and memory binding) is applied **outside** the driver by the harness (`numactl`, `taskset`) or through
 the engine's own documented mechanism (TinyLlama.c `LLAMA_*` variables, vLLM `VLLM_CPU_OMP_THREADS_BIND`). A driver
@@ -160,3 +161,22 @@ every non-zero case the files already written are kept (CLAUDE.md rule 4).
 The contract is versioned together with the trace schema (`bench.trace.TRACE_SCHEMA_VERSION`). A change bumps the
 version, adds a note to `docs/results-format.md` §11, and needs an ADR (PLAN.md: interfaces fixed in WP-1.1 change only
 by a manager decision).
+
+## 8. Engine-specific options
+
+Accepted after the common options of §1. A value outside the listed set, an option given twice, a missing value or an
+unknown option exits 2. An option that is absent keeps the engine's default; the driver records the requested value
+and its source (`option` or the engine default) and the value actually used in `engine/driver.json` `resolved`.
+
+### `llamacpp_driver` (ADR-030 item 1, WP-3.2)
+
+| Option | Value | llama.cpp field (llama.cpp@2924a0e) | Absent | Echo in `resolved` |
+| --- | --- | --- | --- | --- |
+| `--flash-attn` | `on`, `off`, `auto` | `llama_context_params.flash_attn_type` (`include/llama.h:392`) | `auto` | `requested.flash_attn`; `flash_attention` = the value used (`auto` resolved from llama.cpp's log; `null` if the log line is missing) |
+| `--cache-type-k`, `--cache-type-v` | `f32`, `f16`, `bf16`, `f8_e4m3`, `q8_0`, `q4_0`, `q4_1`, `iq4_nl`, `q5_0`, `q5_1` (the KV types of `common/arg.cpp:281-292`, named by `ggml_type_name`) | `type_k`, `type_v` (`include/llama.h:406-407`) | `f16` | `kv_type_k`, `kv_type_v`, `kv_dtype` (`null` when K and V differ), `kv_cache_log` (llama.cpp's KV line) |
+| `--load-mode` | `auto`, `none`, `mmap`, `mlock`, `mmap+mlock`, `dio` (as `-lm`, `common/arg.cpp:2678-2693`) | `llama_model_params.load_mode` (`include/llama.h:340`) | `auto` | `load_mode`; `load_mode_effective` from llama.cpp's log |
+| `--repack` | `0`, `1` | `llama_model_params.use_extra_bufts` (`include/llama.h:364`; the CLI's `--repack`/`-nr`) | `1` | `repack`, `use_extra_bufts` |
+| `--prefill-ubatch` | integer ≥ 1 | `n_ubatch` (`include/llama.h:380`) | `512`, capped at `n_batch` | `prefill_ubatch` (used), `prefill_ubatch_requested` |
+
+The driver accepts no other engine option. Placement is not an option (no `--numa`, ADR-011). Details, the context
+padding of llama.cpp and the build: `docs/engines/llamacpp.md` §9-§10 and ADR-036.

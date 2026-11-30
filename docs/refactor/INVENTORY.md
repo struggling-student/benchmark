@@ -334,3 +334,6 @@ Edits outside the owned list: `tests/test_cli.py`, `tests/test_config.py`, `test
 | WP-3.1 | — | `scripts/build-tinyllama.sh` | build script and `build-facts.json` (ADR-026) |
 | WP-3.1 | — | `tests/drivers/test_tinyllama_driver.py` | driver tests on a synthetic TinyLlama.c model; skipped without cmake, a C compiler or a TinyLlama.c tree |
 | WP-3.1 | — | `docs/requests/tinyllama.md` | requests to TinyLlama.c (Q-11), R-1 to R-10 |
+| WP-3.2 | — | `drivers/llamacpp_driver.cpp`, llama.cpp section of `drivers/CMakeLists.txt` | llama.cpp driver program `llamacpp_driver` on `drivers/common`, built against the pinned tree with `add_subdirectory` (ADR-005, ADR-030, ADR-036) |
+| WP-3.2 | — | `scripts/build-llamacpp.sh` | build script (cluster/local modes, GCC ≥ 14 policy, ISA probe) and `build-facts.json`; also builds `llama-bench` and `llama-simple` (ADR-026, ADR-036) |
+| WP-3.2 | — | `tests/drivers/test_llamacpp_driver.py` | driver and build tests on synthetic GGUFs; skipped without cmake, a C++ compiler, `gguf`/`numpy` or a llama.cpp tree |

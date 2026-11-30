@@ -702,3 +702,46 @@ hooks give `on_ready(k)` only.
 *Why not a sampler thread.* It would catch the process alive at the end, but adds a thread that reads large `numa_maps`
 files while requests run, which can disturb timing; the `on_done` hook gives the same moment outside the timed window.
 
+
+### ADR-036 — llama.cpp driver and build (WP-3.2) — **proposed** (local tests only; cluster check pending, V-LC-1, V-LC-3, V-LC-4)
+
+*Context.* ADR-005 fixes a native llama.cpp driver on the extended batch API; ADR-030 fixes its engine options;
+ADR-011 fixes placement; the core (`drivers/common`, ADR-027) asks the engine for `context == --context-cap` and calls
+`prefill(pos = 0)` repeatedly during prewarm without `reset`. Some of the pin's behaviour does not fit these as written.
+Citations are `llama.cpp@2924a0e:<path>:<line>`.
+
+*Decision.*
+- **Context padding.** llama.cpp rounds `n_ctx` up to a multiple of 256 (`src/llama-context.cpp:425`), so a cap of 128
+  allocates 256 cells. The driver reports `context = --context-cap` to the core when the allocated `n_ctx` is the cap or
+  exactly the cap rounded up to 256, and records `n_ctx_allocated`, `n_ctx_padded` and a note; any other value exits 4.
+  No position beyond the cap is used. The KV memory of a padded cell is larger than the cap needs (recorded, not hidden;
+  ADR-017 capacity estimates use the cap). `n_batch` is clamped by llama.cpp to the unpadded `n_ctx`
+  (`src/llama-context.cpp:349`).
+- **Batch API.** `llama_batch_ext_*` + `llama_process(LLAMA_PROCESS_TYPE_DECODE)` (ADR-005, C4), not the deprecated
+  `llama_decode` (`include/llama.h:969-1017`). Prompt batches are built once at load from the manifest (chunks of
+  `n_batch`, last-row logits on the last chunk) and reused; the decode batch is refilled in place. A prompt with an id
+  outside the vocabulary is not prebuilt, so the core's own check gives exit 3.
+- **KV reset and prewarm.** `llama_memory_clear(memory, false)` before each request, and before a prewarm pass that starts
+  again at position 0 (positions must be consecutive per sequence); both are outside every timed window.
+- **Engine options absent.** libllama's defaults (`src/llama-context.cpp:4410-4450`, `src/llama-model.cpp:3631-3649`):
+  flash attention `auto`, KV `f16`/`f16`, load mode `auto`, extra buffer types on, `n_batch` 2048, `n_ubatch` 512. Each
+  `resolved.requested` entry says whether the value came from an option or the default. The adapter always passes the
+  first four, so the defaults matter only for hand-run drivers.
+- **Resolved values from the log.** The API does not return the effective flash attention or load mode; the driver reads
+  them from llama.cpp's log lines (`src/llama-context.cpp:707-726`, `src/llama-model.cpp:1869-1874`) and records `null`
+  plus a note if a line is missing. The log goes to a buffer allocated before load (echoed to stderr during load only)
+  and is written to `engine/llama.log` after the last request; buffer sizes are parsed from it.
+- **Threads.** One ggml threadpool for single-token and batch work, `strict_cpu = true` with the process's allowed CPUs
+  (`sched_getaffinity`) as the mask, so the placement chosen by the harness's `numactl` is the one ggml pins to. No
+  `llama_numa_init`. More threads than allowed CPUs exits 2. Not on macOS (no cpumask, recorded).
+- **Build.** `scripts/build-llamacpp.sh` builds the driver, `llama-bench` (ADR-005 cross-check) and `llama-simple` (the
+  tests' greedy agreement check) with static libraries, `GGML_NATIVE=ON`, `GGML_OPENMP=OFF`, `GGML_BACKEND_DL=OFF`,
+  `GGML_CPU_ALL_VARIANTS=OFF`. Cluster mode (default on Linux) refuses a compiler that is not GCC ≥ 14: a benchmark
+  policy from ADR-002's consequences and V-LC-1, not a llama.cpp requirement; `--skip-compiler-check` overrides it with a
+  warning. Local mode (default on macOS) is CPU only (Metal, BLAS, Accelerate off). AMX is detected from the CPU
+  backend's own compile macros (`ggml/src/ggml-cpu/amx/amx.cpp:19`), not inferred from the host; `--require-amx` exits
+  3 without them. TinyLlama.c and llama.cpp are never configured in one build tree (their Release flags differ).
+
+*Consequences.* The driver's `context` equals the cap in every trace; the padded allocation is visible in
+`driver.json`. llama-bench is built but never used for results. A real-model greedy check against llama.cpp's own tools
+is not automated (it needs a byte-level prompt) and is part of R-07.
