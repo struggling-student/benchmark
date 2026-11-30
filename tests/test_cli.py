@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import json
 import logging
+import sys
 from pathlib import Path
 
 import pytest
@@ -84,7 +85,7 @@ def test_cli_logger_stays_in_the_bench_hierarchy() -> None:
 
 @pytest.mark.parametrize(
     ("command", "work_package"),
-    [("prepare", "WP-3.5"), ("build", "WP-3.6"), ("campaign", "WP-6.1")],
+    [("prepare", "WP-3.5"), ("campaign", "WP-6.1")],
 )
 def test_unimplemented_subcommands_exit_2_and_name_the_work_package(
     command: str, work_package: str, capsys: pytest.CaptureFixture[str]
@@ -328,8 +329,11 @@ def test_hbm_placement_fails_cleanly_where_there_is_no_hbm(
 
 
 def test_run_rejects_an_engine_without_an_adapter_yet(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Every family has an adapter by now (WP-3.x); a family whose module is missing still fails
+    # cleanly. `None` in sys.modules makes the import raise ModuleNotFoundError.
+    monkeypatch.setitem(sys.modules, "bench.engines.llamacpp", None)
     args = [part if part != "fake" else "llamacpp" for part in RUN]
     assert main([*args, "--results-root", str(tmp_path)]) == 2
     assert "no adapter yet" in capsys.readouterr().err

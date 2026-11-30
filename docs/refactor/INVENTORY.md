@@ -235,6 +235,14 @@ is replaced by `test_workload_manifest_names_a_stream` and `test_workload_manife
 is committed, `test_config` +1; removed 1). Edits outside the owned list: `tests/test_modular_runtime.py` (the removal above;
 needed because it imported the removed functions).
 
+### Removed or changed in WP-3.6
+
+`tests/test_cli.py`: the parametrized case `("build", "WP-3.6")` of `test_unimplemented_subcommands_exit_2_and_name_the_work_package`
+is removed (`bench build` is implemented; `tests/test_build.py` covers it), and `test_run_rejects_an_engine_without_an_adapter_yet`
+no longer relies on `llamacpp` having no adapter: it hides the module with `sys.modules` and still checks the clean error.
+Edits outside the owned list: `tests/test_cli.py` (the two changes above; needed because the premises were removed on purpose).
+New: `tests/test_build.py` (21), `tests/test_native_engines.py` (35 including 12 golden-file cases).
+
 ## 5. Findings that shape the design
 
 

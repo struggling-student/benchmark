@@ -14,10 +14,13 @@ validated on the cluster (job id named).
 | V-TOPO-2 | SNC4 handling | impl (WP-1.3) | `pytest tests/test_topology.py -k snc4` (synthetic fixture) | — | R-03 (SNC4 node, if one is available) |
 | V-PLACE-1 | Placement treatments `hbm/ddr × 1s/2s` resolve without node literals; allowed-cpuset check | impl (WP-1.3) | `pytest tests/test_placement.py`; `test_no_node_literals_in_source` | — | R-03 |
 | V-LC-1 | llama.cpp `b12864` AMX build (gcc ≥ 14, `GGML_NATIVE`, `GGML_OPENMP=OFF`) | — | — | — | R-04 |
-| V-LC-2 | llama.cpp 1-socket `--cpunodebind/--membind` + `-lm none` placement is stable (ADR-011) | — | — | — | R-08 |
+| V-LC-2 | llama.cpp 1-socket `numactl --physcpubind` + `--membind` (2 sockets / SNC4: `--interleave`) + `-lm none` placement is stable (ADR-011 and amendment) | impl (WP-3.6 adapter) | `pytest tests/test_native_engines.py` (command goldens for every placement × topology fixture) | — | R-08 |
 | V-LC-3 | llama.cpp native driver: exact counts, trace valid | — | — | — | R-07 |
 | V-TL-1 | TinyLlama.c out-of-tree driver build at `c5c73e3` (ADR-006) | — | — | — | R-05 |
 | V-TL-2 | TL gs32 repack: blocks identical to the GGUF | — | — | — | R-07 (agreement) |
+| V-LC-4 | llama.cpp driver engine options (`--flash-attn`, `--cache-type-k/-v`, `--load-mode`, `--repack`, `--prefill-ubatch`) are accepted and echoed in `engine/driver.json` `resolved` | adapter side impl (WP-3.6, names fixed in `docs/engines/llamacpp.md` §2); driver side — (WP-3.2) | `pytest tests/test_native_engines.py` (adapter only) | — | R-07 |
+| V-TL-3 | TinyLlama.c under `numactl --physcpubind` (CPU set only) with `LLAMA_SOCKETS`, `LLAMA_PLACEMENT=hbm-only\|ddr`, `LLAMA_PLACEMENT_STRICT=1`: the engine binds and verifies pages on the placement's own nodes at 1 and 2 sockets; SNC4 behaviour | impl (WP-3.6 adapter) | `pytest tests/test_native_engines.py` (environment and wrapper goldens) | — | R-07, R-10 (the engine's placement report) |
+| V-BUILD-1 | `bench build <engine>`: source at the pinned commit by `git archive` (no engine repository touched), `scripts/build-<family>.sh --source DIR --out DIR` (image engines `--image REF@DIGEST --out DIR`), `build-facts.json`, program hashes, `build.json` installed atomically, previous build moved aside (ADR-026) | impl (WP-3.6); scripts: WP-3.1, 3.2, 3.3 | `pytest tests/test_build.py` (stub scripts, throwaway git repo; no compiler) | — | R-04, R-05, R-06 (`bench build llamacpp\|tinyllama --source-repo <clone>` on a compute node; `vllm` with the pinned image) |
 | V-VLLM-1 | vLLM `v0.34.0` image by digest runs under Apptainer; glibc/AVX-512/AMX seen | — | — | — | R-06 |
 | V-VLLM-2 | Stock vLLM lands on DDR in Flat mode (finding); patched `vllm-hbm` lands on HBM; check names the variant | — | — | — | R-09 |
 | V-VLLM-3 | In-process `AsyncLLM` driver: IPC overhead (frontend vs engine-core `first_token_ts`), merged-item rate = 0 | — | — | — | R-07 |

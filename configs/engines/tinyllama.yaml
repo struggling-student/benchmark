@@ -22,4 +22,8 @@ settings:
   thread_policy: all-cores
   kernels: auto                              # LLAMA_KERNELS
   placement_strict: true                     # LLAMA_PLACEMENT_STRICT=1, as in the 70B prior art
-env: {}
+env: {}                                      # other LLAMA_* variables may be added here; the five the adapter derives are refused
+notes: >-
+  The adapter (src/bench/engines/tinyllama.py) derives LLAMA_SOCKETS, LLAMA_PLACEMENT (hbm tier -> hbm-only, ddr tier ->
+  ddr), LLAMA_PLACEMENT_STRICT, LLAMA_KERNELS and LLAMA_PREFILL_BATCH from the placement and these settings, and wraps the
+  driver in `numactl --physcpubind=<cpus>` only: the engine binds and verifies its own memory (docs/engines/tinyllama.md).

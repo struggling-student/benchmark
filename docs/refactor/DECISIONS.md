@@ -425,6 +425,38 @@ the repository (brief §12.4), under `${BENCH_CACHE:-~/.cache/bench}` unless ove
 *Consequences.* Builds and models are found the same way on the laptop and on the cluster (`configs/cluster/*.env` sets
 the roots, WP-6.2). Two parallel WPs never invent their own paths.
 
+### ADR-030 — Native adapters and `bench build` details — **accepted** (WP-3.6; confirmed by the manager at review, 2026-11-30)
+
+*Context.* ADR-005, ADR-006, ADR-011 and ADR-026 leave open how the harness addresses the two native drivers and what
+exactly `bench build` hands the build scripts and expects back.
+
+*Decision.*
+1. **llama.cpp driver options.** After the common arguments the adapter always passes `--flash-attn on|off|auto`,
+   `--cache-type-k T`, `--cache-type-v T` (same dtype, ADR-009), `--load-mode M`, `--repack 0|1`, and
+   `--prefill-ubatch N` when set. The names are llama.cpp's short options spelled long; WP-3.2 implements them.
+   The process is wrapped in `numactl --physcpubind=<list> --membind|--interleave=<nodes>` from `placement.py`; no
+   `OMP_*` or other environment.
+2. **TinyLlama.c is wrapped in `numactl --physcpubind=<list>` only.** The engine takes the socket and its worker CPUs
+   from the process's allowed CPUs and binds and verifies its own memory (`TinyLlama.c@c5c73e3:docs/architecture.md:64,
+   158-162,191`, `docs/configuration.md:92,138-141`), so no memory policy is added. The adapter derives `LLAMA_SOCKETS`
+   (placement), `LLAMA_PLACEMENT` (`hbm` tier → `hbm-only`, `ddr` tier → `ddr`), `LLAMA_PLACEMENT_STRICT`
+   (`placement_strict`; `hbm-only` refuses `0`), `LLAMA_KERNELS` and, when set, `LLAMA_PREFILL_BATCH`. It does not set
+   `LLAMA_BENCH_PREWARM_SECONDS` (CLI `--benchmark` only, C10) or `LLAMA_THREADS` (the driver receives `--threads`).
+   An engine config `env` may not set the derived five.
+3. **`bench build` calls** `bash scripts/build-<family>.sh --source DIR --out DIR` (image engines: `--image REF@DIGEST
+   --out DIR`; the digest must be the pin's). Programs are looked up as `<out>/<name>`, `<out>/bin/<name>`, or the
+   relative path in the optional `programs` object of `build-facts.json`; image engines add `image` (`image` or
+   `image.sif`). A Python driver that is its own source (`driver.source` has the program's name) is copied from the
+   repository when the script leaves none (`origin: repo-driver-source`). `build.json` nests the §7.1 block as `build`
+   (without `binary_sha256`, which depends on the cell's program); the adapter's `build_block(cell)` adds it. Source:
+   `git archive <commit>` of `--source-repo`, or of the cache clone made by the explicit `--clone` (the only network
+   access). Staging lives in `.staging-*` under the build root; a failed build keeps it and installs nothing; a success
+   removes it and moves a previous build of the same key to `<key>.<UTC stamp>` (`-2`, `-3` on a clash).
+
+*Consequences.* WP-3.1, WP-3.2 and WP-3.3 scripts are checked against item 3; WP-3.2 against item 1. `store.py` still
+writes `engine.build: null` and the `build_not_recorded` warning; wiring `Engine.describe()["build"]` and
+`Engine.build_block()` into `run.yaml` is a small store change for the manager or WP-5.x. 2026-11-30.
+
 ### ADR-031 — Monitor interface — **accepted** (manager decision, before Phase 4)
 
 *Context.* Lucian asked for Phase 4 in parallel with Phase 3 and lifted the parallel-WP cap from 4 to 7 for it
