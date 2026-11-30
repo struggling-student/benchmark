@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 import yaml
-from helpers import STARTED, read_summary
+from helpers import STARTED, read_summary, run_fake
 
 from bench import config as c
 from bench import store
@@ -573,3 +573,24 @@ def test_every_null_in_metrics_and_phases_is_named_by_a_warning(
     for name, check in summary["checks"].items():  # a skipped check is named as well
         if check["result"] == "skipped":
             assert f"checks.{name}" in explained, name
+
+
+def test_adapter_collect_problems_still_invalidate_the_run(tmp_path: Path) -> None:
+    """A problem only the adapter finds (here a stand-in for vLLM `kv_dtype_mismatch`) fails
+    `trace_valid`; I-3 must not drop the `Engine.collect` findings."""
+    from bench.engines.base import CollectedTrace
+    from bench.engines.fake import FakeEngine
+    from bench.trace import Problem
+
+    class FindsAProblem(FakeEngine):
+        def collect(self, paths, cell=None) -> CollectedTrace:  # type: ignore[override]
+            found = super().collect(paths, cell=cell)
+            found.problems.append(Problem("kv_dtype_mismatch", "resolved bf16, cell asks f32"))
+            return found
+
+    result = run_fake(tmp_path / "results", engine_class=FindsAProblem, monitors=())
+    assert result.status == "invalid"
+    summary = read_summary(result)
+    assert summary["checks"]["trace_valid"]["result"] == "fail"
+    assert "kv_dtype_mismatch" in summary["checks"]["trace_valid"]["value"]
+    assert [r["check"] for r in summary["reasons"]] == ["trace_valid"]

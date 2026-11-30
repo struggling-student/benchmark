@@ -342,3 +342,11 @@ Edits outside the owned list: `tests/test_cli.py`, `tests/test_config.py`, `test
 | WP-3.2 | — | `scripts/build-llamacpp.sh` | build script (cluster/local modes, GCC ≥ 14 policy, ISA probe) and `build-facts.json`; also builds `llama-bench` and `llama-simple` (ADR-026, ADR-036) |
 | WP-3.2 | — | `tests/drivers/test_llamacpp_driver.py` | driver and build tests on synthetic GGUFs; skipped without cmake, a C++ compiler, `gguf`/`numpy` or a llama.cpp tree |
 | WP-5.1 | — | `src/bench/metrics.py`, `tests/test_metrics.py`, `tests/golden/` (`make_fixtures.py`, `README.md`, `requests_r5/`, `special/`, `phases_2s/`) | metrics from the trace and the sliced series (§8; ADR-037); fixtures are hand-made, expected values computed by hand in the READMEs |
+
+### Removed in I-3 (manager integration)
+
+- `store._checks` (the stub checks, with `trace_valid` built from `Engine.collect` problems), the `metrics_not_computed`
+  warning, the store's own `size_budget` warning and `SIZE_BUDGET_BYTES`: replaced by `bench.checks.evaluate_run`
+  (WP-5.2) and `bench.metrics` (WP-5.1) at finalize. The adapter's `Engine.collect` problems still fail `trace_valid`
+  (`store._fold_engine_problems`, manager fix at review). Tests changed, not removed: `tests/test_store.py` two
+  assertions renamed and updated (metrics now computed).

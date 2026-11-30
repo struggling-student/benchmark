@@ -765,6 +765,30 @@ def _check(result: str, detail: str | None = None, value: Any = None) -> dict[st
     return {"result": result, "detail": detail, "value": value}
 
 
+def _fold_engine_problems(
+    collected: CollectedTrace | None, checks: dict[str, Any], reasons: list[dict[str, str]]
+) -> None:
+    """The adapter's own findings from `Engine.collect` (a missing `engine/driver.json`, vLLM
+    `kv_dtype_mismatch`, ...) fail `trace_valid`, as they did before I-3. Problems that
+    `bench.checks` already reported (same text in its detail) are not repeated."""
+    if collected is None or not collected.problems:
+        return
+    current = checks.get("trace_valid") or {}
+    prior = current.get("detail") if current.get("result") == "fail" else None
+    extra = [p for p in collected.problems if str(p) not in (prior or "")]
+    if not extra:
+        return
+    detail = "; ".join(str(p) for p in extra)
+    value = current.get("value") if isinstance(current.get("value"), list) else []
+    checks["trace_valid"] = _check(
+        "fail",
+        "; ".join(text for text in (prior, detail) if text),
+        [*value, *(p.code for p in extra)],
+    )
+    if not any(reason["check"] == "trace_valid" for reason in reasons):
+        reasons.append({"check": "trace_valid", "message": detail})
+
+
 def _calibration() -> tuple[dict[str, Any], list[dict[str, Any]]]:
     calibration = {
         "ddr_cas_bytes": {"value": 64, "source": "brief §4.5"},
@@ -1773,6 +1797,7 @@ def _finalize(
     else:
         for name in CHECK_NAMES:
             checks[name] = _check("skipped", "the checks stage failed (see the harness check)")
+    _fold_engine_problems(collected, checks, reasons)
     combined = CheckResult(
         checks=checks,
         status="invalid" if reasons else "valid",
