@@ -518,3 +518,89 @@ def test_prompt_file_per_length_rejects_unknown_length(tmp_path: Path) -> None:
     source, _ = resolve("long-prompt-v1", "llama-3.2-1b")
     with pytest.raises(WorkloadError, match="no prompt of length 1000"):
         prompt_file(source, 1000, cache=tmp_path)
+
+
+# --- corpus fetch: direct file and Hugging Face CSV container (ADR-023 amendment) -----------------
+
+
+def _csv_container(raw: bytes, *, extra_rows: int = 2) -> bytes:
+    import csv
+    import io
+
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(["id", "title", "author", "text"])
+    for k in range(extra_rows):
+        writer.writerow([str(900 + k), "'Other'", "'Someone'", repr(b"other book")])
+    writer.writerow(["7", "'Test book'", "'Author'", repr(raw)])
+    return out.getvalue().encode("utf-8")
+
+
+def _pin_container(env: Env, container: bytes) -> None:
+    env.sources["corpus"]["container"] = {
+        "kind": "hf-dataset-csv",
+        "repo": "someone/books",
+        "revision": "c" * 40,
+        "path": "books.csv",
+        "sha256": hashlib.sha256(container).hexdigest(),
+        "size_bytes": len(container),
+        "row_column": "id",
+        "row_value": "7",
+        "text_column": "text",
+    }
+    (env.stream / "sources.json").write_text(json.dumps(env.sources), encoding="utf-8")
+
+
+def test_fetch_corpus_extracts_the_pinned_book_from_a_csv_container(tmp_path: Path) -> None:
+    env = Env(tmp_path, {"m": "a" * 64}, raw=None)
+    env.sources = _sources({"m": "a" * 64})  # corpus pin = CORPUS, file not in the cache
+    container = _csv_container(CORPUS)
+    _pin_container(env, container)
+    calls: list[tuple[str, int]] = []
+
+    def download(url: str, limit: int) -> bytes:
+        calls.append((url, limit))
+        return container
+
+    path = workloads.fetch_corpus(STREAM, cache=env.cache, root=env.root, download=download)
+    assert path.read_bytes() == CORPUS
+    assert calls == [
+        (
+            f"https://huggingface.co/datasets/someone/books/resolve/{'c' * 40}/books.csv",
+            len(container),
+        )
+    ]
+    # second call: everything cached and verified, no download
+    workloads.fetch_corpus(STREAM, cache=env.cache, root=env.root, download=download)
+    assert len(calls) == 1
+
+
+def test_fetch_corpus_refuses_a_container_or_book_that_differs_from_its_pin(tmp_path: Path) -> None:
+    env = Env(tmp_path, {"m": "a" * 64}, raw=None)
+    env.sources = _sources({"m": "a" * 64})
+    container = _csv_container(CORPUS)
+    _pin_container(env, container)
+    with pytest.raises(workloads.WorkloadError, match="does not match its pin"):
+        workloads.fetch_corpus(
+            STREAM, cache=env.cache, root=env.root, download=lambda u, n: container + b"x"
+        )
+    other = _csv_container(CORPUS + b"tampered")
+    _pin_container(env, other)  # container pin matches, the book inside does not
+    with pytest.raises(workloads.WorkloadError, match="corpus does not match its pin"):
+        workloads.fetch_corpus(STREAM, cache=env.cache, root=env.root, download=lambda u, n: other)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["'not bytes'", "b'ok' + __import__('os').getcwd()", "plain text", "b'unterminated"],
+)
+def test_extract_csv_book_accepts_only_a_bytes_literal(text: str) -> None:
+    data = ("id,text\n7," + json.dumps(text) + "\n").encode("utf-8")
+    with pytest.raises(workloads.WorkloadError):
+        workloads.extract_csv_book(data, row_column="id", row_value="7", text_column="text")
+
+
+def test_extract_csv_book_needs_exactly_one_row() -> None:
+    data = _csv_container(CORPUS, extra_rows=0) + b"7,x,y,\"b'dup'\"\n"
+    with pytest.raises(workloads.WorkloadError, match="2 rows"):
+        workloads.extract_csv_book(data, row_column="id", row_value="7", text_column="text")

@@ -1,7 +1,7 @@
 {
   "models": {
     "llama-3.1-70b": {
-      "manifest": null,
+      "manifest": "79e3e522635f3171300913bb421464a87de6222182a0570b9b2ccba2a964b2b4.json",
       "tokenizer": {
         "json_sha256": "79e3e522635f3171300913bb421464a87de6222182a0570b9b2ccba2a964b2b4",
         "mirror_of": "meta-llama/Llama-3.1-70B-Instruct",
@@ -10,12 +10,11 @@
         "revision": "d50656ee28e2c2906d317cbbb6fcb55eb4055a84"
       },
       "warnings": [
-        "ungated mirror (the revision pinned in configs/models/llama-3.1-70b.yaml); byte identity with the gated meta-llama/Llama-3.1-70B-Instruct tokenizer.json not verified",
-        "corpus sha256/size not pinned in sources.json: corpus not fetched, no build"
+        "ungated mirror (the revision pinned in configs/models/llama-3.1-70b.yaml); byte identity with the gated meta-llama/Llama-3.1-70B-Instruct tokenizer.json not verified"
       ]
     },
     "llama-3.1-8b": {
-      "manifest": null,
+      "manifest": "79e3e522635f3171300913bb421464a87de6222182a0570b9b2ccba2a964b2b4.json",
       "tokenizer": {
         "json_sha256": "79e3e522635f3171300913bb421464a87de6222182a0570b9b2ccba2a964b2b4",
         "mirror_of": "meta-llama/Llama-3.1-8B-Instruct",
@@ -24,12 +23,11 @@
         "revision": "d10aef7999a2b5ba950ab3974312feeedbfe0b77"
       },
       "warnings": [
-        "ungated mirror; byte identity with the gated meta-llama/Llama-3.1-8B-Instruct tokenizer.json not verified",
-        "corpus sha256/size not pinned in sources.json: corpus not fetched, no build"
+        "ungated mirror; byte identity with the gated meta-llama/Llama-3.1-8B-Instruct tokenizer.json not verified"
       ]
     },
     "llama-3.2-1b": {
-      "manifest": null,
+      "manifest": "6b9e4e7fb171f92fd137b777cc2714bf87d11576700a1dcd7a399e7bbe39537b.json",
       "tokenizer": {
         "json_sha256": "6b9e4e7fb171f92fd137b777cc2714bf87d11576700a1dcd7a399e7bbe39537b",
         "mirror_of": "meta-llama/Llama-3.2-1B-Instruct",
@@ -38,8 +36,7 @@
         "revision": "5a8abab4a5d6f164389b1079fb721cfab8d7126c"
       },
       "warnings": [
-        "ungated mirror; byte identity with the gated meta-llama/Llama-3.2-1B-Instruct tokenizer.json not verified",
-        "corpus sha256/size not pinned in sources.json: corpus not fetched, no build"
+        "ungated mirror; byte identity with the gated meta-llama/Llama-3.2-1B-Instruct tokenizer.json not verified"
       ]
     }
   },

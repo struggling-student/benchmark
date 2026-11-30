@@ -238,7 +238,13 @@ def test_run_fake_writes_a_valid_run_per_shape(
         record = yaml.safe_load((directory / "run.yaml").read_text())
         assert record["campaign"] is None and record["protocol"]["prewarm_seconds"] == 0
         assert record["placement"]["resolved"]["treatment"] == "ddr-1s"
-        assert record["workload"]["manifest"]["synthetic"] is True
+        # natural-v1 is built (ADR-023): the fake engine reads the committed manifest; the
+        # synthetic fallback is covered in tests/test_workloads.py
+        manifest = record["workload"]["manifest"]
+        assert manifest["synthetic"] is False and "/natural-v1/" in manifest["path"]
+        shape = directory.name.split("_")[4].split("-", 1)[1]
+        source = json.loads(Path(manifest["path"]).read_text())
+        assert manifest["prompt_sha256"] == source["lengths"][shape.split("x")[0]]
     assert len(_index(tmp_path)) == 2
 
 

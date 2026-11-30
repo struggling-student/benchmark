@@ -1,15 +1,26 @@
 {
   "corpus": {
-    "ebook": 2701,
-    "filename": "pg2701.txt",
-    "licence_note": "Project Gutenberg ebook; public-domain status of the text and the licence text of the downloaded file are not verified from this repository (see docs/workloads.md).",
-    "raw_sha256": null,
-    "size_bytes": null,
-    "title": "Moby Dick; Or, The Whale (Herman Melville)",
-    "url": "https://www.gutenberg.org/cache/epub/2701/pg2701.txt",
+    "container": {
+      "decode": "the text column is a Python bytes literal; ast.literal_eval gives the raw ebook file bytes",
+      "kind": "hf-dataset-csv",
+      "path": "books-100.csv",
+      "repo": "stas/gutenberg-100",
+      "revision": "23209fe8d595664bd9c555f8e0305bd16d4ff437",
+      "row_column": "id",
+      "row_value": "18247",
+      "sha256": "2e1646296ca332659c9a3af6bae98d897e71355d87a78127e5334c9f41d24fb3",
+      "size_bytes": 34618890,
+      "text_column": "text"
+    },
+    "ebook": 18247,
+    "filename": "pg18247.txt",
+    "licence_note": "Public domain in the United States per the ebook's own licence footer (Project Gutenberg License, preamble and paragraph 1.C, in the extracted file). The dataset card of stas/gutenberg-100 says apache-2.0. See docs/workloads.md.",
+    "raw_sha256": "4b66d265497037685449e5c134bb7b448bcafcbf20e7fcec2bc93856788141e9",
+    "size_bytes": 1042957,
+    "title": "The Last Man (Mary Wollstonecraft Shelley, 1826)",
+    "url": "https://huggingface.co/datasets/stas/gutenberg-100/resolve/23209fe8d595664bd9c555f8e0305bd16d4ff437/books-100.csv",
     "warnings": [
-      "raw_sha256 and size_bytes are null: the corpus could not be downloaded when WP-2.1 was implemented (www.gutenberg.org resolved to 127.0.0.1 on the development machine). The URL, the ebook number and the token count (>= 131072 needed) are not verified.",
-      "Run scripts/fetch-corpus.sh on a machine that can reach Project Gutenberg; it prints the sha256 and size to pin here, then `python -m bench.workloads build`."
+      "Taken from the Hugging Face dataset stas/gutenberg-100 because www.gutenberg.org resolves to 127.0.0.1 on the development machine (Lucian chose Hugging Face, 2026-11-30). Byte identity of the extracted file with gutenberg.org's pg18247.txt is not verified."
     ]
   },
   "schema_version": "1.0",

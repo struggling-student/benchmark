@@ -11,7 +11,8 @@ Layout (all under `configs/workloads/manifests/<stream>/`):
     <tokenizer_sha256>.json   the manifest (derived; byte-identical rebuild)
     index.json                model key -> tokenizer record + manifest file name or null + warnings
 
-Command line: `python -m bench.workloads build|verify|fetch-tokenizers` (see docs/workloads.md).
+Command line: `python -m bench.workloads build|verify|fetch-tokenizers|fetch-corpus`
+(see docs/workloads.md).
 The tokenizer library is imported lazily and only for `build`.
 """
 
@@ -268,6 +269,7 @@ def build_manifest(
             "title": corpus["title"],
             "raw_sha256": corpus["raw_sha256"],
             "size_bytes": corpus["size_bytes"],
+            "container": corpus.get("container"),
             "clean_text_sha256": hashlib.sha256(clean_text.encode("utf-8")).hexdigest(),
             "strip_rule": STRIP_RULE,
             "normalisation": NORMALISATION,
@@ -543,6 +545,124 @@ def resolve(
 # --------------------------------------------------------------------------------------------------
 
 
+Downloader = Callable[[str, int], bytes]
+
+
+def _download(url: str, limit: int) -> bytes:
+    """GET an https URL; refuse a body longer than `limit` bytes."""
+    if not url.startswith("https://"):
+        raise WorkloadError(f"refusing a non-https URL: {url}")
+    with urllib.request.urlopen(url, timeout=300) as response:  # noqa: S310 (https, pinned)
+        data = response.read(limit + 1)
+    if len(data) > limit:
+        raise WorkloadError(f"{url}: larger than the pinned {limit} bytes")
+    return data
+
+
+def _sha_size(data: bytes) -> tuple[str, int]:
+    return hashlib.sha256(data).hexdigest(), len(data)
+
+
+def _write_atomic(target: Path, data: bytes) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    partial = target.with_name(f".{target.name}.part{os.getpid()}")
+    partial.write_bytes(data)
+    partial.replace(target)
+
+
+def container_url(container: dict[str, Any]) -> str:
+    """Download URL of a pinned Hugging Face dataset file (ADR-023 amendment)."""
+    return (
+        f"https://huggingface.co/datasets/{container['repo']}/resolve/"
+        f"{container['revision']}/{container['path']}"
+    )
+
+
+def extract_csv_book(data: bytes, *, row_column: str, row_value: str, text_column: str) -> bytes:
+    """Raw bytes of one book from a CSV whose text column holds a Python bytes literal
+    (`b'\\xef\\xbb\\xbfThe Project Gutenberg eBook ...'`). `ast.literal_eval` accepts literals only
+    and never runs code; anything but a single bytes literal is refused."""
+    import ast
+    import csv
+    import io
+
+    previous = csv.field_size_limit(1 << 30)
+    try:
+        reader = csv.DictReader(io.StringIO(data.decode("utf-8"), newline=""))
+        rows = [row for row in reader if row.get(row_column) == row_value]
+    except (UnicodeDecodeError, csv.Error) as exc:
+        raise WorkloadError(f"container is not a readable UTF-8 CSV: {exc}") from exc
+    finally:
+        csv.field_size_limit(previous)
+    if len(rows) != 1:
+        raise WorkloadError(f"container has {len(rows)} rows with {row_column} == {row_value!r}")
+    literal = rows[0].get(text_column)
+    if not isinstance(literal, str) or not literal.startswith(("b'", 'b"')):
+        raise WorkloadError(f"column {text_column!r} is not a Python bytes literal")
+    try:
+        value = ast.literal_eval(literal)
+    except (ValueError, SyntaxError, MemoryError, RecursionError) as exc:
+        raise WorkloadError(f"column {text_column!r} does not parse as a bytes literal") from exc
+    if not isinstance(value, bytes):
+        raise WorkloadError(f"column {text_column!r} is not a bytes literal")
+    return value
+
+
+def fetch_corpus(
+    stream: str,
+    *,
+    cache: Path | None = None,
+    root: Path | None = None,
+    download: Downloader | None = None,
+) -> Path:
+    """Put the pinned corpus file into `<cache>/corpus/` and return its path.
+
+    The corpus pin (`raw_sha256`, `size_bytes`) is the authority. With a `container` pin the
+    bytes are extracted from a pinned Hugging Face dataset file (verified first by its own sha256
+    and size); without one they are downloaded from `url` directly."""
+    cache = cache or cache_root()
+    get = download or _download
+    corpus = load_sources(stream, root)["corpus"]
+    target = cache / "corpus" / corpus["filename"]
+    pin = (corpus.get("raw_sha256"), corpus.get("size_bytes"))
+    if None not in pin and target.is_file() and _sha_size(target.read_bytes()) == pin:
+        return target
+    container = corpus.get("container")
+    if container is None:
+        if corpus.get("size_bytes") is None:
+            raise WorkloadError("corpus size not pinned: no download limit (pin size_bytes first)")
+        raw = get(corpus["url"], corpus["size_bytes"])
+    else:
+        if container.get("kind") != "hf-dataset-csv":
+            raise WorkloadError(f"unknown corpus container kind {container.get('kind')!r}")
+        cpin = (container["sha256"], container["size_bytes"])
+        cfile = cache / "corpus" / "containers" / container["sha256"] / Path(container["path"]).name
+        data = cfile.read_bytes() if cfile.is_file() else b""
+        if _sha_size(data) != cpin:
+            data = get(container_url(container), container["size_bytes"])
+            if _sha_size(data) != cpin:
+                raise WorkloadError(
+                    f"container {container['repo']}/{container['path']} does not match its pin "
+                    f"(got sha256 {_sha_size(data)[0]}, {len(data)} bytes)"
+                )
+            _write_atomic(cfile, data)
+        raw = extract_csv_book(
+            data,
+            row_column=container["row_column"],
+            row_value=str(container["row_value"]),
+            text_column=container["text_column"],
+        )
+    got = _sha_size(raw)
+    if None in pin:
+        raise WorkloadError(
+            f"corpus not pinned: extracted sha256 {got[0]}, {got[1]} bytes; review and pin them"
+        )
+    if got != pin:
+        raise WorkloadError(f"corpus does not match its pin (got sha256 {got[0]}, {got[1]} bytes)")
+    _write_atomic(target, raw)
+    return target
+
+
 def fetch_tokenizers(stream: str, *, cache: Path | None = None, root: Path | None = None) -> None:
     cache = cache or cache_root()
     sources = load_sources(stream, root)
@@ -579,6 +699,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         ("build", "build the manifests and the index of a stream"),
         ("verify", "verify the manifests of a stream"),
         ("fetch-tokenizers", "download the pinned tokenizer.json files into the cache"),
+        ("fetch-corpus", "download (or extract) the pinned corpus file into the cache"),
     ):
         child = sub.add_parser(name, help=text)
         child.add_argument("--stream", default="natural-v1")
@@ -594,6 +715,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"wrote {path}")
         elif args.command == "fetch-tokenizers":
             fetch_tokenizers(args.stream, cache=args.cache)
+        elif args.command == "fetch-corpus":
+            print(f"ok: {fetch_corpus(args.stream, cache=args.cache)}")
         else:
             for line in verify_stream(args.stream):
                 print(line)
