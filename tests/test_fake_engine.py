@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 import pytest
-from helpers import read_summary, run_fake
+from helpers import StandInPerf, read_summary, run_fake
 
 from bench import config as c
 from bench.engines import fake_driver
@@ -34,7 +34,8 @@ EXPECTED_FILES = {
 
 
 def test_valid_run_has_exactly_the_files_of_the_results_format(tmp_path: Path) -> None:
-    result = run_fake(tmp_path)
+    # No monitor: the files of the engine and the store only (monitor files: test_store_monitors)
+    result = run_fake(tmp_path, monitors=())
     assert result.status == "valid", result.reasons
     assert {p.name for p in result.run_dir.iterdir()} == EXPECTED_FILES  # no perf/ or power.csv.gz
     engine_files = {p.name for p in (result.run_dir / "engine").iterdir()}
@@ -107,6 +108,7 @@ def test_control_pipe_handshake_runs_every_request_and_cycles_perf_groups(tmp_pa
         tmp_path,
         perf_cycle=("mem", "compute", "none"),
         on_ready=seen.append,
+        monitors=[StandInPerf()],  # perf "available": the store keeps the configured cycle
     )
     assert result.status == "valid", result.reasons
     assert seen == list(range(7))  # one `ready k` per request, answered with `go k`

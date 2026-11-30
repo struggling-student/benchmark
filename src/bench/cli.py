@@ -228,8 +228,10 @@ def _protocol(args: argparse.Namespace, engine: EngineConfig) -> Protocol:
     elif engine.family == "fake" and not args.protocol_from:
         # The fake driver computes nothing: waiting the protocol's 30 s teaches nothing.
         changes["prewarm_seconds"] = 0
-    # perf counters arrive with WP-4.1: until then every request runs without a perf group.
-    changes["perf_cycle"] = ("none",)
+    # The store downgrades the cycle to `none` itself when perf is unavailable (I-2). vLLM server
+    # mode is a transport cross-check and always runs without perf groups (ADR-004, `vllm.py`).
+    if engine.family == "vllm" and engine.settings.get("mode") == "server":
+        changes["perf_cycle"] = ("none",)
     return dataclasses.replace(protocol, **changes)
 
 

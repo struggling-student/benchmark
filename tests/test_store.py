@@ -140,7 +140,9 @@ def test_run_yaml_has_the_fields_of_the_format(tmp_path: Path) -> None:
 
 
 def test_summary_has_null_metrics_and_names_the_work_packages(tmp_path: Path) -> None:
-    result = run_fake(tmp_path)
+    # No monitor (monitored fields: test_store_monitors.py): every monitored field is null and
+    # a `monitor_missing` warning names it; metrics still name their work package.
+    result = run_fake(tmp_path, monitors=())
     summary = read_summary(result)
     assert summary["status"] == "valid" and summary["reasons"] == []
     assert summary["driver_exit_code"] == 0
@@ -150,9 +152,10 @@ def test_summary_has_null_metrics_and_names_the_work_packages(tmp_path: Path) ->
     assert summary["perf"]["available"] is False and summary["power"]["available"] is False
     warnings = {w["code"]: w for w in summary["warnings"]}
     assert "WP-5.1" in warnings["metrics_not_computed"]["message"]
-    assert "WP-4.1" in warnings["perf_unavailable"]["message"]
-    assert "WP-4.2" in warnings["rapl_unavailable"]["message"]
-    assert "WP-4.3" in warnings["placement_report_unavailable"]["message"]
+    missing = {
+        name for w in summary["warnings"] if w["code"] == "monitor_missing" for name in w["fields"]
+    }
+    assert missing == {"perf", "power", "peak_rss_bytes", "rss_by_node_bytes"}
     assert summary["checks"]["driver_exit"]["result"] == "pass"
     assert summary["checks"]["trace_valid"]["result"] == "pass"
     assert summary["checks"]["amx_prefill"]["result"] == "skipped"
@@ -160,7 +163,7 @@ def test_summary_has_null_metrics_and_names_the_work_packages(tmp_path: Path) ->
 
 
 def test_placement_json_has_null_evidence_and_the_topology(tmp_path: Path) -> None:
-    result = run_fake(tmp_path)
+    result = run_fake(tmp_path, monitors=())  # no placement monitor: the store's fallback file
     placement = json.loads((result.run_dir / "placement.json").read_text(encoding="utf-8"))
     assert placement["schema_version"] == "1.0"
     assert placement["requested"]["resolved"]["tier"] == "ddr"
@@ -170,11 +173,11 @@ def test_placement_json_has_null_evidence_and_the_topology(tmp_path: Path) -> No
         "bytes_by_tier": {"hbm": None, "ddr": None},
         "share_on_requested_tier": None,
     }
-    assert "WP-4.3" in placement["warnings"][0]["message"]
+    assert placement["warnings"][0]["code"] == "placement_unavailable"
 
 
 def test_index_row_has_keys_status_and_empty_metrics(tmp_path: Path) -> None:
-    result = run_fake(tmp_path, checkpoint="q8")
+    result = run_fake(tmp_path, checkpoint="q8", monitors=())  # no process monitor: no peak RSS
     (row,) = _index(tmp_path / "adhoc")
     assert list(row) == list(INDEX_COLUMNS)
     assert row["run_id"] == result.run_id and row["status"] == "valid" and row["reasons"] == ""
