@@ -345,3 +345,28 @@ time capacity uses the real topology (`bench.topology`, ADR-018) where it is ava
 `estimate.budget_from_topology` take the per-socket `MemTotal` of the paired HBM nodes and of the CPU nodes, and the
 topology wins over the profile. The profile never contains hostnames, users, gateways or other connection details
 (CLAUDE.md rule 5). 2026-11-30.
+
+### ADR-025 — Long-prompt suite: RULER single-needle NIAH, noise haystack, per-length prompts — **accepted** (WP-2.3 design, to be confirmed by the manager)
+
+*Context.* Q-02 (RULER by default). RULER's NIAH is a prompt generator (`scripts/data/synthetic/niah.py` at the pinned
+commit), not a dataset, and its default `essay` haystack needs Paul Graham essays downloaded from the web (terms not
+verified), so those cannot be committed as ids. The `noise` haystack (task `niah_single_1` in `scripts/synthetic.yaml`)
+is five sentences inside `niah.py` itself, under Apache-2.0.
+*Decision.*
+- Task `niah_single_1` (noise haystack, one key, one 7-digit value, one query, base template, no chat template),
+  re-implemented from RULER at commit `db43f92f…`; RULER code is parsed, never executed. One fixed needle
+  (key `amber-lantern`, value from seed 42), needle at 50 % depth on a unit boundary, in every length.
+- The length is exact: the filler is cut to the token count that makes the whole prompt (BOS included, ADR-015) equal
+  `input_tokens`; head, needle, separator and question are fixed token pieces. Rule in `tools/long_prompt/build.py`.
+- **Prompts are not prefix-nested.** A `long-prompt-v1` manifest holds one materialised prompt per length under
+  `prompts` (`{n: {ids, sha256, needle_index, filler_tokens}}`) and the reconstruction pieces under `parts`;
+  `prompt_layout: "per-length"`. Its top-level `ids` is the **shortest** prompt (16384), and `lengths` holds only that
+  prompt's hash, so the existing verifier (`bench.workloads.verify_manifest`) and `resolve` accept the file, the 16384
+  shape is exact, and every longer shape fails loudly in `bench.cli._manifest` ("manifest has 16384 ids") instead of
+  silently running a prefix. Selecting `prompts[n]` is a change to `src/bench/workloads.py` and `src/bench/cli.py`
+  that this work package does not own (VALIDATION V-WL-4).
+- One manifest per distinct `tokenizer.json` sha256 as in ADR-023; tokenizer pins are those of `natural-v1`.
+- Deviations from RULER (all recorded in `sources.json`): fixed key (RULER draws from wonderwords lists that are not
+  in its repository), value from `random.Random(42)`, fixed 50 % depth (RULER draws the position), exact length
+  (RULER fills to at most the target by a binary search over the number of units), pieces tokenized separately.
+2026-11-30.

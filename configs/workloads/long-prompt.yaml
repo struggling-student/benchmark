@@ -1,11 +1,11 @@
-# Realistic long inputs, performance only (brief §5.3, ADR-015). Dataset: RULER by default, InfiniteBench as the
-# fallback (Q-02); manifests are built by WP-2.3.
+# Realistic long inputs, performance only (brief §5.3, ADR-015). Dataset: RULER single-needle NIAH (Q-02, ADR-025);
+# manifests built by tools/long_prompt (WP-2.3). Each length is its own prompt, not a prefix of the others.
 schema_version: "1.0"
 kind: workload
 key: long-prompt
 description: "long prompts of 16k, 32k and 64k tokens, 128 output tokens"
 # Context cap of every shape = ceil128(input_tokens + output_tokens); computed, never written (ADR-015).
-manifest: {stream: long-prompt-v1}   # WP-2.3 builds this stream; until then it is unbuilt and only warns
+manifest: {stream: long-prompt-v1}   # per-length prompts (ADR-025): see docs/workloads.md, Long-prompt
 shapes:
   - {id: 16384x128, input_tokens: 16384, output_tokens: 128, tag: long-prompt, source: "brief §5.3; ADR-015"}
   - {id: 32768x128, input_tokens: 32768, output_tokens: 128, tag: long-prompt, source: "brief §5.3; ADR-015"}
