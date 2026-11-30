@@ -437,3 +437,67 @@ delivers standalone monitors that follow it and never edits `store.py`; the mana
 the three merge (one integration change, logged). Time stamps that are sliced by markers use CLOCK_MONOTONIC ns, the
 drivers' clock (ADR-003). Missing permissions, files or events give `None` plus a warning (brief §4.5). ADR numbers
 027–030 are reserved for the Phase 3 WPs and 032–034 for WP-4.1–4.3.
+
+### ADR-032 — perf groups, switching and slicing — **accepted** (WP-4.1 design, to be confirmed by the manager)
+
+*Context.* Brief §4.5 and ADR-016 need per-request perf groups switched at the control-pipe boundary, no
+multiplexing, an idle baseline and per-phase slicing. The prior art (`TL@6647545:scripts/lib/xengine-common.sh`,
+`tools/xengine_summary.py`, `tools/xengine_cell.py`) ran one perf process per engine process, wrote it with `-o`, and
+lined the clock up at process exit with ≈ 0.1 s uncertainty. Code: `src/bench/monitor/perf.py`,
+`src/bench/monitor/markers.py`.
+
+*Decision.*
+- **Groups.** MEM and COMPUTE keep the prior-art strings verbatim (`xengine-common.sh:39-40`; asserted by a test) and
+  add the brief's missing events: CAS writes (`umask=0xf0`, same revision, `concurrent-tiers.sbatch:165`) to MEM and
+  `cache-misses` (LLC misses: perf's generic event, Intel architectural "LLC Misses" 0x2E/0x41) to COMPUTE. The RAPL
+  events stay in both groups as in the prior art. They are a cross-check of WP-4.2's powercap series; which one fills
+  `phases.*.energy_*` is the manager's call (`power.source`). `AMX_OPS_RETIRED.*` is never requested.
+- **Resolution at start.** Aliases are checked against `perf list --details`, raw `pmu/event=…/` strings against
+  `/sys/bus/event_source/devices` (`uncore_imc` matches `uncore_imc_<n>`). Each group is then opened once with
+  `perf stat -a -x, -e <group> -- true`. A refused group is retried event by event, and `<not supported>` marks an
+  event unavailable. The prefix is plain `perf` first, then `sudo -n`; if both work, the one that opens more events
+  wins. A missing event is left out of the command, and its fields are `null` with `event_unavailable` and the reason.
+  The `EXE.AMX_BUSY` encoding from `perf list --details` is recorded and compared with event 0xB7, umask 0x02 (the
+  earlier cluster calibration; a mismatch warns). The raw fallback `cpu/event=0xb7,umask=0x02,name=amx_busy/` is
+  used only on a Xeon Max whose perf lacks the alias, and it is labelled `event_fallback`.
+- **One perf process per request.** `on_process(pid)` starts `load_group` (MEM) for the load window. `on_ready(k, g)`
+  stops the running process, then starts `[sudo -n] perf stat -a --per-socket -I <interval_ms> -x, -e <g>` (no
+  workload, stopped by SIGINT that sudo relays). It returns only after perf's first interval row has arrived, so
+  counting runs before `go k` (`perf_start_unconfirmed` / `perf_start_failed` otherwise). Before a stop it waits
+  until a row whose end is provably after the call has arrived, because perf drops the trailing partial interval on
+  SIGINT (`perf_tail_uncovered` otherwise). Cost: up to about two intervals of harness wait per measured request,
+  outside every timed window. A process that ignores SIGINT is killed with `perf_stop_timeout`; with sudo a root
+  perf may survive, and the warning says so.
+- **Clock.** perf's CSV is read from its stderr pipe and each line is stamped on arrival with CLOCK_MONOTONIC.
+  Counting start `t0` = min over rows of (arrival − stamp). That is an upper bound tight to the reader latency, and
+  at least the spawn time. `skew_ns = t0 − spawn` is recorded per session. `summary.perf.alignment` gives the method
+  (`row_arrival`, or `spawn` without arrival times) and the largest skew.
+- **Per socket.** `--per-socket` for every event. perf merges the boxes of one uncore PMU per socket (no
+  `--no-merge`), so each socket gets one row per event. `S<n>` is the physical package id, the topology's socket id.
+  Sockets come from `Topology.sockets`. A topology socket without rows gets `null` and `socket_missing`. Totals are
+  sums over sockets and `null` if any socket is `null`.
+- **Windows and slicing** (`markers.py`): `load [load_start, load_end]`, and per request `idle [previous decode_end
+  or prewarm_end, request_start]` (the control-pipe wait; not the campaign idle baseline), `prefill [prefill_start,
+  first_token]`, `decode [first_token, decode_end]`. Intervals are prorated by overlap at both edges (prior-art
+  rule). Nothing is extrapolated: a partly covered window keeps the covered sum plus `cover` and
+  `perf_partial_cover`. `<not counted>` is never a zero. Byte factors are named constants with sources
+  (`DDR_CAS_BYTES` 64, `HBM_CAS_BYTES` 32, `UPI_FLIT_BYTES` 64/9 unverified), overridable by the run's
+  `calibration`. `ghz_effective` needs `calibration.ref_ghz` and is `null` without it. Bytes are rounded to whole
+  bytes after prorating. Malformed marker lines are skipped with `marker_malformed` and their line number.
+- **Files** under the monitor's `output_dir` (= `run_dir/perf`): `<group>.csv.gz` (results-format §7.6),
+  `<group>-<k>.raw.txt.gz` (unmodified perf output), `mem-load.raw.txt.gz` for the load session, and
+  **`windows.json`** (per-window derived values with warnings). `windows.json` is not in results-format 1.0. Load-session
+  rows have an empty `request_index`, and so do idle-baseline rows; §7.6 types the column `int`. Both points need a
+  results-format note (manager). Files are opened exclusively and never overwritten.
+- **Idle baseline.** `record_idle_baseline` runs each group in turn, `-I 1000 -- sleep 10` (prior art `:228`, here
+  for both groups). It writes `perf-<group>.csv.gz` and `perf-<group>.raw.txt.gz` (§6.3) and returns whole-window
+  values per socket. `python -m bench.monitor.perf probe|idle` is the day-one entry point (R-02) until `bench check`
+  wires it.
+- **Warnings.** `MonitorResult.warnings` is `tuple[str]` (ADR-031), so each is `"<code>: <message> [fields]"`. The
+  structured §4.1 objects are in `summary["perf"]["warnings"]` and `PerfMonitor.warning_records`.
+
+*Consequences.* The store must create `run_dir/perf` as `output_dir`, call `on_process` right after launch, and run
+the probe (`probe_perf`) before it builds the driver command so that `perf_cycle` can be `[none]` when perf is
+unavailable (results-format §7.1). WP-5.1 aggregates `windows.json` (or re-slices the CSVs with `markers.py`) into
+`phases` Stats. WP-5.2 reads `amx_busy_cycles` per window and `min_running_pct`. Unverified on the cluster: V-PERF-1
+to V-PERF-8, V-AMX-1. 2026-11-30.
