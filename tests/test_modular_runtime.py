@@ -14,7 +14,6 @@ from bench.telemetry import (
     ProcessTelemetryCollector,
     RaplTelemetryCollector,
 )
-from bench.workloads import build_native_workload_manifest, build_workload_manifest
 
 ROOT = Path(__file__).parents[1]
 
@@ -47,33 +46,6 @@ def _config(**overrides: Any):
     }
     values.update(overrides)
     return config_from_mapping(values)
-
-
-class _Tokenizer:
-    all_special_ids = [0]
-    vocab_size = 32
-
-    def decode(self, token_ids: list[int], **_: Any) -> str:
-        return " ".join(str(value) for value in token_ids)
-
-    def encode(self, text: str, **_: Any) -> list[int]:
-        return [int(value) for value in text.split()]
-
-
-def test_workload_manifest_is_deterministic_and_exact_length() -> None:
-    config = _config()
-    first = build_workload_manifest(config, tokenizer=_Tokenizer())
-    second = build_workload_manifest(config, tokenizer=_Tokenizer())
-
-    assert first == second
-    assert {prompt["token_count"] for prompt in first["prompts"]} == {4}
-    assert len(first["sha256"]) == 64
-
-    native = build_native_workload_manifest(
-        _config(benchmark_type="offline", temperature=None, top_p=None, ignore_eos=None)
-    )
-    assert native["kind"] == "backend_native_shape"
-    assert native["number_of_prompts"] == 2
 
 
 def test_telemetry_collectors_keep_process_docker_gpu_and_rapl_scopes_separate(

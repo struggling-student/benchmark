@@ -1,0 +1,66 @@
+{
+  "corpus": {
+    "ebook": 2701,
+    "filename": "pg2701.txt",
+    "licence_note": "Project Gutenberg ebook; public-domain status of the text and the licence text of the downloaded file are not verified from this repository (see docs/workloads.md).",
+    "raw_sha256": null,
+    "size_bytes": null,
+    "title": "Moby Dick; Or, The Whale (Herman Melville)",
+    "url": "https://www.gutenberg.org/cache/epub/2701/pg2701.txt",
+    "warnings": [
+      "raw_sha256 and size_bytes are null: the corpus could not be downloaded when WP-2.1 was implemented (www.gutenberg.org resolved to 127.0.0.1 on the development machine). The URL, the ebook number and the token count (>= 131072 needed) are not verified.",
+      "Run scripts/fetch-corpus.sh on a machine that can reach Project Gutenberg; it prints the sha256 and size to pin here, then `python -m bench.workloads build`."
+    ]
+  },
+  "schema_version": "1.0",
+  "stream": "natural-v1",
+  "stream_length": 131072,
+  "stream_length_note": "131072 = max_position_embeddings; covers the optional xl shape (input 130944) of long-prompt (ADR-015). Largest input length of the five suites that name this stream: 32768.",
+  "tokenizers": {
+    "llama-3.1-70b": {
+      "bos_id": 128000,
+      "bos_token": "<|begin_of_text|>",
+      "config_sha256": "24e8a6dc2547164b7002e3125f10b415105644fcf02bf9ad8b674c87b1eaaed6",
+      "json_sha256": "79e3e522635f3171300913bb421464a87de6222182a0570b9b2ccba2a964b2b4",
+      "json_size_bytes": 9085657,
+      "mirror_of": "meta-llama/Llama-3.1-70B-Instruct",
+      "official": false,
+      "repo": "NousResearch/Meta-Llama-3.1-70B-Instruct",
+      "revision": "d50656ee28e2c2906d317cbbb6fcb55eb4055a84",
+      "vocab_size": 128256,
+      "warnings": [
+        "ungated mirror (the revision pinned in configs/models/llama-3.1-70b.yaml); byte identity with the gated meta-llama/Llama-3.1-70B-Instruct tokenizer.json not verified"
+      ]
+    },
+    "llama-3.1-8b": {
+      "bos_id": 128000,
+      "bos_token": "<|begin_of_text|>",
+      "config_sha256": "24e8a6dc2547164b7002e3125f10b415105644fcf02bf9ad8b674c87b1eaaed6",
+      "json_sha256": "79e3e522635f3171300913bb421464a87de6222182a0570b9b2ccba2a964b2b4",
+      "json_size_bytes": 9085657,
+      "mirror_of": "meta-llama/Llama-3.1-8B-Instruct",
+      "official": false,
+      "repo": "NousResearch/Meta-Llama-3.1-8B-Instruct",
+      "revision": "d10aef7999a2b5ba950ab3974312feeedbfe0b77",
+      "vocab_size": 128256,
+      "warnings": [
+        "ungated mirror; byte identity with the gated meta-llama/Llama-3.1-8B-Instruct tokenizer.json not verified"
+      ]
+    },
+    "llama-3.2-1b": {
+      "bos_id": 128000,
+      "bos_token": "<|begin_of_text|>",
+      "config_sha256": "9ddd255c19fe319c8d4e891163540382e9fbda99f394674f2a929efc47d57458",
+      "json_sha256": "6b9e4e7fb171f92fd137b777cc2714bf87d11576700a1dcd7a399e7bbe39537b",
+      "json_size_bytes": 17209920,
+      "mirror_of": "meta-llama/Llama-3.2-1B-Instruct",
+      "official": false,
+      "repo": "unsloth/Llama-3.2-1B-Instruct",
+      "revision": "5a8abab4a5d6f164389b1079fb721cfab8d7126c",
+      "vocab_size": 128256,
+      "warnings": [
+        "ungated mirror; byte identity with the gated meta-llama/Llama-3.2-1B-Instruct tokenizer.json not verified"
+      ]
+    }
+  }
+}

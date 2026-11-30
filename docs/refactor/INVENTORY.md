@@ -92,7 +92,7 @@ Verdicts: **keep** = move as is. **adapt** = new path plus changes. **delete** =
 | `src/llm_bench/results.py` | schema 2.0 summary, parsers, normalization, two-run compare (1507 lines) | delete | none | Replaced by `store.py`, `metrics.py`, `checks.py`. Parts to port: `_percentile` idea (`api_client.py:15`), finite-JSON writer. — renamed to src/bench (WP-1.0) — done (WP-1.2: removed) |
 | `src/llm_bench/runner.py` | lifecycle: offline and API runners, cleanup | adapt (small parts) | `src/bench/engines/base.py` (`_stop_process`, `_wait_ready`), `src/bench/campaign.py` | Process-group kill (88-101) and health wait (298-320) are reusable. The rest is replaced. — renamed to src/bench (WP-1.0) — done (WP-1.2: removed) |
 | `src/llm_bench/telemetry.py` | psutil process, Docker, nvidia-smi, RAPL CSV sampler | adapt | `src/bench/monitor/process.py`, `monitor/rapl.py` | Drop Docker/NVIDIA (54-112, 146-168). §4. — renamed to src/bench (WP-1.0) |
-| `src/llm_bench/workloads.py` | deterministic text prompts by decode/encode fixpoint | adapt | `src/bench/workloads.py` | Produces text, not token IDs. The brief needs token-ID manifests with SHA-256. — renamed to src/bench (WP-1.0) |
+| `src/llm_bench/workloads.py` | deterministic text prompts by decode/encode fixpoint | adapt | `src/bench/workloads.py` | Produces text, not token IDs. The brief needs token-ID manifests with SHA-256. — renamed to src/bench (WP-1.0); rewritten in WP-2.1 (done: token-ID manifests, ADR-023) |
 | `tests/test_cli.py` | 4 tests, logging flag | adapt | `tests/test_cli.py` | — done (WP-1.2: rewritten, 22 tests) |
 | `tests/test_config.py` | 16 tests | adapt (partly delete) | `tests/test_config.py` | Counts/doc-coupled tests (lines 20-76) removed with the profiles/workloads/docs: list them in INVENTORY (rule 8). — partly done (WP-1.0; see section 4) |
 | `tests/test_hardware.py` | 5 tests | adapt | `tests/test_topology.py` | Keep (rename imports). Add SNC4 fixture. — done (WP-1.2: removed with `hardware.py`; topology tests are in `tests/test_topology.py`) |
@@ -223,6 +223,17 @@ Kept (later WPs own them): `legacy_config.py`, `preparation.py`, `telemetry.py`,
 Edits outside the owned list: `tests/test_config.py` (the shipped-engine-keys assertion now includes `fake`), `docs/refactor/VALIDATION.md`
 (rows V-CTRL-1, V-PY-1, V-CLI-1, V-STORE-1). Contract edits: see the WP-1.2 report (`ARTIFACT_FAMILIES`/`fake` family in `config.py`,
 `CellPlan.artifact` may be `None` in `engines/base.py`).
+
+### Removed or changed in WP-2.1
+
+`src/bench/workloads.py` is rewritten (done): the random-id, text round-trip and `transformers` code
+(`build_workload_manifest`, `build_native_workload_manifest`, `_prompt`, `_load_tokenizer`) is removed; its only test was
+`tests/test_modular_runtime.py::test_workload_manifest_is_deterministic_and_exact_length` (and its `_Tokenizer` helper),
+removed on purpose (rule 8) and replaced by `tests/test_workloads.py`. `tests/test_config.py::test_workload_manifest_null_is_warned`
+is replaced by `test_workload_manifest_names_a_stream` and `test_workload_manifest_is_strict` (the `manifest` field is now
+`{stream: ...}`). Baseline 242 passed; after WP-2.1 287 passed, 1 skipped (new: `test_workloads` 45 + 1 skipped until a manifest
+is committed, `test_config` +1; removed 1). Edits outside the owned list: `tests/test_modular_runtime.py` (the removal above;
+needed because it imported the removed functions).
 
 ## 5. Findings that shape the design
 

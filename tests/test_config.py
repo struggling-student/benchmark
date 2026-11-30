@@ -157,10 +157,33 @@ def test_suite_shapes_match_adr_015() -> None:
             assert "not verified" in shape.source
 
 
-def test_workload_manifest_null_is_warned() -> None:
+def test_workload_manifest_names_a_stream() -> None:
     smoke = c.load_workload("smoke")
-    assert smoke.manifest == c.ManifestRef(path=None, sha256=None)
-    assert any("manifest" in warning for warning in smoke.warnings)
+    assert smoke.manifest == c.ManifestRef(stream="natural-v1")
+    long_prompt = c.load_workload("long-prompt")
+    assert long_prompt.manifest.stream == "long-prompt-v1"
+    # WP-2.3 has not built long-prompt-v1: it only warns.
+    assert any("long-prompt-v1" in w and "not built" in w for w in long_prompt.warnings)
+
+
+def test_workload_manifest_is_strict(tmp_path: Path) -> None:
+    root = tmp_path
+    (root / "configs" / "workloads").mkdir(parents=True)
+    base = (
+        'schema_version: "1.0"\nkind: workload\nkey: tiny\ndescription: "t"\n{manifest}\n'
+        "shapes:\n  - {{id: 8x8, input_tokens: 8, output_tokens: 8, tag: balanced, source: s}}\n"
+    )
+    target = root / "configs" / "workloads" / "tiny.yaml"
+    for manifest in ("manifest: {path: null, sha256: null}", "manifest: {stream: x, extra: 1}"):
+        target.write_text(base.format(manifest=manifest), encoding="utf-8")
+        with pytest.raises(c.ConfigError):
+            c.load_workload("tiny", root)
+    target.write_text(base.format(manifest="manifest: {stream: null}"), encoding="utf-8")
+    suite = c.load_workload("tiny", root)
+    assert suite.manifest.stream is None
+    assert any("stream is null" in warning for warning in suite.warnings)
+    target.write_text(base.format(manifest="manifest: {stream: unbuilt}"), encoding="utf-8")
+    assert any("not built" in w for w in c.load_workload("tiny", root).warnings)
 
 
 def test_model_facts_and_revisions() -> None:

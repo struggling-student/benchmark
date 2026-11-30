@@ -12,6 +12,7 @@ YAML files themselves. The legacy v2 loader is `bench.legacy_config` until its u
 from __future__ import annotations
 
 import itertools
+import json
 import logging
 import math
 import re
@@ -412,10 +413,11 @@ class Shape:
 
 @dataclass(frozen=True, slots=True)
 class ManifestRef:
-    """Token-ID manifest (ADR-015). Both fields stay `null` until WP-2.1 builds the manifest."""
+    """Token-ID manifest stream of a suite (ADR-015, ADR-023). `stream` names a directory under
+    `configs/workloads/manifests/`; the manifest of a model is found through that stream's
+    `index.json` (see `bench.workloads.resolve`). `None` means no stream is assigned."""
 
-    path: str | None
-    sha256: str | None
+    stream: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -839,20 +841,34 @@ def _shape(value: Any, source: str, path: str) -> Shape:
     )
 
 
+def _stream_is_built(manifests_dir: Path, stream: str) -> bool:
+    """True when the stream's `index.json` names at least one manifest file that exists."""
+    stream_dir = manifests_dir / stream
+    try:
+        index = json.loads((stream_dir / "index.json").read_text(encoding="utf-8"))
+        models = index["models"].values()
+        return any(
+            isinstance(entry.get("manifest"), str) and (stream_dir / entry["manifest"]).is_file()
+            for entry in models
+        )
+    except (OSError, ValueError, KeyError, AttributeError, TypeError):
+        return False
+
+
 def _parse_workload(fields: _Fields, stem: str) -> WorkloadSuite:
     key = _header(fields, "workload", stem)
     warnings: list[str] = []
-    man = fields.child("manifest", ("path", "sha256"))
+    man = fields.child("manifest", ("stream",))
     assert man is not None
-    manifest = ManifestRef(
-        path=man.req("path", _nullable(_str)),
-        sha256=man.req("sha256", _nullable(_pattern(_SHA256, "64 lowercase hex characters"))),
-    )
-    if manifest.path is None or manifest.sha256 is None:
+    manifest = ManifestRef(stream=man.req("stream", _nullable(_key)))
+    if manifest.stream is None:
+        _warn(warnings, fields.source, "manifest stream is null: no token-ID manifest assigned")
+    elif not _stream_is_built(Path(fields.source).parent / "manifests", manifest.stream):
         _warn(
             warnings,
             fields.source,
-            "manifest path or sha256 is null: token-ID manifest not built yet (WP-2.1)",
+            f"manifest stream {manifest.stream!r} is not built (no model resolves to a manifest "
+            "file): token-ID manifest not available",
         )
     shapes = fields.req("shapes", _list(_shape, min_items=1))
     seen_ids: set[str] = set()

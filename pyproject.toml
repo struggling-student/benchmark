@@ -15,8 +15,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Only `bench.workloads` (until WP-2.1 replaces it) imports transformers, lazily.
-tokenizers = ["transformers>=4.45"]
+# Only `python -m bench.workloads build` imports it, lazily (WP-2.1, ADR-023).
+tokenizers = ["tokenizers>=0.23"]
 dev = [
   "pytest",
   "ruff",
