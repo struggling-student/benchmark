@@ -425,6 +425,41 @@ the repository (brief §12.4), under `${BENCH_CACHE:-~/.cache/bench}` unless ove
 *Consequences.* Builds and models are found the same way on the laptop and on the cluster (`configs/cluster/*.env` sets
 the roots, WP-6.2). Two parallel WPs never invent their own paths.
 
+### ADR-028 — vLLM adapter and driver details — **accepted** (WP-3.3; manager, 2026-11-30)
+
+*Context.* ADR-004, ADR-007, ADR-009 and ADR-026 fix the engine API, the variants, the KV dtype and where builds live. Writing the
+adapter and the driver needed a few more choices; none changes a contract (`drivers/README.md`, `docs/results-format.md`).
+*Decision.*
+- **KV bytes.** `VLLM_CPU_KVCACHE_SPACE` (integer GiB per rank) = `max(1, ceil(1.10 × 2 × layers × kv_heads/ranks × head_dim ×
+  kv_dtype_bytes × context_cap / 2^30))`, or `settings.kv_cache_bytes` rounded up when set. The 10% headroom is this work
+  package's choice (block rounding is not modelled; the CPU attention block size is a multiple of 32,
+  `VL:vllm/v1/attention/backends/cpu_attn.py:64-65`, and `context_cap` is a multiple of 128). Unknown architecture facts refuse
+  the real run. Check: V-VLLM-6.
+- **No host wrapper.** No `numactl` for vLLM; `placement_wrapper` is `[]`. Stock vLLM's `init_cpu_memory_env` overrides it
+  (engine-facts §11) and a wrapper cannot express two ranks.
+- **The driver verifies its environment.** The harness passes every variable it sets also as `--expect-env NAME=VALUE`; the driver
+  exits 2 if its own environment differs, if `OMP_PROC_BIND`/`OMP_PLACES` exist, or if the thread-bind string does not have one
+  list of `--threads` CPUs per rank. Reason: the container runtime (`--cleanenv`, `--env`) is not verified to pass comma values
+  intact (V-VLLM-5), and a silent fallback to `auto` binding would measure the wrong placement. The driver also exits 4 when the
+  engine's executor is not `mp` or prefix caching is on.
+- **Offline, no telemetry, no generation config.** `HF_HUB_OFFLINE=1`, `VLLM_NO_USAGE_STATS=1`, `VLLM_DO_NOT_TRACK=1`,
+  `generation_config="vllm"`; `HF_TOKEN` is never passed (rule 5).
+- **Driver source.** The container runs the repository's `drivers/vllm_driver.py` (bound read-only, sha256 in `run.yaml`), not a
+  copy in the build store. The build store holds the SIF (`build.json` program `image`) and `build-facts.json`.
+  `driver.programs` names `vllm_driver.py`: `bench build vllm` (WP-3.6) must not require a built program of that name.
+- **Timing details.** `t_submit` is read immediately before the first `__anext__` of `AsyncLLM.generate` (= before `add_request`);
+  the garbage collector is off during a request; items without tokens get no stamp; a merged item gets one stamp and is counted
+  per request and in total (never spread). Engine-core stamps and the frontend-minus-engine differences go to
+  `engine_timestamps` (integer ns, `clock` labelled; same-host clock identity not verified).
+- **KV dtype check.** `collect()` adds the problem `kv_dtype_mismatch` when `driver.json` `resolved.kv_dtype` (read from the
+  engine's config after load) differs from the cell's `kv_dtype`; `null` is never a problem (ADR-009).
+- **Patch hook for WP-3.4.** A patched variant calls `bench.engines.vllm_patch.build_mount(config: EngineConfig, work_dir: Path)
+  -> bench.engines.vllm.PatchMount(binds, records)` for its mount and `run.yaml` `engine.patches` records. Until that module
+  exists a real launch raises "patch not available yet (WP-3.4)". The adapter sets `BENCH_VLLM_MEMORY_NODES` itself.
+- **Server mode** is kept small: `vllm serve` subprocess or `--server-url`, SSE parsing, an idle `/health` round-trip probe as the
+  only transport figure.
+*Consequences.* 2026-11-30. Nothing here is cluster-validated; V-VLLM-1, -3, -5, -6 are the checks.
+
 ### ADR-029 — `bench prepare`: revisions, snapshots, artifacts — **accepted** (WP-3.5 design; confirmed by the manager at review, 2026-11-30)
 
 *Context.* ADR-008/Q-07 pin the model bases, ADR-010 fixes the TinyLlama.c Q8 treatment and ADR-026 fixes where

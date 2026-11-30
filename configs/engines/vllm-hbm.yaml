@@ -26,10 +26,11 @@ settings:
   dtype: {fp32: float32, q8: auto}
   prefix_caching: false
   max_num_seqs: 1
-  kv_cache_bytes: null
+  kv_cache_bytes: null                       # null = sized per cell by the adapter (ADR-028)
   tensor_parallel: one-rank-per-socket
 env:
   VLLM_ENABLE_V1_MULTIPROCESSING: "1"
 notes: >-
   BENCH_VLLM_MEMORY_NODES is computed per cell from the resolved placement by the adapter (ADR-007), so it is not
-  set here.
+  set here. The patch itself and its mount are WP-3.4 (bench.engines.vllm_patch); until then a real launch of this
+  variant fails with "patch not available yet (WP-3.4)" and a dry run shows where the file will be mounted.
