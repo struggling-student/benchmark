@@ -25,7 +25,11 @@ settings:
   dtype: {fp32: float32, q8: auto}           # W8A8 checkpoints declare torch_dtype bfloat16 (phase0/engine-facts.md §8)
   prefix_caching: false                      # on by default at the pin (correction C22)
   max_num_seqs: 1
-  kv_cache_bytes: null                       # sized per cell by the adapter (ADR-007)
+  kv_cache_bytes: null                       # null = sized per cell by the adapter (ADR-007, ADR-028); an integer overrides (rounded up to GiB)
   tensor_parallel: one-rank-per-socket
 env:
   VLLM_ENABLE_V1_MULTIPROCESSING: "1"        # ADR-004 driver rule: with 0 the thread binding is ignored
+notes: >-
+  Run by src/bench/engines/vllm.py through Apptainer from the pinned image (scripts/build-vllm.sh). The adapter sets
+  VLLM_CPU_OMP_THREADS_BIND per rank from placement.py, VLLM_CPU_KVCACHE_SPACE per cell (ADR-028), and never
+  OMP_PROC_BIND or OMP_PLACES. No numactl wrapper: stock vLLM rebinds its own memory (docs/engines/vllm.md).
