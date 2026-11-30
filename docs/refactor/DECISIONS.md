@@ -370,3 +370,13 @@ is five sentences inside `niah.py` itself, under Apache-2.0.
   in its repository), value from `random.Random(42)`, fixed 50 % depth (RULER draws the position), exact length
   (RULER fills to at most the target by a binary search over the number of units), pieces tokenized separately.
 2026-11-30.
+
+*Amendment (manager, at merge, 2026-11-30): per-length selection.* `bench.workloads.prompt_file(manifest, n)` returns
+the file a driver reads and the prompt ids. A prefix-nested manifest is returned as it is (the driver takes
+`ids[:n]`). For `prompt_layout: "per-length"` it verifies `prompts[n]` (exact length, one BOS, no special id, sha256)
+and writes the exact prompt once to `${BENCH_CACHE:-~/.cache/bench}/prompts/<prompt_sha256>.json`
+(content-addressed, re-verified on reuse, rewritten if tampered); that file is passed as `--manifest`. The driver
+contract (`drivers/README.md`: read `ids`, take `ids[:input_tokens]`) is unchanged for all engines. `run.yaml`
+`workload.manifest.path` is then the cache file; `prompt_sha256` equals `prompts[n].sha256` of the committed manifest
+and is the identity of the prompt. `bench.cli._manifest` uses `prompt_file`; `--manifest PATH` keeps its old meaning.
+The top-level `ids`/`lengths` of a per-length file are no longer used for selection.
