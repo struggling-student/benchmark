@@ -271,3 +271,5 @@ needed because it imported the removed functions).
 | WP-2.2 | — | `src/bench/estimate.py`, `tests/test_estimate.py` | capacity and cost estimator (tree amendment, Q-03) |
 | WP-2.2 | — | `configs/nodes/xeon-max-9480-2s.yaml` | planning node profile (ADR-024) |
 | WP-2.2 | — | `configs/campaigns/core.yaml`, `configs/campaigns/full.yaml` | campaigns of Q-08; `pilot.yaml` header recomputed |
+| WP-2.3 | — | `tools/long_prompt/`, `scripts/fetch-long-prompt.sh`, `tests/test_long_prompt.py` | RULER single-needle importer, fetch script, tests (tree amendment) |
+| WP-2.3 | — | `configs/workloads/manifests/long-prompt-v1/` | `sources.json`, `index.json` and two manifests (one per distinct `tokenizer.json` sha256), ADR-025 |
