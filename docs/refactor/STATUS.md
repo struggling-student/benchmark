@@ -52,8 +52,8 @@ Integration branch: `refactor/three-engine` (from `develop` at `0ed09ae`). Nothi
 | WP-2.1 | Token-ID manifests and suites | Sonnet | merged (`3011afe`); manifests built by the manager | done | 2026-11-30 |
 | WP-2.2 | Capacity and cost estimator, `bench plan` | Sonnet | merged (`424dde4`) | done | 2026-11-30 |
 | WP-2.3 | Long-prompt importer (RULER at `db43f92`) | Sonnet | merged (`5286713`) | done | 2026-11-30 |
-| WP-3.1 | Native timing core + TinyLlama.c driver | Opus | `refactor/wp-3.1-tinyllama-driver`, `../benchmark-wt/wp-3.1` | running | 2026-11-30 |
-| WP-3.2 | llama.cpp driver | Opus | — | waiting for WP-3.1 | 2026-11-30 |
+| WP-3.1 | Native timing core + TinyLlama.c driver | Opus | merged | done (ADR-027 accepted; requests R-1..R-10 in `docs/requests/tinyllama.md`) | 2026-11-30 |
+| WP-3.2 | llama.cpp driver | Opus | `refactor/wp-3.2-llamacpp-driver`, `../benchmark-wt/wp-3.2` | running (ADR-036 reserved) | 2026-11-30 |
 | WP-3.3 | vLLM driver and adapter | Sonnet | merged (`a59fe59`) | done (ADR-028 accepted; manager fix: SIF declared as the `image` program) | 2026-11-30 |
 | WP-3.4 | vLLM HBM patch | Opus | `refactor/wp-3.4-vllm-patch`, `../benchmark-wt/wp-3.4` | running | 2026-11-30 |
 | WP-3.5 | Model preparation | Sonnet | merged (`0ac00c8`) | done (ADR-029 accepted) | 2026-11-30 |
@@ -90,7 +90,7 @@ Store changes no single WP owns; done by the manager once their inputs have merg
 
 ## Local environment notes
 
-- `scripts/setup-venv.sh` creates `.venv` (Python 3.14.2 locally); `.venv/bin/python -m pytest -q` → 635 passed.
+- `scripts/setup-venv.sh` creates `.venv` (Python 3.14.2 locally); `.venv/bin/python -m pytest -q` → 693 passed (TinyLlama.c driver tests need `BENCH_TINYLLAMA_REPO=<local clone>`, else they skip).
 - Still on old code, replaced later: `slurm/benchmark.sbatch` + `scripts/_common.sh` (WP-6.2, currently broken: they call
   removed scripts).
 - Local machine: macOS arm64. Engine runs here prove function only (brief §6.2, §12).
