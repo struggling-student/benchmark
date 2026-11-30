@@ -85,3 +85,85 @@ if(TINYLLAMA_SOURCE)
                                                 RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
   endforeach()
 endif()
+
+# llama.cpp (ADR-005, WP-3.2): the driver links libllama of a pinned llama.cpp tree given by path, without modifying it:
+#
+#   cmake -S drivers -B <build dir> -DLLAMACPP_SOURCE=<tree at the pin> [-DLLAMACPP_COMMIT=<hex>] [-DGGML_...=...]
+#   cmake --build <build dir> --target llamacpp_driver llama-bench llama-simple
+#
+# The tree's CMakeLists.txt is added as a subdirectory, so libllama and ggml are compiled by llama.cpp's own CMake with
+# the GGML_* options given on the command line (scripts/build-llamacpp.sh passes and records them). Static libraries:
+# each program is one self-contained file that bench build can hash and move. llama-bench (the cross-check of ADR-005)
+# and llama-simple (greedy text generation, used by tests/drivers for the greedy agreement check) come from the same
+# configuration. llama.cpp's tests, server and unified app are not built.
+#
+# The TinyLlama.c section above sets CMAKE_C_FLAGS_RELEASE to "-O3" (no -DNDEBUG) before project(); that would change
+# how ggml's C sources are compiled. scripts/build-llamacpp.sh therefore passes CMake's own Release default
+# (-DCMAKE_C_FLAGS_RELEASE="-O3 -DNDEBUG", what a standalone llama.cpp build uses), and a build tree configures one
+# engine only.
+set(LLAMACPP_SOURCE "" CACHE PATH "llama.cpp source tree at the pinned commit (read only)")
+set(LLAMACPP_COMMIT "" CACHE STRING "Commit of LLAMACPP_SOURCE, embedded in the driver (empty = unknown)")
+
+if(LLAMACPP_SOURCE)
+  if(TINYLLAMA_SOURCE)
+    message(FATAL_ERROR "configure llama.cpp and TinyLlama.c in separate build trees (their Release C flags differ)")
+  endif()
+  if(NOT EXISTS "${LLAMACPP_SOURCE}/CMakeLists.txt" OR NOT EXISTS "${LLAMACPP_SOURCE}/include/llama.h"
+     OR NOT EXISTS "${LLAMACPP_SOURCE}/ggml/include/ggml-cpu.h")
+    message(FATAL_ERROR "LLAMACPP_SOURCE=${LLAMACPP_SOURCE} is not a llama.cpp tree")
+  endif()
+  enable_language(CXX)
+  # Static libraries, and only what the three programs need (llama.cpp@2924a0e:CMakeLists.txt:79,129-139,145).
+  set(BUILD_SHARED_LIBS OFF CACHE BOOL "llama.cpp and ggml as static libraries" FORCE)
+  set(LLAMA_BUILD_COMMON ON CACHE BOOL "llama.cpp common library (llama-bench)" FORCE)
+  set(LLAMA_BUILD_TOOLS ON CACHE BOOL "llama.cpp tools (llama-bench)" FORCE)
+  set(LLAMA_BUILD_EXAMPLES ON CACHE BOOL "llama.cpp examples (llama-simple)" FORCE)
+  set(LLAMA_BUILD_TESTS OFF CACHE BOOL "llama.cpp tests" FORCE)
+  set(LLAMA_BUILD_SERVER OFF CACHE BOOL "llama.cpp server" FORCE)
+  set(LLAMA_BUILD_APP OFF CACHE BOOL "llama.cpp unified binary" FORCE)
+  set(LLAMA_OPENSSL OFF CACHE BOOL "llama.cpp HTTPS (model downloads; never used here)" FORCE)
+  # llama.cpp's build info (llama-bench prints it) comes from `git rev-parse` in the source tree
+  # (llama.cpp@2924a0e:cmake/build-info.cmake); an exported tree has no git, so the known commit is passed instead.
+  if(LLAMACPP_COMMIT AND NOT DEFINED LLAMA_BUILD_COMMIT)
+    set(LLAMA_BUILD_COMMIT "${LLAMACPP_COMMIT}")
+  endif()
+  add_subdirectory("${LLAMACPP_SOURCE}" llama.cpp)
+
+  foreach(_target llama ggml ggml-cpu llama-bench llama-simple)
+    if(NOT TARGET ${_target})
+      message(FATAL_ERROR "llama.cpp at ${LLAMACPP_SOURCE} has no target ${_target}: the driver build follows the "
+                          "pinned CMakeLists.txt (ADR-005) and needs an update for this tree")
+    endif()
+  endforeach()
+
+  add_executable(llamacpp_driver llamacpp_driver.cpp)
+  target_link_libraries(llamacpp_driver PRIVATE llama ggml bench_common)
+  target_compile_features(llamacpp_driver PRIVATE cxx_std_17)
+  target_compile_options(llamacpp_driver PRIVATE -Wall -Wextra)
+  target_compile_definitions(llamacpp_driver PRIVATE BENCH_LLAMACPP_COMMIT="${LLAMACPP_COMMIT}")
+  set_target_properties(llamacpp_driver PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+
+  # What CMake resolved, for build-facts.json (scripts/build-llamacpp.sh): compilers and the ggml options in effect.
+  set(_lc_json "{\n  \"c_compiler_id\": \"${CMAKE_C_COMPILER_ID}\",\n")
+  string(APPEND _lc_json "  \"c_compiler_version\": \"${CMAKE_C_COMPILER_VERSION}\",\n")
+  string(APPEND _lc_json "  \"cxx_compiler\": \"${CMAKE_CXX_COMPILER}\",\n")
+  string(APPEND _lc_json "  \"cxx_compiler_id\": \"${CMAKE_CXX_COMPILER_ID}\",\n")
+  string(APPEND _lc_json "  \"cxx_compiler_version\": \"${CMAKE_CXX_COMPILER_VERSION}\",\n")
+  string(APPEND _lc_json "  \"system_processor\": \"${CMAKE_SYSTEM_PROCESSOR}\",\n  \"options\": {")
+  set(_lc_first TRUE)
+  foreach(_option BUILD_SHARED_LIBS GGML_NATIVE GGML_OPENMP GGML_BACKEND_DL GGML_CPU_ALL_VARIANTS GGML_CPU_REPACK
+                  GGML_LLAMAFILE GGML_METAL GGML_BLAS GGML_ACCELERATE GGML_CUDA GGML_VULKAN GGML_AVX512 GGML_AVX512_VNNI
+                  GGML_AVX512_BF16 GGML_AMX_TILE GGML_AMX_INT8 GGML_AMX_BF16 GGML_LTO GGML_CCACHE LLAMA_BUILD_COMMIT)
+    if(NOT _lc_first)
+      string(APPEND _lc_json ",")
+    endif()
+    if(DEFINED ${_option})
+      string(APPEND _lc_json "\n    \"${_option}\": \"${${_option}}\"")
+    else()
+      string(APPEND _lc_json "\n    \"${_option}\": null")
+    endif()
+    set(_lc_first FALSE)
+  endforeach()
+  string(APPEND _lc_json "\n  }\n}\n")
+  file(WRITE "${CMAKE_BINARY_DIR}/llamacpp-config.json" "${_lc_json}")
+endif()

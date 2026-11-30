@@ -338,3 +338,6 @@ Edits outside the owned list: `tests/test_cli.py`, `tests/test_config.py`, `test
 | WP-3.4 | — | `patches/vllm-cpu-worker-hbm.patch`, `patches/README.md`, `patches/vendor/v0.34.0/` (`vllm/v1/worker/cpu_worker.py`, `LICENSE`) | the vLLM HBM patch against the vendored stock worker of v0.34.0, Apache-2.0 (ADR-007, ADR-035) |
 | WP-3.4 | — | `src/bench/engines/vllm_patch.py`, `tests/test_vllm_patch.py`, `tests/fixtures/vllm/memory_nodes_cases.json` | apply-and-hash, mount, node-list rules, variant check; tests against a fake of the vLLM modules |
 | WP-5.2 | — | `src/bench/checks.py`, `tests/test_checks.py`, `tests/fixtures/checks/` | validity checks, cross-engine agreement (ADR-038) |
+| WP-3.2 | — | `drivers/llamacpp_driver.cpp`, llama.cpp section of `drivers/CMakeLists.txt` | llama.cpp driver program `llamacpp_driver` on `drivers/common`, built against the pinned tree with `add_subdirectory` (ADR-005, ADR-030, ADR-036) |
+| WP-3.2 | — | `scripts/build-llamacpp.sh` | build script (cluster/local modes, GCC ≥ 14 policy, ISA probe) and `build-facts.json`; also builds `llama-bench` and `llama-simple` (ADR-026, ADR-036) |
+| WP-3.2 | — | `tests/drivers/test_llamacpp_driver.py` | driver and build tests on synthetic GGUFs; skipped without cmake, a C++ compiler, `gguf`/`numpy` or a llama.cpp tree |
