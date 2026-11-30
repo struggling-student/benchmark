@@ -16,6 +16,10 @@ Nothing in Phase 1 starts before Lucian's go at the Phase 0 checkpoint.
 - At most 4 WPs in parallel. The manager reviews each diff, runs the tests in the worktree, merges `--no-ff`, logs in
   `LOG.md`.
 
+Note (after WP-1.1): WP-1.1 created first versions of `configs/engines/*`, `configs/models/llama-3.*.yaml`,
+`configs/workloads/*.yaml` and `configs/campaigns/pilot.yaml`. The later WPs that own those paths (WP-2.1, WP-2.2,
+WP-3.3, WP-3.5, WP-3.6) edit these files instead of creating them; the schema itself stays WP-1.1's contract.
+
 ## Dependency graph
 
 ```

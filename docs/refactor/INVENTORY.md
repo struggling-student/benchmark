@@ -217,3 +217,11 @@ Other WP-1.0 facts:
 15. **Telemetry caveat.** Historical `cpu_utilization_percent` values are all 0.0 (investigation §10). Do not use old CSVs as fixtures for the new monitor tests.
 16. **Secrets.** `HF_TOKEN` is read from the environment in `preparation.py:56` and `backends.py:51` only. No tracked file stores it. The env example forbids it (line 3). Matches rule 4.
 17. **Logging `__main__` gotcha.** `cli.py:25-29` pins the logger name `llm_bench.cli` because `python -m llm_bench.cli` runs as `__main__`. This breaks if the package is renamed without updating the name.
+
+## 6. Renames and additions after WP-1.0
+
+| When | Old path | New path | Why |
+| --- | --- | --- | --- |
+| WP-1.1 | `src/bench/config.py` (schema 2.0 loader) | `src/bench/legacy_config.py` | the new schema 1.0 loader takes `config.py`; the legacy loader is deleted with the old runner in WP-1.2 |
+| WP-1.1 | `tests/test_config.py` (old) | `tests/test_legacy_config.py` | same |
+| WP-1.1 | — | `src/bench/types.py` | shared `RankPlacement`/`ResolvedPlacement` (also used by `placement.py` since the WP-1.1 merge) |

@@ -30,9 +30,10 @@ Integration branch: `refactor/three-engine` (from `develop` at `0ed09ae`). Nothi
 | P0-engines | Verify the engine facts marked "verify" | Opus | none (read-only) | done | 2026-11-30 |
 | P0-workloads | Workloads, capacity and cost, long-prompt shortlist | Sonnet | none (read-only) | done | 2026-11-30 |
 | WP-1.0 | Tree moves and dead-path removal | Haiku | merged (`2e8413a`) | done | 2026-11-30 |
-| WP-1.1 | Core contracts: config, trace, engine base, results format | Opus | `refactor/wp-1.1-contracts` · `../benchmark-wt/wp-1.1` | running | 2026-11-30 |
+| WP-1.1 | Core contracts: config, trace, engine base, results format | Opus | merged | done | 2026-11-30 |
+| WP-1.2 | CLI, fake engine, store, old-code removal | Sonnet | `refactor/wp-1.2-cli-store` · `../benchmark-wt/wp-1.2` | running | 2026-11-30 |
 | WP-1.3 | Topology and placement | Opus | merged | done | 2026-11-30 |
-| WP-1.2, WP-2.1 … WP-7.3 | see `PLAN.md` | — | — | not started | 2026-11-30 |
+| WP-2.1 … WP-7.3 | see `PLAN.md` | — | — | not started | 2026-11-30 |
 
 ## Blockers
 
