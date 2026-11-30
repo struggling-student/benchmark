@@ -54,13 +54,13 @@ Integration branch: `refactor/three-engine` (from `develop` at `0ed09ae`). Nothi
 | WP-2.3 | Long-prompt importer (RULER at `db43f92`) | Sonnet | merged (`5286713`) | done | 2026-11-30 |
 | WP-3.1 | Native timing core + TinyLlama.c driver | Opus | `refactor/wp-3.1-tinyllama-driver`, `../benchmark-wt/wp-3.1` | running | 2026-11-30 |
 | WP-3.2 | llama.cpp driver | Opus | — | waiting for WP-3.1 | 2026-11-30 |
-| WP-3.3 | vLLM driver and adapter | Sonnet | `refactor/wp-3.3-vllm`, `../benchmark-wt/wp-3.3` | running | 2026-11-30 |
-| WP-3.4 | vLLM HBM patch | Opus | — | waiting for WP-3.3 | 2026-11-30 |
-| WP-3.5 | Model preparation | Sonnet | `refactor/wp-3.5-prepare`, `../benchmark-wt/wp-3.5` | running | 2026-11-30 |
+| WP-3.3 | vLLM driver and adapter | Sonnet | merged (`a59fe59`) | done (ADR-028 accepted; manager fix: SIF declared as the `image` program) | 2026-11-30 |
+| WP-3.4 | vLLM HBM patch | Opus | `refactor/wp-3.4-vllm-patch`, `../benchmark-wt/wp-3.4` | running | 2026-11-30 |
+| WP-3.5 | Model preparation | Sonnet | merged (`0ac00c8`) | done (ADR-029 accepted) | 2026-11-30 |
 | WP-3.6 | llama.cpp and TinyLlama.c adapters, `bench build` | Sonnet | merged (`1807084`) | done | 2026-11-30 |
 | WP-4.1 | perf groups and slicing | Opus | `refactor/wp-4.1-perf`, `../benchmark-wt/wp-4.1` | running | 2026-11-30 |
-| WP-4.2 | RAPL, process sampling, power | Sonnet | `refactor/wp-4.2-power`, `../benchmark-wt/wp-4.2` | running | 2026-11-30 |
-| WP-4.3 | Placement evidence | Sonnet | `refactor/wp-4.3-placement-evidence`, `../benchmark-wt/wp-4.3` | running | 2026-11-30 |
+| WP-4.2 | RAPL, process sampling, power | Sonnet | merged | done (ADR-033) | 2026-11-30 |
+| WP-4.3 | Placement evidence | Sonnet | merged | done (ADR-034) | 2026-11-30 |
 | WP-5.1 … WP-7.3 | see `PLAN.md` | — | — | not started | 2026-11-30 |
 
 ## Manager integration backlog
@@ -69,8 +69,17 @@ Store changes no single WP owns; done by the manager once their inputs have merg
 
 - I-1 (after Phase 3): `bench run` passes the adapter's model path to `execute_cell` (today real engines get none);
   `run.yaml` `engine.build` from `Engine.describe()["build"]` + `build_block(cell)` instead of `null` +
-  `build_not_recorded`; the adapter's `amx_expected(cell)` (ADR-030 refines ADR-012) used by the store.
-- I-2 (after Phase 4): wire the Phase 4 monitors into `execute_cell` through the ADR-031 lifecycle.
+  `build_not_recorded`; the adapter's `amx_expected(cell)` (ADR-030 refines ADR-012) used by the store; vLLM:
+  `VllmEngine.resolve_model_path(plan)` and `engine.patch_records` into `store._engine_block` (WP-3.3).
+- I-2 (after Phase 4): wire the Phase 4 monitors into `execute_cell` through the ADR-031 lifecycle. Notes from the
+  reports: split `"code: message"` warnings into `{code, message, fields}`; fill `summary.power.idle_baseline` from
+  the campaign's `idle/` run (`measure_idle_baseline`, WP-4.2); call `PlacementMonitor.on_done(n)` at `done n` (duck-typed,
+  else the last request has no after-run snapshot); set `expect_engine_report=True` and `wrapper_argv` for TinyLlama.c;
+  vLLM worker pids for `assign_rank` are not yet obtainable (open).
+- Results-format additions to put to Lucian with Q-10 (not applied: the format is under his review): `process.csv.gz`;
+  `summary.power.sockets`/`notes`; §7.8 additive placement fields and raw files `placement/numa_maps-*.txt.gz`,
+  `placement/numastat-*.txt`; new warning codes from WP-4.2/4.3 (`process_unavailable`, `numa_maps_*`, `process_vanished`,
+  `numastat_*`, `placement_*`, `topology_unavailable`, `topology_not_provable`, `rank_attribution_unverified`).
 
 ## Blockers
 
@@ -81,7 +90,7 @@ Store changes no single WP owns; done by the manager once their inputs have merg
 
 ## Local environment notes
 
-- `scripts/setup-venv.sh` creates `.venv` (Python 3.14.2 locally); `.venv/bin/python -m pytest -q` → 454 passed.
-- Still on old code, replaced later: `legacy_config.py` + `preparation.py` (WP-3.5), `telemetry.py` (WP-4.2), `slurm/benchmark.sbatch` + `scripts/_common.sh` (WP-6.2, currently broken: they call
+- `scripts/setup-venv.sh` creates `.venv` (Python 3.14.2 locally); `.venv/bin/python -m pytest -q` → 635 passed.
+- Still on old code, replaced later: `slurm/benchmark.sbatch` + `scripts/_common.sh` (WP-6.2, currently broken: they call
   removed scripts).
 - Local machine: macOS arm64. Engine runs here prove function only (brief §6.2, §12).
