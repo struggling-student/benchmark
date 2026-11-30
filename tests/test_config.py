@@ -1,4 +1,4 @@
-"""Config schema 1.0 (bench.config). The legacy v2 loader is tested in test_legacy_config.py."""
+"""Config schema 1.0 (bench.config)."""
 
 from __future__ import annotations
 
@@ -52,11 +52,6 @@ def test_shipped_keys_are_the_brief_tree() -> None:
     ]
     assert c.config_keys("placement") == ["ddr-1s", "ddr-2s", "hbm-1s", "hbm-2s"]
     assert c.config_keys("campaign") == ["core", "full", "pilot"]
-
-
-def test_legacy_model_files_are_skipped_not_loaded() -> None:
-    assert (ROOT / "configs/models/llama32_1b.yaml").exists()
-    assert "llama32_1b" not in c.config_keys("model")
 
 
 @pytest.mark.parametrize(

@@ -84,7 +84,7 @@ def test_cli_logger_stays_in_the_bench_hierarchy() -> None:
 
 @pytest.mark.parametrize(
     ("command", "work_package"),
-    [("prepare", "WP-3.5"), ("build", "WP-3.6"), ("campaign", "WP-6.1")],
+    [("build", "WP-3.6"), ("campaign", "WP-6.1")],
 )
 def test_unimplemented_subcommands_exit_2_and_name_the_work_package(
     command: str, work_package: str, capsys: pytest.CaptureFixture[str]
@@ -191,7 +191,8 @@ def test_check_configs_passes_on_the_shipped_configs(capsys: pytest.CaptureFixtu
     assert main(["check", "--configs"]) == 0
     out = capsys.readouterr().out
     assert "0 error(s)" in out and "campaign pilot: 24 cells expand" in out
-    assert "skipped (legacy v2" in out and "warning:" in out  # null revisions are reported
+    assert "0 legacy v2 files skipped" in out  # the v2 files were removed in WP-3.5
+    assert "warning:" in out  # null revisions are reported
 
 
 def test_check_configs_reports_a_broken_file(
