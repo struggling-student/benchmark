@@ -4,8 +4,10 @@ Each ADR: context, options, decision, consequences, date. State is one of:
 
 - **accepted**: decided by the manager under brief §11.6 ("decide, record an ADR, move on"); Lucian may still
   overturn it.
-- **proposed — needs Lucian**: expensive to undo or genuinely his (structure, schema contracts, which variants count
+- **accepted by Lucian 2026-11-30 (defaults)**: expensive to undo or genuinely his (structure, schema contracts, which variants count
   as "the" result). Work that depends on it waits for his answer at the Phase 0 checkpoint.
+
+All ADRs that needed Lucian were accepted with their proposed defaults on 2026-11-30 ("go with defaults").
 
 Phase 0 evidence lives in `docs/refactor/phase0/` (four discovery notes; "engines note" = `engine-facts.md`,
 "workloads note" = `workloads-capacity-cost.md`). Citations use `repo@commit:path:line`. Short names: **TL** = TinyLlama.c, **X8** =
@@ -49,7 +51,7 @@ the linked ADR is followed.
 
 ## Part B: ADRs
 
-### ADR-001 — Target tree amendments — **proposed — needs Lucian**
+### ADR-001 — Target tree amendments — **accepted by Lucian 2026-11-30 (defaults)**
 
 *Context.* Brief §8 is the default tree. Phase 0 found concepts with no home (C20).
 *Decision (proposed).* Keep §8 and add only:
@@ -159,7 +161,7 @@ node (`init_cpu_memory_env`), overriding `numactl`.
   `--no-enable-prefix-caching`, recorded `max_num_batched_tokens`. Never set `OMP_PROC_BIND`/`OMP_PLACES`.
 2026-11-30.
 
-### ADR-008 — vLLM's Q8 cell and model revisions — **proposed — needs Lucian**
+### ADR-008 — vLLM's Q8 cell and model revisions — **accepted by Lucian 2026-11-30 (defaults)**
 
 *Context.* C6. GGUF is not supported on the vLLM CPU backend at the pin (out-of-tree plugin, CUDA/ROCm only).
 Published W8A8 checkpoints (per-channel int8 weights, dynamic per-token int8 activations, lm_head not quantized,
@@ -172,7 +174,7 @@ option. Model bases: 70B = `NousResearch/Meta-Llama-3.1-70B-Instruct@d50656ee28e
 art, keeps comparability); 8B and 1B = the official `meta-llama/*` repos, revision resolved and pinned at the first
 `bench prepare` with `HF_TOKEN`.
 
-### ADR-009 — KV-cache dtype policy — **proposed — needs Lucian**
+### ADR-009 — KV-cache dtype policy — **accepted by Lucian 2026-11-30 (defaults)**
 
 *Context.* C5. TL is FP32-only; llama.cpp defaults to F16 and supports F32 on CPU without flash-attention constraints
 (only a quantized V cache needs FA); vLLM follows the model dtype.
@@ -180,7 +182,7 @@ art, keeps comparability); 8B and 1B = the official `meta-llama/*` repos, revisi
 → F32 KV, TL native). This is what the 70B prior art did. **Q8 cells: native** (TL F32, llama.cpp F16, vLLM BF16),
 with optional matched runs (llama.cpp F32) for the `depth` suite only. `kv_dtype` recorded in every run either way.
 
-### ADR-010 — TinyLlama.c Q8 treatment — **proposed — needs Lucian**
+### ADR-010 — TinyLlama.c Q8 treatment — **accepted by Lucian 2026-11-30 (defaults)**
 
 *Options.* (a) gs32 repack of the llama.cpp Q8_0 GGUF blocks (numerically identical weights to llama.cpp;
 `repack_q8.py` must be generalized: it is 70B-only and breaks on the tied 1B model); (b) TL's own gs64 export;
@@ -268,7 +270,7 @@ the cluster (V-TOPO-1).
 above 20 MB; **no Git LFS** in v1 (the cluster's git-lfs availability is unknown and the budget should keep runs
 small); `results/_local/` git-ignored.
 
-### ADR-020 — Results schema v1 — **proposed — needs Lucian**
+### ADR-020 — Results schema v1 — **accepted by Lucian 2026-11-30 (defaults); the schema text is reviewed by him before Phase 3 merges**
 
 *Decision (proposed).* Brief §7 layout as written, plus `markers.jsonl` and `trace` fields per ADR-003,
 `schema_version: "1.0"` in every file. WP-1.1 writes `docs/results-format.md` field by field; it is shown to Lucian

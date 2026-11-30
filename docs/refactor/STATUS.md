@@ -5,8 +5,8 @@ Last update: 2026-11-30.
 
 ## Phase
 
-**Phase 0: discovery and plan — done, waiting at the checkpoint.** Waiting for Lucian's go and answers to
-`OPEN_QUESTIONS.md` (each has a default). Phase 1 does not start before that.
+**Phase 1: skeleton — in progress.** Phase 0 done; Lucian said "go with defaults" on 2026-11-30, so every
+`OPEN_QUESTIONS.md` default and every pending ADR is accepted.
 
 Integration branch: `refactor/three-engine` (from `develop` at `0ed09ae`). Nothing is pushed to `origin`.
 
@@ -29,13 +29,13 @@ Integration branch: `refactor/three-engine` (from `develop` at `0ed09ae`). Nothi
 | P0-priorart | Mine `TinyLlama.c@6647545` and `develop` engine API | Sonnet | none (read-only) | done | 2026-11-30 |
 | P0-engines | Verify the engine facts marked "verify" | Opus | none (read-only) | done | 2026-11-30 |
 | P0-workloads | Workloads, capacity and cost, long-prompt shortlist | Sonnet | none (read-only) | done | 2026-11-30 |
-| WP-1.0 … WP-7.3 | see `PLAN.md` | — | — | not started (checkpoint) | 2026-11-30 |
+| WP-1.0 | Tree moves and dead-path removal | Haiku | `refactor/wp-1.0-tree-moves` · `../benchmark-wt/wp-1.0` | running | 2026-11-30 |
+| WP-1.1 … WP-7.3 | see `PLAN.md` | — | — | not started | 2026-11-30 |
 
 ## Blockers
 
-- Lucian's go at the Phase 0 checkpoint.
 - The CRESCO8 cluster is down. Nothing here is cluster-validated.
-- The long-prompt benchmark is not named (Q-02; default RULER).
+- Long-prompt benchmark: RULER by default (Q-02).
 
 ## Local environment notes
 
