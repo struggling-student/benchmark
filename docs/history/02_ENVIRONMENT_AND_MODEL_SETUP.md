@@ -1,3 +1,5 @@
+> **History.** Kept for the record; it describes the old harness (`llm-bench`) and is not an instruction. The current page is `docs/setup.md`.
+
 # 02 — Environment, providers, and model preparation
 
 Keep the repository, Python environment, Hugging Face cache, prepared GGUF artifacts, and results

@@ -5,6 +5,8 @@ used by the code, and none of it is a current instruction.
 
 - `old-README.md`: the README of the old harness (GPU, Docker, `sapienza.env`, `llm-bench`).
 - `01_CLUSTER_PREREQUISITES.md`: Slurm/GPU/CUDA discovery guide for an empty cluster account.
+- `02_ENVIRONMENT_AND_MODEL_SETUP.md`: environment, providers and model preparation of the old harness; replaced by `docs/setup.md`.
+- `03_RUNNING_THE_BENCHMARKS.md`: composition, profiles and result directory of the old harness; replaced by `docs/running.md`.
 - `04_METRICS_AND_RESULTS.md`: schema 2.0 metrics of the old harness; replaced by the new results format.
 - `05_CPU_HBM_ROADMAP.md`: CPU-HBM roadmap and platform notes of the old campaign.
 - `06_LITERATURE_RESULTS.md`: published baselines for the literature batch workloads.

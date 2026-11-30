@@ -1,6 +1,6 @@
-# vLLM CPU engine (first version, WP-3.3)
+# vLLM CPU engine
 
-Status: **implemented and tested locally with a fake `vllm` package and golden command dumps. Nothing here is
+Build (image by digest) and model files (FP32 snapshot, W8A8 snapshot): [setup.md](../setup.md). Status: **implemented and tested locally with a fake `vllm` package and golden command dumps. Nothing here is
 cluster-validated** (`docs/refactor/VALIDATION.md`: V-VLLM-1 … V-VLLM-5). Local tests prove function, never
 performance (CLAUDE.md rule 2).
 
@@ -42,8 +42,7 @@ result is never labelled stock.
   (`<patched cpu_worker.py>:<image site-packages>/vllm/v1/worker/cpu_worker.py:ro`).
 - **Which variant ran.** `bench.engines.vllm_patch.detect_variant(requested ranks, per_process, min_share=…)` reads
   `placement.json` `measured.*.per_process[]` (WP-4.3) and names `stock`, `hbm-patched` or `undetermined`, with reasons.
-  `min_share` has no default (V-VLLM-9); a `ddr` placement is always `undetermined`. WP-5.2 wires it into
-  `variant_detected`.
+  `min_share` has no default (V-VLLM-9); a `ddr` placement is always `undetermined`. `summary.json` carries `variant_detected` and `variant_check` (ADR-038, I-3).
 
 ## 2. The Flat-mode problem (why there are two variants)
 
@@ -56,7 +55,7 @@ Stock v0.34.0 binds each worker's memory to the NUMA node of its first core and 
 - **Stock `vllm` on an `hbm-*` placement lands on DDR.** That is a finding, not a bug of this repository. The adapter
   still resolves the placement (CPUs per rank from `placement.vllm_threads_bind`), records it, and says in
   `run.yaml` `engine.notes` that the placement's `mem_nodes` are not applied. The check that proves where memory went
-  is `placement.json` (WP-4.3/WP-5.2), not this adapter.
+  is `placement.json` (placement monitor, ADR-034, and `bench.checks`, ADR-038), not this adapter.
 - **No `numactl` wrapper** for vLLM: it would be overridden, and a wrapper cannot express two ranks. `placement_wrapper`
   returns `[]` and `run.yaml` `placement.wrapper` is empty.
 - SNC4 risk (inference from code, not run): with one rank per socket spanning four sub-NUMA nodes, stock vLLM binds
@@ -143,8 +142,10 @@ run refuses (never a guess). Example (checked by a test): 70B FP32, 32768x128, T
 
 ## 5. The driver (`drivers/vllm_driver.py`)
 
-Implements `drivers/README.md` (contract 1.0): arguments, `driver.json`, `requests.jsonl`, `markers.jsonl`,
-`clock.json`, control pipe, prewarm, W/R loop and exit codes 0–7. Standard library and `vllm` only (imported lazily); it
+Implements `drivers/README.md` (contract 1.1): arguments, `driver.json`, `requests.jsonl`, `markers.jsonl`,
+`clock.json`, control pipe, prewarm, W/R loop and exit codes 0–7. After `done n` it waits for `bye` or end of file (ADR-034
+amendment) and closes the engine only afterwards, so the worker processes are still alive for the harness's after-run
+placement snapshot. Standard library and `vllm` only (imported lazily); it
 does not import `bench`. **Python version inside the image: not verified** (vLLM v0.34.0 requires ≥ 3.11,
 `VL:pyproject.toml:34`); the driver uses nothing newer than 3.10 syntax.
 
@@ -250,3 +251,16 @@ claim), `compiler`, `compiler_version`, `flags`, `isa`, `openmp` = `null` with t
 | `KV_HEADROOM` sufficiency, per-rank KV semantics of `VLLM_CPU_KVCACHE_SPACE` | **not verified** (V-VLLM-1) |
 | Per-rank `core ids=` line of the worker log (ADR-004 asks to record and check it) | **not implemented**: the line's format was not read; the worker logs go to `engine/stderr.log`; the check belongs with the placement evidence (WP-4.3 / WP-5.2) |
 | Server mode | locally tested against a fake HTTP server only |
+
+## 9. Which variant a campaign uses, and fairness notes
+
+- The shipped campaigns run the patched `vllm-hbm` on `hbm-*` placements and stock `vllm` on `ddr-*` placements
+  (`configs/campaigns/*.yaml`), so each cell asks for memory where the variant can put it. Stock vLLM asked for HBM is a
+  separate finding, checked on day one (VALIDATION R-09). The two variants are separate build records (`bench build vllm`
+  and `bench build vllm-hbm`, `docs/setup.md` section 5.4).
+- The patched variant is checked twice: the driver refuses to run unless Python imports the mounted file
+  (`--expect-module-sha256`), and the placement evidence names the variant whose memory signature it sees. Neither is
+  cluster-validated (V-VLLM-8, V-VLLM-9).
+- Format differences are recorded, not hidden: the Q8 cell is W8A8 (`int8-w8a8-per-channel`, BF16 KV) while llama.cpp and
+  TinyLlama.c read Q8_0 gs32; the FP32 cell has F32 KV in all three engines (ADR-009). vLLM runs with
+  `max_num_seqs = 1`, so there is no batching in these results.

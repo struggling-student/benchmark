@@ -1,11 +1,24 @@
 # Workloads and token-ID manifests
 
-First version (WP-2.1). Decisions: ADR-014 (depth), ADR-015 (suites and manifests), ADR-022 (real engines refuse a
-missing manifest), ADR-023 (streams, index, pins). Shape sources: `docs/refactor/phase0/workloads-capacity-cost.md` §3.
+What is measured: every suite and shape with its tag and source, how a prompt is made (token-ID manifests, the corpus, the
+long-prompt dataset), and the capacity and cost rules the planner applies before a campaign. How to run a suite is in
+[running.md](running.md); what the metrics mean is in [metrics.md](metrics.md).
 
-**Status of the data.** The `natural-v1` manifests are built (2026-11-30) and verify: 131072 ids per manifest, two
-manifests (one per distinct tokenizer), 604 KB each. The corpus comes from a pinned Hugging Face copy of a Project
-Gutenberg ebook, because `www.gutenberg.org` resolves to `127.0.0.1` on the development machine (see "Corpus").
+Decisions: ADR-014 (depth), ADR-015 (suites and manifests), ADR-022 (real engines refuse a missing manifest), ADR-023
+(streams, index, pins), ADR-025 (long prompt), ADR-017 (capacity), ADR-024 (planning node profile). Shape sources:
+`docs/refactor/phase0/workloads-capacity-cost.md` §3.
+
+**Status of the data.** The `natural-v1` and `long-prompt-v1` manifests are built (2026-11-30) and verify (see
+"Commands"). Each stream has two manifests (one per distinct tokenizer file): `natural-v1` 603559 and 603764 bytes,
+`long-prompt-v1` 1152262 and 1152467 bytes. The corpus of `natural-v1` comes from a pinned Hugging Face copy of a Project
+Gutenberg ebook, because `www.gutenberg.org` resolves to `127.0.0.1` on the development machine (see "Corpus"). **Nothing
+here was measured on an engine**: workloads define inputs, and no real model has run them yet (VALIDATION V-WL-1 to V-WL-5).
+
+**Principles (brief §5.1).** Synthetic fixed lengths `(input_tokens, output_tokens)`, exact, one request in flight. The
+suites favour decode because the focus is the memory system, and prefill is measured carefully too. Every shape is tagged
+`prefill-heavy`, `decode-heavy`, `balanced`, `depth` or `long-prompt` and cites its source. The old `fixed_*` literature
+workloads (batches of 128 prompts) do not fit single-request measurement and are in `docs/history/fixed-workloads/`, with
+their baselines in `docs/history/06_LITERATURE_RESULTS.md`.
 
 ## Suites
 
@@ -14,14 +27,20 @@ Each shape has `input_tokens`, `output_tokens`, a tag and a `source`. The contex
 for all engines (llama.cpp `n_ctx`, vLLM `max_model_len`, TinyLlama.c `--context-length`). It includes the BOS.
 For `depth`, the depth D is the prompt length (ADR-014): a depth-D cell is (input D, output 128).
 
-| suite | stream | shapes (input x output → cap) |
+| suite | stream | shapes (input x output → cap), tag |
 | --- | --- | --- |
-| `smoke` | natural-v1 | 32x8 → 128, 128x16 → 256 |
-| `prefill-sweep` | natural-v1 | {128, 512, 1024, 2048, 4096, 8192, 16384, 32768} x 1 → 256, 640, 1152, 2176, 4224, 8320, 16512, 32896 |
-| `decode` | natural-v1 | 128x128 → 256, 128x512 → 640, 128x2048 → 2176 |
-| `depth` | natural-v1 | 2048x128 → 2176, 8192x128 → 8320, 32768x128 → 32896 |
-| `shapes` | natural-v1 | 1024x1024 → 2048, 1024x8192 → 9216, 8192x1024 → 9216, 1500x13 → 1536, 1020x129 → 1152, 2048x128 → 2176, 128x2048 → 2176, 5000x500 → 5504 |
-| `long-prompt` | long-prompt-v1 (WP-2.3) | 16384x128 → 16512, 32768x128 → 32896, 65536x128 → 65664, optional 130944x128 → 131072 |
+| `smoke` | natural-v1 | 32x8 → 128, 128x16 → 256 (both `balanced`) |
+| `prefill-sweep` | natural-v1 | {128, 512, 1024, 2048, 4096, 8192, 16384, 32768} x 1 → 256, 640, 1152, 2176, 4224, 8320, 16512, 32896 (`prefill-heavy`) |
+| `decode` | natural-v1 | 128x128 → 256, 128x512 → 640, 128x2048 → 2176 (`decode-heavy`) |
+| `depth` | natural-v1 | 2048x128 → 2176, 8192x128 → 8320, 32768x128 → 32896 (`depth`) |
+| `shapes` | natural-v1 | 1024x1024 → 2048 (`balanced`), 1024x8192 → 9216 (`decode-heavy`), 8192x1024 → 9216 (`prefill-heavy`), 1500x13 → 1536 (`prefill-heavy`), 1020x129 → 1152 (`balanced`), 2048x128 → 2176 (`prefill-heavy`), 128x2048 → 2176 (`decode-heavy`), 5000x500 → 5504 (`balanced`) |
+| `long-prompt` | long-prompt-v1 | 16384x128 → 16512, 32768x128 → 32896, 65536x128 → 65664, optional 130944x128 → 131072 (`long-prompt`) |
+
+`depth` has no D = 0 point: that is `decode` 128x128 (ADR-014, ADR-015). A depth cell is (input D, output 128): decode speed
+at depth comes from the trace (`decode_tps`, `decode_tps_by_depth`), and the TTFT at D comes free. A separate untimed
+context cannot be built in vLLM with prefix caching off and an empty KV per request (correction C13). ADR-014 lets the planner skip a
+`D/1` sweep point when the `D/128` cell is in the same campaign; **the planner does not do that**: every cell a campaign
+lists is planned (`campaigns/core.yaml` has both `8192x1` and `8192x128`).
 
 The caps above were read from the loaded configs and agree with the table in the Phase 0 note. The sources of the
 `shapes` rows (InferenceMAX, Splitwise verified; the TensorRT-LLM rows "not verified") are quoted in the YAML files.
@@ -71,14 +90,15 @@ that occurs in text even with `add_special_tokens=False`, so the build refuses a
 no id ≥ BOS after index 0, ids in `[0, vocab_size)`, every `lengths` entry within the stream and equal to the recomputed
 hash, an entry for the full stream, and the file name equal to `tokenizer.json_sha256`.
 
-**Resolution.** `bench.workloads.resolve(stream, model_key)` returns `(path, ids)`. `bench run` uses it when `--manifest PATH`
-is not given. An absent stream, an unknown model or a `null` manifest raises `ManifestUnavailable` with the reason: the
+**Resolution.** `bench.workloads.resolve(stream, model_key)` returns `(path, ids)`. `bench run` and `bench campaign` use it
+when `--manifest PATH` is not given; for a per-length manifest (long prompt) they call `bench.workloads.prompt_file`
+instead (see "Long-prompt"). An absent stream, an unknown model or a `null` manifest raises `ManifestUnavailable` with the reason: the
 `fake` engine then uses its synthetic manifest; every real engine refuses (ADR-022). A manifest that exists but fails
 verification is an error for every engine.
 
-**`bench prepare` (WP-3.5) must** compute the sha256 of the pinned snapshot's `tokenizer.json` and compare it with
-`index.json[model].tokenizer.json_sha256`; a mismatch means the run would use another tokenizer than the manifest was
-built for and must be refused (VALIDATION row V-WL-2).
+**`bench prepare` checks the tokenizer.** It computes the sha256 of the pinned snapshot's `tokenizer.json` and compares it
+with `index.json[model].tokenizer.json_sha256` before any weights are downloaded; a mismatch means the run would use another
+tokenizer than the manifest was built for and is refused (`docs/setup.md` section 6.4; VALIDATION V-WL-2).
 
 ## Corpus
 
@@ -170,12 +190,12 @@ The `long-prompt` suite names the stream `long-prompt-v1` (`configs/workloads/ma
 `tools/long_prompt/`). Unlike `natural-v1` its prompts are **not prefix-nested**: each input length is its own prompt.
 
 **Source and pin.** RULER, <https://github.com/NVIDIA/RULER>, commit `db43f92ff634bbce1c33d1fb15858aec4bba509a`
-(HEAD on 2026-11-30, established by the manager). I read, at that commit: `LICENSE`, `scripts/data/synthetic/niah.py`,
-`scripts/data/synthetic/constants.py`, `scripts/data/template.py`, `scripts/synthetic.yaml` (their sha256 are pinned in
+(HEAD on 2026-11-30, established by the manager). I read, at that commit: `LICENSE`, `RULER/scripts/data/synthetic/niah.py`,
+`RULER/scripts/data/synthetic/constants.py`, `RULER/scripts/data/template.py`, `RULER/scripts/synthetic.yaml` (their sha256 are pinned in
 `sources.json` and checked by `scripts/fetch-long-prompt.sh`). RULER's code is untrusted data: it is downloaded, hashed
 and parsed with `ast`, never executed; the task is re-implemented in `tools/long_prompt/build.py`.
 
-**Variant.** `niah_single_1` of `scripts/synthetic.yaml` (`type_haystack: noise`, `type_needle_k: words`,
+**Variant.** `niah_single_1` of `RULER/scripts/synthetic.yaml` (`type_haystack: noise`, `type_needle_k: words`,
 `type_needle_v: numbers`, one key, one value, one query), model template `base` (no chat template, ADR-015).
 `constants.py` gives `tokens_to_generate: 128` for `niah` = the suite's 128 output tokens.
 
@@ -206,7 +226,7 @@ not guaranteed to equal the tokenization of the joined text (the pieces end and 
 RULER itself fills to *at most* the target (binary search on the number of units); this rule hits it exactly.
 
 **Haystack and licence (what is committed).** The `essay` haystack (Paul Graham essays, downloaded by
-`scripts/data/synthetic/json/download_paulgraham_essay.py`, README: "downloaded from" the web) is third-party text with
+`RULER/scripts/data/synthetic/json/download_paulgraham_essay.py`, README: "downloaded from" the web) is third-party text with
 terms I did not verify, so **no ids derived from it are committed** and it is not used. The `noise` haystack is a
 five-sentence string inside `niah.py`, whose header reads "Copyright (c) 2024, NVIDIA CORPORATION" and "Licensed under the
 Apache License, Version 2.0"; `LICENSE` at the pinned commit is the Apache License 2.0 text; no `NOTICE` file exists in the
@@ -236,10 +256,17 @@ Computed 2026-11-30: the two tokenizer files (1B, 8B/70B) give identical prompts
 their `tokenizer` record. Decoding the 16384 prompt with the 8B tokenizer file gave the template, the repeated sentences,
 the needle sentence and the question as described above (checked by eye on the head, the needle and the tail).
 
+**Selection (ADR-025 amendment).** `bench.workloads.prompt_file(manifest, n)` returns the file a driver reads and the prompt
+ids. A prefix-nested manifest (`natural-v1`) is returned as it is and the driver takes `ids[:n]`. For `prompt_layout:
+"per-length"` it verifies `prompts[n]` (exact length, one BOS, no special id, sha256) and writes the exact prompt once to
+`${BENCH_CACHE:-~/.cache/bench}/prompts/<prompt_sha256>.json` (content-addressed, re-verified on reuse, rewritten if
+tampered); that file is passed to the driver as `--manifest`. The driver contract (`drivers/README.md`: read `ids`, take
+`ids[:input_tokens]`) is unchanged for every engine. `run.yaml` `workload.manifest.path` is then the cache file, and
+`prompt_sha256` equals `prompts[n].sha256` of the committed manifest: that hash is the identity of the prompt. A
+`bench run --dry-run` of a long-prompt shape with the `fake` engine resolved the 32768 prompt this way (checked
+2026-11-30; note that it creates the cache file even though it writes no result).
+
 **Not in v1 / known limits.**
-- *Per-length selection is not wired.* `bench.workloads.resolve` and `bench.cli` use `ids[:n]` of the manifest `ids`.
-  For this stream `ids` is the 16384-id prompt (exact for the 16384 shape); longer shapes stop with "manifest has 16384
-  ids; shape … needs more" until `prompts[n]` is selected (VALIDATION V-WL-4, ADR-025).
 - The noise haystack is the same 24 tokens repeated: it is a speed/length workload, not a retrieval-difficulty one; how
   an engine's prefix caching, speculative or repetitive greedy output treats it is not measured (V-WL-5). Retrieval
   accuracy is not scored (performance only, brief §5.3).
@@ -254,3 +281,53 @@ PYTHONPATH=src:tools .venv/bin/python -m long_prompt check-ruler   # pins + reco
 PYTHONPATH=src:tools .venv/bin/python -m long_prompt build         # manifests + index.json, byte-identical rebuild
 PYTHONPATH=src:tools .venv/bin/python -m long_prompt verify        # no tokenizer, no network
 ```
+
+## Capacity and cost rules (ADR-017, ADR-024)
+
+Before a campaign the planner computes, for every cell, whether it fits, and roughly how long it takes. Code:
+`src/bench/estimate.py`; command: `bench plan`. Every constant in it carries its source or the label "assumption".
+
+**Capacity.** A cell needs resident weights + KV at the context cap + workspace, split evenly over the sockets of the
+placement, against the usable memory of the tier (ADR-017):
+
+- usable HBM is **56 GiB per socket** and usable DDR 481.03 GiB per socket, both from `configs/nodes/xeon-max-9480-2s.yaml`.
+  The HBM figure is a budget (prior art, labelled `assumption`), not a measurement; the DDR figure is derived from an
+  assumed even split of "about 1 TiB" over two sockets (labelled `assumption`). With `bench plan --topology` the budgets
+  come from the machine's own `MemTotal` per socket instead, and the topology wins over the profile (V-CAP-1 is the cluster
+  check);
+- resident weights depend on the engine: llama.cpp Q8_0 is 1.118 times the file (its AMX repack buffer); TinyLlama.c Q8
+  keeps a packed copy next to the file bytes (about 1.06 times the layer weights); FP32 and vLLM follow their formats;
+- KV is `2 × layers × kv_heads × head_dim × bytes(kv_dtype)` per token at the cap, with the engine's KV dtype (ADR-009);
+- workspace is `max(2 GiB, 8% of the weights)`, an assumption calibrated on the 70B RSS of the prior art.
+
+A cell that does not fit is `skip: capacity` with the numbers, in the plan and as a `skipped` row in `index.csv`. It is never
+attempted. Unknown inputs (a model architecture fact that is `null`) give "capacity not verified", never a guess. Examples
+from the shipped configs: no 70B cell fits `hbm-1s`; TinyLlama.c Q8 70B does not fit `hbm-2s` (the packed copy); the
+weights, not the KV cache, are the limit, since 32K of context adds only 10 to 20 GiB (correction C15). The campaigns are
+written so that few cells skip: `bench plan full` lists 9 skips, all TinyLlama.c 70B Q8 on `hbm-2s`.
+
+**Cost.** A cell's wall clock is `load + prewarm + (W + R) × (prefill + decode)`, one process per cell (ADR-021). Rates
+come from the prior art at 8B Q8 (decode as a fraction of the roofline per engine, tier and socket count; TTFT at 2048 and
+8192 tokens) and are scaled by model size; load is `3 s per GiB + a fixed start-up (20 s, 60 s for vLLM)`, an assumption
+(an upper bound from one prior 70B job). Prewarm and request counts come from the campaign's protocol (30 s, W = 1, R = 6).
+Stock vLLM asked for an HBM placement is estimated with its DDR rates, because that is where its memory lands (ADR-007). The
+result is an estimate within ±35% and **not a measurement**; the pilot's measured loads and rates are meant to replace the
+constants (V-EST-2).
+
+```bash
+bench plan pilot                   # cells, skips with reasons, totals; capacity from the node profile
+bench plan core --json             # the same as JSON
+bench plan core --topology         # budgets from this machine's topology instead of the profile (use on a compute node)
+bench plan full --node xeon-max-9480-2s
+```
+
+What `bench plan` printed on a laptop at the commit of this page (node profile, no topology; estimates ±35%):
+
+| Campaign | Cells | Run | Skipped (capacity) | Estimate |
+| --- | --- | --- | --- | --- |
+| `pilot` | 24 | 24 | 0 | 2206 s = 0.6 node-hours |
+| `core` | 288 | 288 | 0 | 160221 s = 44.5 node-hours |
+| `full` | 1404 | 1395 | 9 | 747539 s = 207.6 node-hours |
+
+The estimate assumes one node and cells in sequence. A real campaign runs cells on several nodes at once, within the QOS
+cap on simultaneous nodes (prior observation 2026-09, not verified now), so the elapsed time differs.

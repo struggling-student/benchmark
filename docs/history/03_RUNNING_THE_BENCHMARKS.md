@@ -1,3 +1,5 @@
+> **History.** Kept for the record; it describes the old harness (`llm-bench`) and is not an instruction. The current page is `docs/running.md`.
+
 # 03 — Running the benchmark matrix
 
 One experiment is the composition of a model manifest, workload, execution profile, provider, and
@@ -176,7 +178,7 @@ as one fixed input length; doing so would falsely turn its “up to 16K” distr
 shape.
 
 The published measurements, hardware and software conditions, and valid comparison method for
-every preset are recorded in [06 - Literature result baselines](history/06_LITERATURE_RESULTS.md).
+every preset are recorded in [06 - Literature result baselines](06_LITERATURE_RESULTS.md).
 
 The shell wrapper is useful when the environment is stored in the private cluster config:
 
@@ -238,4 +240,4 @@ Native offline comparisons across backends, CPU-versus-GPU, provider-mismatched,
 quantized-versus-F16 pairs are descriptive or incompatible. A shared schema never implies a shared
 measurement boundary.
 
-Continue with [04 — Metrics and results](history/04_METRICS_AND_RESULTS.md).
+Continue with [04 — Metrics and results](04_METRICS_AND_RESULTS.md).
