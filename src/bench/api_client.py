@@ -9,7 +9,7 @@ import time
 from statistics import fmean, median
 from typing import Any
 
-from .config import ConfigurationError, ExperimentConfig
+from .legacy_config import ConfigurationError, ExperimentConfig
 
 
 def _percentile(values: list[float], percentile: float) -> float | None:

@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .config import ConfigurationError, ModelManifest
+from .legacy_config import ConfigurationError, ModelManifest
 from .providers import ProviderContext, get_provider
 
 logger = logging.getLogger(__name__)
@@ -148,7 +148,7 @@ def _provider_command(
 ) -> list[str]:
     if provider_name == "native":
         return command
-    from .config import ExperimentConfig
+    from .legacy_config import ExperimentConfig
 
     placeholder = ExperimentConfig(
         experiment_name=f"prepare-{model.model_key}",

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from bench.config import (
+from bench.legacy_config import (
     ConfigurationError,
     load_execution_profile,
     load_experiment,

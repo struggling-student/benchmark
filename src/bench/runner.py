@@ -22,7 +22,7 @@ import yaml
 
 from .api_client import run_api_benchmark
 from .backends import BackendAdapter, endpoint, get_backend
-from .config import ConfigurationError, ExperimentConfig
+from .legacy_config import ConfigurationError, ExperimentConfig
 from .hardware import validate_hardware
 from .logging_config import format_argv, format_json
 from .measurements import create_measurements, write_measurements

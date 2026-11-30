@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from .config import (
+from .legacy_config import (
     PROVIDERS,
     ConfigurationError,
     load_composed_experiment,

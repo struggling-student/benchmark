@@ -11,7 +11,7 @@ import pytest
 from bench import runner as runner_module
 from bench.api_client import run_api_benchmark
 from bench.backends import LlamaCppAdapter, VllmAdapter
-from bench.config import config_from_mapping, load_model_manifest
+from bench.legacy_config import config_from_mapping, load_model_manifest
 from bench.preparation import prepare_model, sha256_file
 from bench.providers import ApptainerProvider, DockerProvider, NativeProvider, ProviderContext
 from bench.results import ResultError, read_raw_metrics

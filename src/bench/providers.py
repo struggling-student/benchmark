@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from .config import ConfigurationError, ExperimentConfig
+from .legacy_config import ConfigurationError, ExperimentConfig
 from .hardware import resolve_memory_binding
 
 logger = logging.getLogger(__name__)

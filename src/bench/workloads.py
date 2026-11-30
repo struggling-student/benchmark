@@ -8,7 +8,7 @@ import random
 from pathlib import Path
 from typing import Any, Protocol
 
-from .config import ConfigurationError, ExperimentConfig
+from .legacy_config import ConfigurationError, ExperimentConfig
 
 
 class Tokenizer(Protocol):
