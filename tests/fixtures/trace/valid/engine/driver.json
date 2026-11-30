@@ -1,0 +1,12 @@
+{
+  "schema_version": "1.0",
+  "driver": "fixture",
+  "driver_version": "0",
+  "argv": [],
+  "resolved": {
+    "prefill_batch": 512,
+    "threads": 4,
+    "kv_dtype": "f32"
+  },
+  "engine_build": null
+}
