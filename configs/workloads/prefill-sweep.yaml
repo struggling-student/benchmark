@@ -1,0 +1,16 @@
+# TTFT and prefill rate vs prompt length; where the AMX prefill path is visible (brief §5.2, ADR-015).
+# Points 2048/8192/32768 overlap the depth suite (ADR-014); the planner may dedupe them.
+schema_version: "1.0"
+kind: workload
+key: prefill-sweep
+description: "prefill sweep: prompt length 128 to 32768, one output token"
+manifest: {path: null, sha256: null}   # WP-2.1
+shapes:
+  - {id: 128x1, input_tokens: 128, output_tokens: 1, tag: prefill-heavy, source: "brief §5.2"}
+  - {id: 512x1, input_tokens: 512, output_tokens: 1, tag: prefill-heavy, source: "brief §5.2"}
+  - {id: 1024x1, input_tokens: 1024, output_tokens: 1, tag: prefill-heavy, source: "brief §5.2"}
+  - {id: 2048x1, input_tokens: 2048, output_tokens: 1, tag: prefill-heavy, source: "brief §5.2"}
+  - {id: 4096x1, input_tokens: 4096, output_tokens: 1, tag: prefill-heavy, source: "brief §5.2"}
+  - {id: 8192x1, input_tokens: 8192, output_tokens: 1, tag: prefill-heavy, source: "brief §5.2"}
+  - {id: 16384x1, input_tokens: 16384, output_tokens: 1, tag: prefill-heavy, source: "brief §5.2"}
+  - {id: 32768x1, input_tokens: 32768, output_tokens: 1, tag: prefill-heavy, source: "brief §5.2"}

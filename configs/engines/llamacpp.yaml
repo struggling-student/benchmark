@@ -1,0 +1,27 @@
+# llama.cpp, upstream, AMX build (brief §6.1). Settings are recorded verbatim in run.yaml.
+schema_version: "1.0"
+kind: engine
+key: llamacpp
+family: llamacpp
+variant: stock
+patched: false
+patches: []
+pin:
+  repo: https://github.com/ggml-org/llama.cpp
+  ref: b12864
+  commit: 2924a0e26b10f75e3f970443d5fca204cea4cae1
+  image: null
+  image_digest: null
+  source: "ADR-002"
+driver:
+  source: drivers/llamacpp_driver.cpp        # WP-3.2; contract in drivers/README.md
+  programs: {fp32: llamacpp_driver, q8: llamacpp_driver}
+settings:
+  kv_dtype: {fp32: f32, q8: f16}             # ADR-009: matched F32 in FP32 cells, native F16 in Q8 cells
+  prefill_batch: null                        # n_batch; null = engine default, the driver records the resolved value
+  prefill_ubatch: null                       # n_ubatch; null = engine default, recorded
+  thread_policy: all-cores                   # ADR-011: threads = cores used, strict cpumask
+  flash_attention: "on"                      # ADR-011 (quoted: bare `on` is a YAML boolean)
+  load_mode: "none"                          # ADR-011, correction C3: -lm none replaces --no-mmap
+  repack: true                               # AMX extra buffer type on (use_extra_bufts, phase0/engine-facts.md §1d)
+env: {}

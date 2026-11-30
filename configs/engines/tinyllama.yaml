@@ -1,0 +1,25 @@
+# TinyLlama.c (brief §6.2). The driver compiles the engine's sources from a pinned checkout (ADR-006).
+schema_version: "1.0"
+kind: engine
+key: tinyllama
+family: tinyllama
+variant: stock
+patched: false
+patches: []
+pin:
+  repo: https://github.com/LucianCrainic/TinyLlama.c
+  ref: develop
+  commit: c5c73e36f074addc08d705da7635101cda19c785
+  image: null
+  image_digest: null
+  source: "ADR-002"
+driver:
+  source: drivers/tinyllama_driver.c         # WP-3.1; FP32 vs Q8 is chosen at link time (ADR-006)
+  programs: {fp32: tinyllama_driver_fp32, q8: tinyllama_driver_q8}
+settings:
+  kv_dtype: {fp32: f32, q8: f32}             # the engine has only an F32 KV cache (ADR-009)
+  prefill_batch: null                        # LLAMA_PREFILL_BATCH; null = engine default, recorded
+  thread_policy: all-cores
+  kernels: auto                              # LLAMA_KERNELS
+  placement_strict: true                     # LLAMA_PLACEMENT_STRICT=1, as in the 70B prior art
+env: {}

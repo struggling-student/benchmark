@@ -1,0 +1,12 @@
+# Realistic long inputs, performance only (brief §5.3, ADR-015). Dataset: RULER by default, InfiniteBench as the
+# fallback (Q-02); manifests are built by WP-2.3.
+schema_version: "1.0"
+kind: workload
+key: long-prompt
+description: "long prompts of 16k, 32k and 64k tokens, 128 output tokens"
+manifest: {path: null, sha256: null}   # WP-2.3
+shapes:
+  - {id: 16384x128, input_tokens: 16384, output_tokens: 128, tag: long-prompt, source: "brief §5.3; ADR-015"}
+  - {id: 32768x128, input_tokens: 32768, output_tokens: 128, tag: long-prompt, source: "brief §5.3; ADR-015"}
+  - {id: 65536x128, input_tokens: 65536, output_tokens: 128, tag: long-prompt, source: "brief §5.3; ADR-015"}
+  - {id: 130944x128, input_tokens: 130944, output_tokens: 128, tag: long-prompt, optional: true, source: "ADR-015 optional xl shape: cap = max_position_embeddings 131072"}

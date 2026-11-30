@@ -1,0 +1,10 @@
+# Local and CI checks with the 1B model; seconds per cell (brief §5.2, ADR-015).
+# The context cap of each shape is computed: ceil128(input + output) (ADR-015).
+schema_version: "1.0"
+kind: workload
+key: smoke
+description: "smoke checks: tiny prompts, few output tokens"
+manifest: {path: null, sha256: null}   # WP-2.1
+shapes:
+  - {id: 32x8, input_tokens: 32, output_tokens: 8, tag: balanced, source: "brief §5.2"}
+  - {id: 128x16, input_tokens: 128, output_tokens: 16, tag: balanced, source: "brief §5.2"}

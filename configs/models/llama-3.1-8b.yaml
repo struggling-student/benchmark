@@ -1,0 +1,94 @@
+# Llama 3.1 8B Instruct: main research model (brief §2.1).
+# Architecture facts: docs/refactor/phase0/workloads-capacity-cost.md §1. Checkpoint formats: brief §2.2, ADR-008,
+# ADR-010, docs/refactor/phase0/engine-facts.md §5 and §8.
+schema_version: "1.0"
+kind: model
+key: llama-3.1-8b
+hf_id: meta-llama/Llama-3.1-8B-Instruct
+revision: null            # gated repo: resolved at the first `bench prepare` with HF_TOKEN and recorded (ADR-008, Q-07)
+mirror_of: null
+tokenizer:
+  hf_id: meta-llama/Llama-3.1-8B-Instruct
+  revision: null
+architecture:
+  # Read from an ungated mirror; byte identity with the gated repo's config.json is not verified.
+  layers: {value: 32, source: &cfg "https://huggingface.co/NousResearch/Meta-Llama-3.1-8B-Instruct/raw/main/config.json (fetched 2026-11-30; phase0/workloads-capacity-cost.md §1)"}
+  hidden: {value: 4096, source: *cfg}
+  heads: {value: 32, source: *cfg}
+  kv_heads: {value: 8, source: *cfg}
+  head_dim: {value: 128, source: "derived: hidden / heads; not written in the config seen (phase0/workloads-capacity-cost.md §1)"}
+  intermediate: {value: 14336, source: *cfg}
+  vocab: {value: 128256, source: *cfg}
+  tied_embeddings: {value: false, source: *cfg}
+  max_position_embeddings: {value: 131072, source: *cfg}
+checkpoints:
+  fp32:
+    llamacpp:
+      artifact: gguf
+      weight_format: f32
+      group_size: null
+      scale_dtype: null
+      activation_format: f32
+      lm_head_format: f32
+      embedding_format: f32
+      source_repo: meta-llama/Llama-3.1-8B-Instruct
+      source_revision: null
+      derived_by: "convert_hf_to_gguf.py --outtype f32 from the pinned snapshot (WP-3.5)"
+    tinyllama:
+      artifact: tinyllama-v3
+      weight_format: f32
+      group_size: null
+      scale_dtype: null
+      activation_format: f32
+      lm_head_format: f32
+      embedding_format: f32
+      source_repo: meta-llama/Llama-3.1-8B-Instruct
+      source_revision: null
+      derived_by: "TinyLlama.c tools/export.py --version 3 from the pinned snapshot (WP-3.5)"
+    vllm:
+      artifact: hf-snapshot
+      weight_format: f32
+      group_size: null
+      scale_dtype: null
+      activation_format: f32
+      lm_head_format: f32
+      embedding_format: f32
+      source_repo: meta-llama/Llama-3.1-8B-Instruct
+      source_revision: null
+      derived_by: "pinned snapshot loaded with dtype=float32 (phase0/engine-facts.md §7)"
+  q8:
+    llamacpp:
+      artifact: gguf
+      weight_format: q8_0
+      group_size: 32
+      scale_dtype: f16
+      activation_format: null   # not verified at the pin
+      lm_head_format: q8_0      # output.weight is Q8_0 (phase0/engine-facts.md §5)
+      embedding_format: q8_0
+      source_repo: meta-llama/Llama-3.1-8B-Instruct
+      source_revision: null
+      derived_by: "convert_hf_to_gguf.py --outtype q8_0 from the pinned snapshot (WP-3.5)"
+    tinyllama:
+      artifact: tinyllama-v3
+      weight_format: q8_0
+      group_size: 32
+      scale_dtype: f16
+      scale_storage_dtype: f32  # the GGUF's f16 scales stored exactly as TinyLlama.c f32 scales (ADR-010)
+      activation_format: int8   # LLAMA_Q8_ACTIVATIONS default (TL docs/configuration.md:59); granularity not verified
+      lm_head_format: q8_0
+      embedding_format: q8_0
+      source_repo: meta-llama/Llama-3.1-8B-Instruct
+      source_revision: null
+      derived_by: "tools/repack_q8.py: bit-exact gs32 repack of the llama.cpp Q8_0 GGUF blocks (ADR-010)"
+    vllm:
+      artifact: hf-snapshot
+      weight_format: int8-w8a8-per-channel
+      group_size: null          # per output channel
+      scale_dtype: null         # not verified on the checkpoint
+      activation_format: int8-dynamic-per-token
+      lm_head_format: bf16      # lm_head is in the quantization ignore list (phase0/engine-facts.md §8)
+      embedding_format: bf16
+      source_repo: RedHatAI/Meta-Llama-3.1-8B-Instruct-quantized.w8a8
+      source_revision: 024e24cbe4153670f747383ea3265d0fb197c727   # the revision the prior art used
+      base_revision: unstated   # the model card names no base revision (ADR-008)
+      derived_by: "published compressed-tensors W8A8 checkpoint, GPTQ per its model card (ADR-008)"
