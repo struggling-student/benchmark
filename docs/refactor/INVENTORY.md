@@ -329,4 +329,8 @@ Edits outside the owned list: `tests/test_cli.py`, `tests/test_config.py`, `test
 | WP-4.2 | — | `src/bench/monitor/rapl.py`, `src/bench/monitor/process.py`, `tests/test_rapl.py`, `tests/test_process.py`, `tests/fixtures/powercap/` | RAPL and process monitors (ADR-031, ADR-033); replace `telemetry.py` |
 | WP-4.2 | `src/bench/telemetry.py` | — | removed: only `tests/test_modular_runtime.py` imported it; Docker, NVIDIA and the one-CSV session are dropped by design |
 | WP-4.3 | — | `src/bench/monitor/placement.py`, `tests/test_placement_evidence.py`, `tests/fixtures/numa/` | placement evidence monitor (ADR-034); fixtures are hand-made `numa_maps`/`numastat -p` text and `proc` trees, not recordings from the cluster |
-
+| WP-3.1 | — | `drivers/common/` (`bench.h`, `bench.c`, `bench_selftest.c`, `CMakeLists.txt`) | engine-neutral native timing core of the driver contract (static library `bench_common`, also for WP-3.2); `bench_selftest` probes SHA-256, the manifest reader and the JSON writer for the tests (ADR-027) |
+| WP-3.1 | — | `drivers/tinyllama_driver.c`, `drivers/CMakeLists.txt` | TinyLlama.c driver programs `tinyllama_driver_fp32`/`_q8`, built against the pinned tree (ADR-006, ADR-027) |
+| WP-3.1 | — | `scripts/build-tinyllama.sh` | build script and `build-facts.json` (ADR-026) |
+| WP-3.1 | — | `tests/drivers/test_tinyllama_driver.py` | driver tests on a synthetic TinyLlama.c model; skipped without cmake, a C compiler or a TinyLlama.c tree |
+| WP-3.1 | — | `docs/requests/tinyllama.md` | requests to TinyLlama.c (Q-11), R-1 to R-10 |
