@@ -499,6 +499,31 @@ def test_idle_baseline_without_a_node_is_used_with_a_warning(tmp_path: Path) -> 
     assert why["code"] == "idle_baseline_node_unverified"
 
 
+def test_idle_baseline_of_a_later_node_is_found_under_nodes(tmp_path: Path) -> None:
+    """ADR-039: the first node's baseline is `idle/`, a later node's `idle/nodes/<hostname>/`."""
+    from bench.store import idle_node_dir_name
+
+    _idle(tmp_path / "pilot", "the-first-node")
+    own = tmp_path / "pilot" / "idle" / "nodes" / idle_node_dir_name(socket.gethostname())
+    own.mkdir(parents=True)
+    (own / "summary.json").write_text(json.dumps({"schema_version": "1.0", "per_socket": []}))
+    (own / "idle.yaml").write_text(
+        yaml.safe_dump({"schema_version": "1.0", "node": socket.gethostname()})
+    )
+    summary = read_summary(run_fake(tmp_path, campaign="pilot", monitors=()))
+    expected = f"idle/nodes/{idle_node_dir_name(socket.gethostname())}/summary.json"
+    assert summary["power"]["idle_baseline"] == expected
+    assert _idle_warnings(summary) == []
+
+
+def test_another_node_without_its_own_baseline_is_told_where_it_looked(tmp_path: Path) -> None:
+    _idle(tmp_path / "pilot", "the-first-node")
+    summary = read_summary(run_fake(tmp_path, campaign="pilot", monitors=()))
+    (why,) = _idle_warnings(summary)
+    assert why["code"] == "idle_baseline_unavailable"
+    assert "the-first-node" in why["message"] and "idle/nodes/" in why["message"]
+
+
 @pytest.mark.parametrize("campaign", [None, "pilot"])
 def test_missing_idle_baseline_is_null_with_a_reason(tmp_path: Path, campaign: str | None) -> None:
     summary = read_summary(run_fake(tmp_path, campaign=campaign, monitors=()))

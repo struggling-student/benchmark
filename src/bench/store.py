@@ -47,12 +47,14 @@ import json
 import logging
 import os
 import platform
+import re
 import select
 import signal
 import socket
 import struct
 import subprocess
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -96,6 +98,8 @@ __all__ = [
     "execute_cell",
     "file_sha256",
     "git_state",
+    "idle_dir_for",
+    "idle_node_dir_name",
     "load_manifest",
     "prompt_sha256",
     "reserve_run",
@@ -110,6 +114,9 @@ PLACEMENT_FILE = "placement.json"
 IDLE_DIR = "idle"
 IDLE_SUMMARY_FILE = "summary.json"
 IDLE_RECORD_FILE = "idle.yaml"
+#: A later node's idle baseline: `idle/nodes/<hostname>/` (ADR-039; the first node's is `idle/`).
+IDLE_NODES_DIR = "nodes"
+_SAFE_NODE_NAME = re.compile(r"[^A-Za-z0-9._-]")
 ENV_PREFIXES = (
     "LLAMA_",
     "GGML_",
@@ -1098,15 +1105,35 @@ def _format_cell(value: Any) -> str:
     return str(value)
 
 
+def _create_with_header(path: Path) -> None:
+    """Create `path` holding only the `index.csv` header, atomically: the header is written to a
+    private temporary file and hard-linked into place, so the file never exists without its header.
+    Two Slurm jobs of one campaign creating it at once: one link wins, the other finds the file
+    (`FileExistsError`) and goes on to append. A plain "empty, so write the header" check would let
+    both write a header, or put a row before it (ADR-039, I-4)."""
+    buffer = io.StringIO()
+    csv.writer(buffer, lineterminator="\n").writerow(INDEX_COLUMNS)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    temporary.write_text(buffer.getvalue(), encoding="utf-8")
+    try:
+        os.link(temporary, path)
+    except FileExistsError:
+        pass
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def append_index(directory: Path, row: Mapping[str, Any]) -> None:
     """Append one row to `<directory>/index.csv`, writing the header first if the file is new.
     Append-only: an existing file is never rewritten; a different header is an error."""
     path = directory / INDEX_FILE
+    if not path.exists():
+        _create_with_header(path)
     buffer = io.StringIO()
     writer = csv.writer(buffer, lineterminator="\n")
     descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o644)
     try:
-        if os.fstat(descriptor).st_size == 0:
+        if os.fstat(descriptor).st_size == 0:  # an empty file left by an older writer
             writer.writerow(INDEX_COLUMNS)
         else:
             with open(path, encoding="utf-8", newline="") as existing:
@@ -1445,6 +1472,28 @@ def _merge_monitors(ctx: _Context, summary: dict[str, Any], warnings: list[dict[
             )
 
 
+def idle_node_dir_name(node: str) -> str:
+    """The directory name of a node under `idle/nodes/` (ADR-039)."""
+    return _SAFE_NODE_NAME.sub("_", node) or "node"
+
+
+def idle_dir_for(campaign: Path, node: str) -> Path | None:
+    """The directory of `node`'s idle baseline in a campaign: `idle/` when `idle/idle.yaml` names
+    the node, else `idle/nodes/<hostname>/` when its `idle.yaml` does (ADR-039). `None` when the
+    node has none. `idle.yaml` is written last, so a directory that has it is complete."""
+    for candidate in (
+        campaign / IDLE_DIR,
+        campaign / IDLE_DIR / IDLE_NODES_DIR / idle_node_dir_name(node),
+    ):
+        try:
+            record = yaml.safe_load((candidate / IDLE_RECORD_FILE).read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError):
+            continue
+        if isinstance(record, Mapping) and record.get("node") == node:
+            return candidate
+    return None
+
+
 def _idle_baseline(ctx: _Context) -> tuple[str | None, dict[str, Any] | None]:
     """`summary.power.idle_baseline` (results-format §7.5): the path of the campaign's idle
     baseline, `idle/summary.json` relative to the campaign directory (§6.3), when it exists and
@@ -1456,8 +1505,12 @@ def _idle_baseline(ctx: _Context) -> tuple[str | None, dict[str, Any] | None]:
             "ad-hoc run: there is no campaign, so no campaign idle baseline (results-format §6.3)",
             fields,
         )
-    idle_dir = ctx.reservation.campaign_dir / IDLE_DIR
-    relative = f"{IDLE_DIR}/{IDLE_SUMMARY_FILE}"
+    campaign_root = ctx.reservation.campaign_dir
+    here = socket.gethostname()
+    # this node's own baseline (`idle/` or `idle/nodes/<hostname>/`); else `idle/`, whose node the
+    # checks below name
+    idle_dir = idle_dir_for(campaign_root, here) or campaign_root / IDLE_DIR
+    relative = f"{idle_dir.relative_to(campaign_root).as_posix()}/{IDLE_SUMMARY_FILE}"
     try:
         json.loads((idle_dir / IDLE_SUMMARY_FILE).read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -1478,7 +1531,6 @@ def _idle_baseline(ctx: _Context) -> tuple[str | None, dict[str, Any] | None]:
         node = record.get("node") if isinstance(record, Mapping) else None
     except (OSError, yaml.YAMLError):
         node = None
-    here = socket.gethostname()
     if node is None:
         return relative, warning(
             "idle_baseline_node_unverified",
@@ -1489,7 +1541,8 @@ def _idle_baseline(ctx: _Context) -> tuple[str | None, dict[str, Any] | None]:
     if node != here:
         return None, warning(
             "idle_baseline_unavailable",
-            f"the campaign idle baseline was taken on {node}, this run on {here} "
+            f"the campaign idle baseline was taken on {node}, this run on {here}, and "
+            f"{IDLE_DIR}/{IDLE_NODES_DIR}/{idle_node_dir_name(here)}/ has none "
             "(brief §4.5: same node)",
             fields,
         )
@@ -1598,7 +1651,8 @@ def _compute_metrics(
     monitors' `summary.perf`, the collected trace lines and the campaign's idle baseline (only
     when `_idle_baseline` accepted it for this node)."""
     kw = inputs_from_run_yaml(_plain(record))
-    idle_dir = ctx.reservation.campaign_dir / IDLE_DIR if idle_path is not None else None
+    campaign_root = ctx.reservation.campaign_dir
+    idle_dir = campaign_root / Path(idle_path).parent if idle_path is not None else None
     return compute_summary_metrics(
         ctx.reservation.run_dir,
         kw["protocol"],

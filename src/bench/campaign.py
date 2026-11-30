@@ -73,6 +73,7 @@ from .placement import PlacementError, resolve
 from .store import (
     ADHOC_CAMPAIGN,
     IDLE_DIR,
+    IDLE_NODES_DIR,
     IDLE_RECORD_FILE,
     IDLE_SUMMARY_FILE,
     INDEX_FILE,
@@ -83,6 +84,8 @@ from .store import (
     campaign_dir,
     execute_cell,
     git_state,
+    idle_dir_for,
+    idle_node_dir_name,
     reserve_run,
     warning,
 )
@@ -92,14 +95,12 @@ from .types import ResolvedPlacement
 logger = logging.getLogger("bench.campaign")
 
 CAMPAIGN_FILE = "campaign.yaml"
-IDLE_NODES_DIR = "nodes"
 #: Idle recording length per source (RAPL, and each perf group): the campaign protocol has no idle
 #: duration, so the brief's minimum (§4.5: "at least 10 s") is used.
 IDLE_SECONDS = MIN_IDLE_SECONDS
 TOPOLOGY_FIXTURES = REPO_ROOT / "tests" / "fixtures" / "topology"
 EXIT_OK, EXIT_INVALID, EXIT_ERROR = 0, 1, 2
 _RUN_SUFFIX = re.compile(r"_[0-9]{8}T[0-9]{6}Z(?:-[0-9]+)?$")
-_SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]")
 
 
 class CampaignError(RuntimeError):
@@ -324,26 +325,6 @@ def _hostname() -> str:
     return socket.gethostname()
 
 
-def _node_dir_name(node: str) -> str:
-    return _SAFE_NAME.sub("_", node) or "node"
-
-
-def idle_dir_for(directory: Path, node: str) -> Path | None:
-    """The directory of this node's idle baseline: `idle/` when `idle/idle.yaml` names the node,
-    else `idle/nodes/<hostname>/` when that holds one. `None` when the node has none."""
-    for candidate in (
-        directory / IDLE_DIR,
-        directory / IDLE_DIR / IDLE_NODES_DIR / _node_dir_name(node),
-    ):
-        try:
-            record = yaml.safe_load((candidate / IDLE_RECORD_FILE).read_text(encoding="utf-8"))
-        except (OSError, yaml.YAMLError):
-            continue
-        if isinstance(record, Mapping) and record.get("node") == node:
-            return candidate
-    return None
-
-
 def _utc(moment: datetime) -> str:
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -451,7 +432,7 @@ def take_idle_baseline(
     node = node or _hostname()
     recorder = recorder or record_idle_sources
     directory.mkdir(parents=True, exist_ok=True)
-    temporary = directory / f".idle-{_node_dir_name(node)}-{os.getpid()}"
+    temporary = directory / f".idle-{idle_node_dir_name(node)}-{os.getpid()}"
     temporary.mkdir()
     started = datetime.now(timezone.utc)
     start = _anchor()
@@ -487,7 +468,7 @@ def take_idle_baseline(
             target = top
         elif (top / IDLE_RECORD_FILE).is_file():
             (top / IDLE_NODES_DIR).mkdir(exist_ok=True)
-            target = top / IDLE_NODES_DIR / _node_dir_name(node)
+            target = top / IDLE_NODES_DIR / idle_node_dir_name(node)
         else:
             raise CampaignError(
                 f"{top} exists without {IDLE_RECORD_FILE}: an unfinished baseline. Nothing was "
@@ -839,7 +820,7 @@ def _idle_plan_text(directory: Path, node: str, no_idle: bool) -> str:
     if existing is not None:
         return f"idle baseline: already taken on {node}: {existing}"
     top = directory / IDLE_DIR
-    target = top if not top.exists() else top / IDLE_NODES_DIR / _node_dir_name(node)
+    target = top if not top.exists() else top / IDLE_NODES_DIR / idle_node_dir_name(node)
     return (
         f"idle baseline: would record RAPL and perf (mem, compute), {IDLE_SECONDS:g} s each "
         f"(brief §4.5 minimum; the protocol has no idle duration), no engine running, on {node} "

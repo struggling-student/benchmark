@@ -8,6 +8,7 @@ import json
 import struct
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -296,3 +297,57 @@ def test_environment_info_drops_secret_looking_variables(monkeypatch: pytest.Mon
     assert info["variables"]["BENCH_LOG_LEVEL"] == "DEBUG"
     assert "BENCH_API_TOKEN" in info["redacted"] and "HF_HUB_TOKEN" in info["redacted"]
     assert "hunter2" not in json.dumps(info) and "UNRELATED_VARIABLE" not in info["variables"]
+
+
+def test_index_header_is_written_once_when_two_writers_create_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """I-4: two Slurm jobs that both see no index.csv must not both write a header."""
+    from bench import store as store_module
+
+    row = {"run_id": "a", "status": "valid"}
+    append_index(tmp_path, row)  # the other job won the race
+    real_exists = Path.exists
+    monkeypatch.setattr(  # this job checked before the file appeared
+        Path, "exists", lambda self: False if self.name == "index.csv" else real_exists(self)
+    )
+    append_index(tmp_path, {**row, "run_id": "b"})
+    monkeypatch.undo()
+    lines = (tmp_path / store_module.INDEX_FILE).read_text().splitlines()
+    assert lines[0] == ",".join(store_module.INDEX_COLUMNS)
+    assert sum(line == lines[0] for line in lines) == 1
+    import csv
+
+    with open(tmp_path / store_module.INDEX_FILE, newline="") as handle:
+        assert [r["run_id"] for r in csv.DictReader(handle)] == ["a", "b"]
+    assert not [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
+
+
+def _append_once(directory: str, name: str, barrier: Any) -> None:
+    barrier.wait(30)  # all writers find no index.csv at the same moment
+    append_index(Path(directory), {"run_id": name, "status": "valid"})
+
+
+def test_index_appends_from_parallel_processes_keep_one_header(tmp_path: Path) -> None:
+    """Smoke test across processes; the deterministic race test is the one above. Each round
+    starts from a missing index.csv with all writers released together."""
+    import multiprocessing
+
+    context = multiprocessing.get_context("spawn")
+    for round_ in range(5):
+        directory = tmp_path / f"round-{round_}"
+        directory.mkdir()
+        barrier = context.Barrier(8)
+        workers = [
+            context.Process(target=_append_once, args=(str(directory), f"w{n}", barrier))
+            for n in range(8)
+        ]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(60)
+            assert worker.exitcode == 0
+        lines = (directory / "index.csv").read_text().splitlines()
+        assert lines[0].startswith("schema_version,")
+        assert sum(line == lines[0] for line in lines) == 1
+        assert len(lines) == 1 + 8
