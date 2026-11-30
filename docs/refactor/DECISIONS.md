@@ -424,3 +424,76 @@ the repository (brief §12.4), under `${BENCH_CACHE:-~/.cache/bench}` unless ove
 
 *Consequences.* Builds and models are found the same way on the laptop and on the cluster (`configs/cluster/*.env` sets
 the roots, WP-6.2). Two parallel WPs never invent their own paths.
+
+### ADR-029 — `bench prepare`: revisions, snapshots, artifacts — **proposed** (WP-3.5 design, to be confirmed by the manager)
+
+*Context.* ADR-008/Q-07 pin the model bases, ADR-010 fixes the TinyLlama.c Q8 treatment and ADR-026 fixes where
+artifacts live and what `artifact.json` holds. They leave open how a null revision becomes a pin, what "complete
+snapshot" means, what happens to an existing artifact, how the TinyLlama.c Q8 header is produced and where the
+snapshot of the vLLM artifact lives.
+
+*Decision.*
+1. **Revision.** A non-null `revision` in `configs/models/<key>.yaml` is used as is. A null one (8B, 1B: gated) makes
+   `bench prepare` resolve `main`, print it and **fail**, unless `--record-revision` is given: then it writes the commit
+   into the YAML (`revision`, `tokenizer.revision`, and every `source_revision: null` of an artifact whose
+   `source_repo` is the model's own repository; the RedHatAI pins and all comments stay) and continues. The edit is a
+   line-level text change, re-validated by loading the result, applied only after the tokenizer check passed, and left
+   uncommitted for review (rule 7: prepare never commits). A refused tokenizer therefore never pins a revision.
+2. **Credentials.** `HF_TOKEN` comes from the environment only. Repositories under `meta-llama/` are treated as gated
+   (an assumption; every other repository in the configs is public): without a token `prepare` stops before any
+   network call or directory creation with "needs HF_TOKEN". The token is passed to `huggingface_hub` only; conversion
+   subprocesses run without it and with `HF_HUB_OFFLINE=1`; it is not logged and not written anywhere.
+3. **Snapshot.** One download per `(repo, revision)` into the Hugging Face cache layout under `$BENCH_CACHE/hf`
+   (`models--<org>--<name>/snapshots/<sha>`; TinyLlama.c's exporter derives the model name in the header from that
+   path, `tools/export.py:553`). The listing of the pinned commit (`files_metadata`) is the reference: every file
+   except `original/*` (Meta's consolidated `.pth` copy, which neither the converters nor vLLM read) must exist with the
+   listed size, else `prepare` refuses naming the files. For vLLM entries the sha256 of each LFS file is also compared
+   with the Hub's LFS id.
+4. **Tokenizer.** Before the weights, `tokenizer.json` alone is fetched and its sha256 compared with
+   `configs/workloads/manifests/*/index.json[model].tokenizer.json_sha256` for every stream that lists the model.
+   A mismatch is refused (`TokenizerMismatch`) with both hashes; the message says that an official-vs-mirror
+   difference is a finding to report and that the manifests are rebuilt by `bench.workloads`, not edited. A model
+   absent from every index is a warning (`tokenizer_unverified`), not a refusal. The recorded
+   `tokenizer_json_sha256` is the base model's; for the W8A8 snapshot a different own `tokenizer.json` is a warning
+   (`tokenizer_differs`), since the benchmark feeds token ids.
+5. **GGUF.** `convert_hf_to_gguf.py <snapshot> --outfile F --outtype f32|q8_0` from a llama.cpp tree given with
+   `--llamacpp-source`, never through an F16/BF16 file and never `llama-quantize`. The tree's git HEAD must equal the pin
+   of `configs/engines/llamacpp.yaml`; a tree without git metadata (a `git archive`) is accepted with a recorded
+   `source_commit_unverified` warning. The output is opened with `gguf` when installed: FP32 must hold F32 tensors
+   only, Q8 only F32 and Q8_0.
+6. **TinyLlama.c.** FP32 = `tools/export.py <out> --hf <snapshot> --version 3` of a tree at the pin. Q8 =
+   `tools/repack_q8.py <llama.cpp Q8_0 GGUF> <TinyLlama.c fp32 v3 file> <out>` (ADR-010). The repack takes the 256-byte
+   header from the **TinyLlama.c FP32 export of the same snapshot** and changes exactly two fields (precision 0 → 1,
+   group size 0 → 32), so RoPE scaling, epsilon, special-token ids and the name come from TinyLlama.c's own code, not from
+   a second implementation. Consequence: `tinyllama q8` needs the `tinyllama fp32` and `llamacpp q8` artifacts (same
+   `model_revision`) to exist first; `prepare` checks that before any network call. `artifact.json` records the sha256
+   of both inputs (`derived_from`). Tied and untied embeddings are told apart by the header's shared-classifier flag and
+   the presence of `output.weight` in the GGUF; a disagreement is an error.
+7. **vLLM.** The artifact directory holds a real copy of the snapshot files (hard links to the cache blobs when on one
+   filesystem, else copies; symlinks would break under a container bind mount) in `snapshot/`; `files` has one entry per
+   file keyed by its relative path, `snapshot_dir` is `snapshot`. FP32 = the model's pinned snapshot; Q8 = the
+   `source_repo@source_revision` of the model config (RedHatAI W8A8), with `base_revision: unstated` as configured. The
+   base model's revision is still resolved and pinned for Q8 (results-format §7.1: `model.revision` is never null).
+8. **Existing artifacts.** Never overwritten (rule 4). If `artifact.json` exists, every listed file is re-hashed and the
+   checkpoint fields and `model_revision` compared with what would be prepared: identical → `up-to-date`, nothing runs;
+   otherwise (or a directory without `artifact.json`) → refuse, listing the differences; `--move-aside` renames the
+   directory to `<family>.<UTC stamp>` (never deleted) and prepares a new one.
+9. **No partial artifacts.** Everything is built in `<checkpoint>/.<family>.partial-<stamp>/` and renamed to
+   `<family>/` once `artifact.json` is written; on any failure that staging directory (ours, never a result) is removed.
+   The conversion log `prepare.log` stays in the artifact directory, not listed in `files`.
+10. **`artifact.json` beyond ADR-026.** Top level: the §7.1 checkpoint fields (`artifact`, `weight_format`, `group_size`,
+    `scale_dtype`, `scale_storage_dtype`, `activation_format`, `lm_head_format`, `embedding_format`, `source_repo`,
+    `source_revision`, `base_revision`, `derived_by`, `notes`) copied from the model config, `hf_id`, `tools` (script
+    sha256, commit, pin, outtype), `warnings` (objects `{code, message, fields}` as in results-format §4.1), and per family
+    `gguf_tensor_types` (llamacpp) / `derived_from` (tinyllama q8) / `snapshot_dir` (vllm). Readers that follow ADR-026
+    ignore the extra fields.
+11. **Optional dependencies.** `pip install -e '.[prepare]'` (`gguf`, `numpy`), included in `dev`. The converters need
+    `torch` and `transformers` in the interpreter given with `--python`; they are not dependencies of this package.
+
+*Not verified.* The `meta-llama/*` repositories were not downloaded (no `HF_TOKEN` here): the official `tokenizer.json`
+hash against the mirror hash, the real converters on real weights and the Q/K row-order match between
+`tools/export.py` and the GGUF converter (argued from `export.py:563-571,588-591` and `conversion/llama.py:35`, not run) are
+VALIDATION V-PREP-2 and V-TL-2 (R-12, R-07). `meta-llama/` being the only gated namespace is an assumption.
+
+*Consequences.* One command per model and checkpoint class; the YAML diff of a first preparation is the single place
+where an official revision enters the repository; a re-run is cheap to reason about (skip, refuse or move aside).
