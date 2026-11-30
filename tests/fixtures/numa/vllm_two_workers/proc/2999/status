@@ -1,0 +1,7 @@
+Name:	bash
+State:	S (sleeping)
+Pid:	2999
+PPid:	1
+Cpus_allowed:	ff
+Cpus_allowed_list:	0-7
+Mems_allowed_list:	0-3
