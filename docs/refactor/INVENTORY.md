@@ -345,6 +345,7 @@ Edits outside the owned list: `tests/test_cli.py`, `tests/test_config.py`, `test
 | ADR-034 amendment | — | `tests/test_control_pipe_bye.py` | driver contract 1.1: `bye` after `done n` (`ControlPipe`, `drivers/common/bench.c`, `drivers/vllm_driver.py`, `src/bench/engines/fake_driver.py`); no file removed |
 | F-1 | `store._by_group_null_notes`, mean × n derivation in `store._amx_busy_cycles` | removed / replaced | `bench.metrics` names empty `metrics_by_perf_group` Stats and exposes `MetricsResult.amx_busy_cycles` (exact sums); placement/RAPL/process text warnings carry `[fields]` |
 | WP-6.1 | — | `src/bench/campaign.py`, `tests/test_campaign.py`, `tests/fixtures/campaign/fake.yaml` | `bench campaign`: ordered, resumable campaign runner, idle baseline per node, `campaign.yaml`, skipped rows (ADR-039) |
+| WP-7.2 | — | `tools/check_docs.py`, `tests/test_docs.py`, `tests/fixtures/docs/` | docs link, path, CLI and reference checker (PLAN Phase 7); the fixtures are a small repository for its tests, not documentation |
 
 | I-4 | `campaign.idle_dir_for`, `campaign._node_dir_name` | moved to `store.idle_dir_for` / `store.idle_node_dir_name` | the store owns the results layout; `_idle_baseline` uses this node's baseline; `index.csv` created atomically with its header; Slurm scripts use `--pending`, `--record-skips`, `--campaign-id` |
 ### Removed in I-3 (manager integration)
