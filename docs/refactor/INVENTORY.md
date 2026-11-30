@@ -91,7 +91,7 @@ Verdicts: **keep** = move as is. **adapt** = new path plus changes. **delete** =
 | `src/llm_bench/providers.py` | native/docker/apptainer command wrappers, numactl, env | adapt | `src/bench/engines/*.py` (+ small `src/bench/launch.py`) | Docker goes (lines 250-307). §3, §7. — renamed to src/bench (WP-1.0) — done (WP-1.2: reduced to `launch.py` (Apptainer + numactl prefix)) |
 | `src/llm_bench/results.py` | schema 2.0 summary, parsers, normalization, two-run compare (1507 lines) | delete | none | Replaced by `store.py`, `metrics.py`, `checks.py`. Parts to port: `_percentile` idea (`api_client.py:15`), finite-JSON writer. — renamed to src/bench (WP-1.0) — done (WP-1.2: removed) |
 | `src/llm_bench/runner.py` | lifecycle: offline and API runners, cleanup | adapt (small parts) | `src/bench/engines/base.py` (`_stop_process`, `_wait_ready`), `src/bench/campaign.py` | Process-group kill (88-101) and health wait (298-320) are reusable. The rest is replaced. — renamed to src/bench (WP-1.0) — done (WP-1.2: removed) |
-| `src/llm_bench/telemetry.py` | psutil process, Docker, nvidia-smi, RAPL CSV sampler | adapt | `src/bench/monitor/process.py`, `monitor/rapl.py` | Drop Docker/NVIDIA (54-112, 146-168). §4. — renamed to src/bench (WP-1.0) |
+| `src/llm_bench/telemetry.py` | psutil process, Docker, nvidia-smi, RAPL CSV sampler | adapt | `src/bench/monitor/process.py`, `monitor/rapl.py` | Drop Docker/NVIDIA (54-112, 146-168). §4. — renamed to src/bench (WP-1.0) — done (WP-4.2: replaced by `monitor/process.py`, `monitor/rapl.py`; `telemetry.py` removed) |
 | `src/llm_bench/workloads.py` | deterministic text prompts by decode/encode fixpoint | adapt | `src/bench/workloads.py` | Produces text, not token IDs. The brief needs token-ID manifests with SHA-256. — renamed to src/bench (WP-1.0); rewritten in WP-2.1 (done: token-ID manifests, ADR-023) |
 | `tests/test_cli.py` | 4 tests, logging flag | adapt | `tests/test_cli.py` | — done (WP-1.2: rewritten, 22 tests) |
 | `tests/test_config.py` | 16 tests | adapt (partly delete) | `tests/test_config.py` | Counts/doc-coupled tests (lines 20-76) removed with the profiles/workloads/docs: list them in INVENTORY (rule 8). — partly done (WP-1.0; see section 4) |
@@ -216,7 +216,14 @@ Removed with their code (rule 8):
 - Fixtures `tests/fixtures/raw_vllm_throughput.json`, `raw_shared_harness.json`; `raw_llamacpp_bench.json` stays (now unused; a
   `llama-bench` cross-check parser fixture for a later WP).
 
-Kept (later WPs own them): `legacy_config.py`, `preparation.py`, `telemetry.py`, `workloads.py` and their tests, `slurm/benchmark.sbatch`,
+### Removed in WP-4.2
+
+Baseline 399 passed (STATUS) / 399 on `refactor/three-engine`; after WP-4.2 422 passed (new: `test_rapl` 15, `test_process` 9; removed 1).
+- `tests/test_modular_runtime.py::test_telemetry_collectors_keep_process_docker_gpu_and_rapl_scopes_separate`: tested `bench.telemetry`
+  (process, Docker, NVIDIA, RAPL collectors), removed with the module; process and RAPL are covered by `tests/test_process.py` and
+  `tests/test_rapl.py`, Docker and NVIDIA are dropped by design (CPU-only benchmark). Edit outside the owned list: the import block of that file.
+
+Kept (later WPs own them): `legacy_config.py`, `preparation.py`, `workloads.py` and their tests, `slurm/benchmark.sbatch`,
 `scripts/_common.sh`. Smallest changes to keep them working: `preparation.py` now imports `launch.apptainer_command` instead of
 `providers.get_provider` (the Docker provider is refused: `native` and `apptainer` remain).
 
@@ -273,3 +280,5 @@ needed because it imported the removed functions).
 | WP-2.2 | — | `configs/campaigns/core.yaml`, `configs/campaigns/full.yaml` | campaigns of Q-08; `pilot.yaml` header recomputed |
 | WP-2.3 | — | `tools/long_prompt/`, `scripts/fetch-long-prompt.sh`, `tests/test_long_prompt.py` | RULER single-needle importer, fetch script, tests (tree amendment) |
 | WP-2.3 | — | `configs/workloads/manifests/long-prompt-v1/` | `sources.json`, `index.json` and two manifests (one per distinct `tokenizer.json` sha256), ADR-025 |
+| WP-4.2 | — | `src/bench/monitor/rapl.py`, `src/bench/monitor/process.py`, `tests/test_rapl.py`, `tests/test_process.py`, `tests/fixtures/powercap/` | RAPL and process monitors (ADR-031, ADR-033); replace `telemetry.py` |
+| WP-4.2 | `src/bench/telemetry.py` | — | removed: only `tests/test_modular_runtime.py` imported it; Docker, NVIDIA and the one-CSV session are dropped by design |

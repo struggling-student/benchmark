@@ -26,7 +26,8 @@ validated on the cluster (job id named).
 | V-PERF-2 | `hbm_cas_rd` = 32 B/count, `ddr_cas_rd` = 64 B/count re-verified on the pinned engines | — | — | — | R-10 |
 | V-PERF-3 | UPI flit bytes (64/9 is an unverified assumption) | — | — | — | R-10 |
 | V-AMX-1 | `EXE.AMX_BUSY > 0` in Q8 prefill, 0 in decode, 0 in FP32 (ADR-012) | — | — | — | R-07 |
-| V-RAPL-1 | Per-socket package + DRAM energy readable; HBM not in DRAM domain (documented) | — | — | — | R-02 |
+| V-RAPL-1 | Per-socket package + DRAM energy readable; HBM not in DRAM domain (documented) | impl (`monitor/rapl.py`, WP-4.2) | `pytest tests/test_rapl.py` (fake powercap tree: 2 sockets, wrap, missing DRAM, unreadable file, windows, idle). Local sampling cost: ~61 µs CPU per 4-domain sample on the fixture tree, macOS arm64 (a local figure, not a cluster one); no powercap on macOS, so real counters were never read | — | R-02 |
+| V-PROC-1 | RSS of driver + vLLM worker tree is sampled; sampling cost next to the engine is negligible (< ~1% of one core at the default 500 ms period) | impl (`monitor/process.py`, WP-4.2) | `pytest tests/test_process.py` (fake and real psutil). Local cost: ~5 ms CPU per sample (macOS arm64, tree walk over all processes), i.e. ~1% of a core at 500 ms; Linux not measured | — | R-06 |
 | V-STALL-1 | 30 s prewarm removes the kernel-mode stall from measured windows (ADR-013) | — | — | — | R-11 |
 | V-VLLM-5 | `VLLM_CPU_OMP_THREADS_BIND` accepts comma-separated CPU lists per rank (needed with SMT or non-contiguous numbering; prior art used plain ranges) | — | — | — | R-06 |
 | V-TRACE-1 | Driver output conforms to the trace schema (`bench.trace.validate_trace`) per engine | impl (validator, WP-1.1) | `pytest tests/test_trace.py` (one valid + 18 invalid fixtures) | — | R-07 |
