@@ -577,3 +577,36 @@ delivers standalone monitors that follow it and never edits `store.py`; the mana
 the three merge (one integration change, logged). Time stamps that are sliced by markers use CLOCK_MONOTONIC ns, the
 drivers' clock (ADR-003). Missing permissions, files or events give `None` plus a warning (brief §4.5). ADR numbers
 027–030 are reserved for the Phase 3 WPs and 032–034 for WP-4.1–4.3.
+
+### ADR-035 — vLLM HBM patch: file, applier, mount target, variant check — **accepted** (WP-3.4; cluster check pending)
+
+*Context.* ADR-007 fixes the variants, `BENCH_VLLM_MEMORY_NODES` and the bind-mount method; ADR-028 fixes the hook
+`bench.engines.vllm_patch.build_mount(config, work_dir) -> PatchMount`. Implementing it needed these choices
+(`patches/README.md` has the details and hashes).
+*Decision.*
+- **One file.** Only `vllm/v1/worker/cpu_worker.py` of `v0.34.0` (`62d4bc3c`) is vendored (`patches/vendor/v0.34.0/`,
+  with upstream's `LICENSE`; upstream has no `NOTICE`) and patched. `init_cpu_memory_env` (C++) is not touched: it already
+  interleaves over a node list.
+- **Rank index and checks.** The rank's list is picked by `local_rank`, the index vLLM uses for `VLLM_CPU_OMP_THREADS_BIND`
+  (`VL:vllm/utils/ompmultiprocessing.py:78`); the number of lists must equal `parallel_config.local_world_size` (vLLM's
+  own check of the thread list, `:164`); `data_parallel_size` must be 1; every node must be a visible memory node. Any
+  violation or malformed value raises in the worker: `numa_set_membind` would only warn (`VL:csrc/cpu/utils.cpp:63-75`).
+  Unset = stock, call for call.
+- **Memory of a node set.** `determine_available_memory` and the auto-KV reservation use the sum over the rank's nodes,
+  clamped once by the cgroup limit as `get_memory_node_info` clamps one node; one node = the stock call. The node named
+  in its messages is the set.
+- **Applier.** A strict pure-Python unified-diff applier (exact context at the header's line, no fuzz, no offset, one
+  file) instead of `git apply`/`patch`: no binary needed on compute nodes and no silent offset. The vendored file's
+  sha256 is checked before, the patched file's sha256 (`PATCHED_SHA256`) after; tests cross-check with `git apply`.
+- **Mount target.** `IMAGE_CPU_WORKER = /opt/venv/lib/python3.12/site-packages/vllm/v1/worker/cpu_worker.py`, derived
+  from the pin's `docker/Dockerfile.cpu:87,125,127,472-479`, **not verified** on the image (V-VLLM-8);
+  `BENCH_VLLM_IMAGE_CPU_WORKER` overrides it without a code change. The patched file is written to
+  `<engine_dir>/vllm-hbm-patch/cpu_worker.py` (never overwritten) and mounted read-only.
+- **Variant check.** `detect_variant(requested ranks, per_process, *, min_share)` names `stock` (bytes on each rank's
+  cores' nodes), `hbm-patched` (on its requested nodes) or `undetermined`, leaving out the `main` (driver) process.
+  `min_share` has no default and must be in (0.5, 1] (above 0.5 the two disjoint signatures cannot both match); its value
+  is chosen from R-09 data (V-VLLM-9). A `ddr` placement is always `undetermined` (same signature). WP-5.2 writes it to
+  `placement.json` `variant_detected`.
+*Consequences.* 2026-11-30. `tests/test_vllm_engine.py::test_real_launch_of_the_patched_variant_fails_until_wp_3_4`
+no longer holds once the module exists and is replaced by the manager (WP-3.4 report). Nothing here is cluster-validated:
+V-VLLM-2, V-VLLM-8, V-VLLM-9.

@@ -317,3 +317,5 @@ Edits outside the owned list: `tests/test_cli.py`, `tests/test_config.py`, `test
 | WP-2.2 | — | `configs/campaigns/core.yaml`, `configs/campaigns/full.yaml` | campaigns of Q-08; `pilot.yaml` header recomputed |
 | WP-2.3 | — | `tools/long_prompt/`, `scripts/fetch-long-prompt.sh`, `tests/test_long_prompt.py` | RULER single-needle importer, fetch script, tests (tree amendment) |
 | WP-2.3 | — | `configs/workloads/manifests/long-prompt-v1/` | `sources.json`, `index.json` and two manifests (one per distinct `tokenizer.json` sha256), ADR-025 |
+| WP-3.4 | — | `patches/vllm-cpu-worker-hbm.patch`, `patches/README.md`, `patches/vendor/v0.34.0/` (`vllm/v1/worker/cpu_worker.py`, `LICENSE`) | the vLLM HBM patch against the vendored stock worker of v0.34.0, Apache-2.0 (ADR-007, ADR-035) |
+| WP-3.4 | — | `src/bench/engines/vllm_patch.py`, `tests/test_vllm_patch.py`, `tests/fixtures/vllm/memory_nodes_cases.json` | apply-and-hash, mount, node-list rules, variant check; tests against a fake of the vLLM modules |
