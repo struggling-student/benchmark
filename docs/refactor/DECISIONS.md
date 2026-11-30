@@ -118,6 +118,12 @@ frontend. Every item must carry exactly one token; a merged item marks the reque
 difference to the frontend clock is the measured IPC overhead, reported per request. (c) stays implemented as
 `--vllm-mode server` for a cross-check on day one, not as a result.
 *Consequences.* VALIDATION V-VLLM-3 measures the IPC overhead and merge rate on the cluster. 2026-11-30.
+*Driver rules (from earlier, unpublished cluster sessions with vLLM 0.30; consistent with the v0.34.0 code read in
+Phase 0, not re-run):* keep `VLLM_ENABLE_V1_MULTIPROCESSING=1` (with 0, `VLLM_CPU_OMP_THREADS_BIND` is ignored and
+threads spread over both sockets); guard the driver with `if __name__ == "__main__":` (the engine spawns processes);
+never set `OMP_PROC_BIND`/`OMP_PLACES` (they pin the master thread before vLLM reads `os.sched_getaffinity(0)`, so
+rank 0 gets one core and rank 1 none); record and check the per-rank `core ids=` line of the worker log; code meant to
+run inside the engine processes (e.g. instrumentation) must be injected through `sitecustomize`, not the driver.
 
 ### ADR-005 — llama.cpp driver API — **accepted**
 
