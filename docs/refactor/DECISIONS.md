@@ -389,3 +389,38 @@ contract (`drivers/README.md`: read `ids`, take `ids[:input_tokens]`) is unchang
 `workload.manifest.path` is then the cache file; `prompt_sha256` equals `prompts[n].sha256` of the committed manifest
 and is the identity of the prompt. `bench.cli._manifest` uses `prompt_file`; `--manifest PATH` keeps its old meaning.
 The top-level `ids`/`lengths` of a per-length file are no longer used for selection.
+
+### ADR-026 — Build and model stores — **accepted** (manager decision, before Phase 3)
+
+*Context.* Phase 3 runs four work packages at once. `bench build` (WP-3.6), `bench prepare` (WP-3.5), the build scripts
+(WP-3.1, WP-3.2, WP-3.3) and the adapters (WP-3.3, WP-3.6) must agree on where binaries and model files live and how
+they are described. `docs/results-format.md` §7.1 fixes the *content* (`engine.build`, `checkpoint.files`), not the
+location.
+
+*Decision.* `src/bench/artifacts.py` (manager-owned) is the only place that resolves the two stores; both are outside
+the repository (brief §12.4), under `${BENCH_CACHE:-~/.cache/bench}` unless overridden:
+
+- **Builds:** `${BENCH_BUILD_ROOT:-$BENCH_CACHE/builds}/<engine key>/<build key>/build.json`. The build key is the first
+  12 hex characters of the image digest when the engine runs from an image, else of the pinned commit.
+  `build.json`: `schema: "bench.build/1"`, `engine` (key), `family`, `pin` (copied), the §7.1 `build` block (`commit`,
+  `compiler`, `compiler_version`, `flags`, `isa`, `openmp`, `built_utc`), `programs: {name: {path, sha256}}` with
+  `path` relative to the build directory (every name in the engine config's `driver.programs`; an image engine adds
+  `image`), `source` (`repo`, `commit`, how the tree was obtained) and `warnings`. A rebuild moves the previous
+  directory aside to `<build key>.<UTC stamp>`; builds are never deleted by the tooling.
+- **Build scripts** (`scripts/build-<family>.sh`, WP-3.1/3.2/3.3): `--source DIR --out DIR`; they build the programs into
+  `--out` and write `--out/build-facts.json` (`commit`, `compiler`, `compiler_version`, `flags`, `isa`, `openmp`,
+  `options`, `warnings`; unknown → `null` + warning). `bench build <engine key>` (WP-3.6) prepares the source tree at
+  the pinned commit without modifying any engine repository (`git archive` from a local clone given with
+  `--source-repo`, or a clone of the pin's URL into the cache), runs the script, hashes the programs and writes
+  `build.json`.
+- **Models:** `${BENCH_MODEL_ROOT:-$BENCH_CACHE/models}/<model key>/<checkpoint class>/<engine family>/artifact.json`.
+  `artifact.json`: `schema: "bench.artifact/1"`, `model`, `class`, `family`, the §7.1 `checkpoint` fields, `files:
+  {name: {path, bytes, sha256}}` (path relative to that directory), `model_revision`, `tokenizer_json_sha256`,
+  `prepared_utc`, `warnings`. File names the adapters look up: llama.cpp `gguf`; TinyLlama.c `checkpoint` (the v3
+  export, or the gs32 repack for Q8); vLLM one entry per snapshot file keyed by its relative path, plus
+  `snapshot_dir` (relative directory passed to vLLM) as a top-level field.
+- Readers use `bench.artifacts.load_build` / `load_model_artifact`; a missing record raises `ArtifactMissing` naming the
+  command that creates it.
+
+*Consequences.* Builds and models are found the same way on the laptop and on the cluster (`configs/cluster/*.env` sets
+the roots, WP-6.2). Two parallel WPs never invent their own paths.
