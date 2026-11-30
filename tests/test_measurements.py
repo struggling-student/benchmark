@@ -5,13 +5,13 @@ from pathlib import Path
 
 import pytest
 
-from llm_bench.config import config_from_mapping
-from llm_bench.measurements import (
+from bench.config import config_from_mapping
+from bench.measurements import (
     create_measurements,
     load_measurements,
     write_measurements,
 )
-from llm_bench.results import create_summary, normalize_summary, write_summary
+from bench.results import create_summary, normalize_summary, write_summary
 
 
 def _initial_summary(*, repetitions: int = 2) -> dict[str, object]:

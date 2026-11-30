@@ -22,11 +22,11 @@ from .preparation import prepare_model
 from .results import ResultError, compare_paths
 from .runner import run_experiment, validate_runtime
 
-# Not __name__: `python -m llm_bench.cli` (used by scripts/run_benchmark.sh)
-# runs this module as "__main__", which sits outside the llm_bench logger
+# Not __name__: `python -m bench.cli` (used by scripts/run_benchmark.sh)
+# runs this module as "__main__", which sits outside the bench logger
 # hierarchy configure_logging() sets up and would silently drop every message
 # logged here.
-logger = logging.getLogger("llm_bench.cli")
+logger = logging.getLogger("bench.cli")
 
 
 def _composed(args: argparse.Namespace):
@@ -149,7 +149,7 @@ def build_parser() -> argparse.ArgumentParser:
         choices=LOG_LEVELS,
         default=None,
         help=(
-            "diagnostic verbosity for this invocation (overrides LLM_BENCH_LOG_LEVEL; "
+            "diagnostic verbosity for this invocation (overrides BENCH_LOG_LEVEL; "
             "default INFO). Must come before the subcommand, e.g. "
             "'llm-bench --log-level DEBUG run ...'. Logs go to stderr; stdout stays "
             "reserved for command output."

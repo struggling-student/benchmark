@@ -97,10 +97,10 @@ else
     CONTAINER_ENV="${CONTAINER_ENV},OMP_PROC_BIND=close,OMP_PLACES=cores"
 fi
 
-# Diagnostic verbosity for this job. Overrides whatever LLM_BENCH_LOG_LEVEL is
+# Diagnostic verbosity for this job. Overrides whatever BENCH_LOG_LEVEL is
 # set to in CONFIG for a single submission; leave --log-level off to use that
 # default (INFO unless CONFIG says otherwise).
-[[ -n "${LOG_LEVEL}" ]] && CONTAINER_ENV="${CONTAINER_ENV},LLM_BENCH_LOG_LEVEL=${LOG_LEVEL}"
+[[ -n "${LOG_LEVEL}" ]] && CONTAINER_ENV="${CONTAINER_ENV},BENCH_LOG_LEVEL=${LOG_LEVEL}"
 
 # Collect a campaign's runs under one tree instead of the shared RESULTS_ROOT.
 # Read after the cluster config is sourced (scripts/_common.sh), so it survives

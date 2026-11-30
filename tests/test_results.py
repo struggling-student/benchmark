@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from llm_bench.config import config_from_mapping
-from llm_bench.results import (
+from bench.config import config_from_mapping
+from bench.results import (
     SUMMARY_FIELDS,
     check_compatibility,
     compare_paths,
@@ -58,7 +58,7 @@ def metadata(*, run_id: str) -> dict[str, object]:
         "numa_node_count": 1,
         "software_versions": {
             "python": "3.11.9",
-            "llm_bench": "0.1.0",
+            "bench": "0.1.0",
             "vllm": "0.10.0",
             "torch": "2.7.0",
             "cuda_runtime": "12.8",

@@ -5,7 +5,7 @@ import logging
 
 import pytest
 
-from llm_bench.logging_config import (
+from bench.logging_config import (
     DEFAULT_LOG_LEVEL,
     LOG_LEVEL_ENV_VAR,
     configure_logging,
@@ -40,7 +40,7 @@ def test_unknown_level_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_configure_logging_sets_level_and_is_idempotent() -> None:
     configure_logging("DEBUG")
-    logger = logging.getLogger("llm_bench")
+    logger = logging.getLogger("bench")
     assert logger.level == logging.DEBUG
     assert len(logger.handlers) == 1
 
@@ -51,7 +51,7 @@ def test_configure_logging_sets_level_and_is_idempotent() -> None:
 
 def test_configure_logging_does_not_propagate_to_root() -> None:
     configure_logging("INFO")
-    assert logging.getLogger("llm_bench").propagate is False
+    assert logging.getLogger("bench").propagate is False
 
 
 def test_format_json_pretty_prints_a_mapping() -> None:
@@ -71,9 +71,9 @@ def test_format_argv_leaves_a_bare_flag_before_another_flag_alone() -> None:
 
 def test_multiline_debug_message_indents_continuation_lines_under_the_prefix() -> None:
     configure_logging("DEBUG")
-    logger = logging.getLogger("llm_bench.test_pretty_printing")
+    logger = logging.getLogger("bench.test_pretty_printing")
     stream = io.StringIO()
-    handler = logging.getLogger("llm_bench").handlers[0]
+    handler = logging.getLogger("bench").handlers[0]
     original_stream = handler.stream
     handler.stream = stream
     try:
@@ -91,9 +91,9 @@ def test_multiline_debug_message_indents_continuation_lines_under_the_prefix() -
 
 def test_single_line_debug_message_is_unaffected() -> None:
     configure_logging("DEBUG")
-    logger = logging.getLogger("llm_bench.test_single_line")
+    logger = logging.getLogger("bench.test_single_line")
     stream = io.StringIO()
-    handler = logging.getLogger("llm_bench").handlers[0]
+    handler = logging.getLogger("bench").handlers[0]
     original_stream = handler.stream
     handler.stream = stream
     try:

@@ -13,7 +13,7 @@ PROVIDER=""
 VARIANT=""
 RESULT_DIR=""
 DRY_RUN=0
-LOG_LEVEL="${LLM_BENCH_LOG_LEVEL:-}"
+LOG_LEVEL="${BENCH_LOG_LEVEL:-}"
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --config) CONFIG_PATH="${2:?--config requires a file}"; shift 2 ;;
@@ -38,7 +38,7 @@ done
 
 load_cluster_config "${CONFIG_PATH}"
 activate_bench_venv
-command=(python -m llm_bench.cli)
+command=(python -m bench.cli)
 [[ -n "${LOG_LEVEL}" ]] && command+=(--log-level "${LOG_LEVEL}")
 command+=(
     run

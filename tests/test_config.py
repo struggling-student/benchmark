@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from llm_bench.config import (
+from bench.config import (
     ConfigurationError,
     load_composed_experiment,
     load_execution_profile,

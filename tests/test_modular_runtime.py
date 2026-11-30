@@ -8,21 +8,21 @@ from typing import Any
 import httpx
 import pytest
 
-from llm_bench import runner as runner_module
-from llm_bench.api_client import run_api_benchmark
-from llm_bench.backends import LlamaCppAdapter, VllmAdapter
-from llm_bench.config import config_from_mapping, load_composed_experiment, load_model_manifest
-from llm_bench.preparation import prepare_model, sha256_file
-from llm_bench.providers import ApptainerProvider, DockerProvider, NativeProvider, ProviderContext
-from llm_bench.results import ResultError, read_raw_metrics
-from llm_bench.runner import run_experiment, validate_runtime
-from llm_bench.telemetry import (
+from bench import runner as runner_module
+from bench.api_client import run_api_benchmark
+from bench.backends import LlamaCppAdapter, VllmAdapter
+from bench.config import config_from_mapping, load_composed_experiment, load_model_manifest
+from bench.preparation import prepare_model, sha256_file
+from bench.providers import ApptainerProvider, DockerProvider, NativeProvider, ProviderContext
+from bench.results import ResultError, read_raw_metrics
+from bench.runner import run_experiment, validate_runtime
+from bench.telemetry import (
     DockerTelemetryCollector,
     NvidiaTelemetryCollector,
     ProcessTelemetryCollector,
     RaplTelemetryCollector,
 )
-from llm_bench.workloads import build_native_workload_manifest, build_workload_manifest
+from bench.workloads import build_native_workload_manifest, build_workload_manifest
 
 ROOT = Path(__file__).parents[1]
 
@@ -171,7 +171,7 @@ def test_native_vllm_cpu_runtime_uses_dedicated_binary_and_profile_environment(
     binary.write_text("#!/bin/sh\n", encoding="utf-8")
     binary.chmod(0o755)
     monkeypatch.setenv("VLLM_CPU_BIN", str(binary))
-    monkeypatch.setattr("llm_bench.providers.shutil.which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr("bench.providers.shutil.which", lambda name: f"/usr/bin/{name}")
     config = _vllm_cpu_config()
 
     wrapped = NativeProvider().wrap(
@@ -194,7 +194,7 @@ def test_native_vllm_cpu_flat_runtime_binds_requested_memory_nodes(
     binary.write_text("#!/bin/sh\n", encoding="utf-8")
     binary.chmod(0o755)
     monkeypatch.setenv("VLLM_CPU_BIN", str(binary))
-    monkeypatch.setattr("llm_bench.providers.shutil.which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr("bench.providers.shutil.which", lambda name: f"/usr/bin/{name}")
     config = _vllm_cpu_config(
         memory_mode="flat", memory_type="hbm2e", memory_binding="2,3"
     )
@@ -218,7 +218,7 @@ def test_interleave_memory_policy_stripes_pages_across_nodes(
     binary.write_text("#!/bin/sh\n", encoding="utf-8")
     binary.chmod(0o755)
     monkeypatch.setenv("VLLM_CPU_BIN", str(binary))
-    monkeypatch.setattr("llm_bench.providers.shutil.which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr("bench.providers.shutil.which", lambda name: f"/usr/bin/{name}")
     config = _vllm_cpu_config(memory_mode="cache", memory_type="hbm2e+ddr5",
                               memory_policy="interleave")
 
@@ -236,7 +236,7 @@ def test_interleave_memory_policy_respects_an_explicit_binding(
     binary.write_text("#!/bin/sh\n", encoding="utf-8")
     binary.chmod(0o755)
     monkeypatch.setenv("VLLM_CPU_BIN", str(binary))
-    monkeypatch.setattr("llm_bench.providers.shutil.which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr("bench.providers.shutil.which", lambda name: f"/usr/bin/{name}")
     config = _vllm_cpu_config(
         memory_mode="flat", memory_type="hbm2e", memory_binding="2,3",
         memory_policy="interleave",
@@ -253,7 +253,7 @@ def test_docker_vllm_cpu_flat_runtime_binds_requested_memory_nodes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("VLLM_CPU_DOCKER_IMAGE", "docker.io/vllm/vllm-openai@sha256:" + "b" * 64)
-    monkeypatch.setattr("llm_bench.providers.shutil.which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr("bench.providers.shutil.which", lambda name: f"/usr/bin/{name}")
     config = _vllm_cpu_config(
         provider="docker", memory_mode="flat", memory_type="hbm2e", memory_binding="2,3"
     )
@@ -274,7 +274,7 @@ def test_container_providers_pin_images_and_build_safe_argv(
     monkeypatch.setenv(
         "LLAMA_CPP_DOCKER_IMAGE", "ghcr.io/ggml-org/llama.cpp:server@sha256:" + "a" * 64
     )
-    monkeypatch.setattr("llm_bench.providers.shutil.which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr("bench.providers.shutil.which", lambda name: f"/usr/bin/{name}")
     context = ProviderContext(tmp_path, Path("/models"), None, "bench-container")
     docker = DockerProvider().wrap(
         ["llama-server", "--host", "127.0.0.1"], config, context, server=True
@@ -306,7 +306,7 @@ def test_docker_uses_container_memory_node_binding(
     monkeypatch.setenv(
         "LLAMA_CPP_DOCKER_IMAGE", "ghcr.io/ggml-org/llama.cpp:server@sha256:" + "a" * 64
     )
-    monkeypatch.setattr("llm_bench.providers.shutil.which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr("bench.providers.shutil.which", lambda name: f"/usr/bin/{name}")
 
     wrapped = DockerProvider().wrap(
         ["llama-server", "--host", "127.0.0.1"],
@@ -426,13 +426,13 @@ def test_llamacpp_native_parser_uses_combined_prompt_generation_row(tmp_path: Pa
     assert metrics["total_throughput_tokens_per_second"] == pytest.approx(6)
 
     with pytest.raises(ResultError, match="no raw metric parser registered"):
-        read_raw_metrics(raw, backend="llamacpp", measurement_method="vllm_bench_throughput")
+        read_raw_metrics(raw, backend="llamacpp", measurement_method="vbench_throughput")
 
 
 @pytest.mark.parametrize(
     ("filename", "backend", "method", "expected_requests"),
     (
-        ("raw_vllm_throughput.json", "vllm", "vllm_bench_throughput", 4),
+        ("raw_vllm_throughput.json", "vllm", "vbench_throughput", 4),
         ("raw_llamacpp_bench.json", "llamacpp", "llamacpp_bench", 2),
         ("raw_shared_harness.json", "llamacpp", "shared_openai_streaming", 2),
     ),
@@ -452,12 +452,12 @@ def test_telemetry_collectors_keep_process_docker_gpu_and_rapl_scopes_separate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "llm_bench.telemetry._process_sample", lambda pid, tracked=None: (pid / 10, 12.0)
+        "bench.telemetry._process_sample", lambda pid, tracked=None: (pid / 10, 12.0)
     )
-    monkeypatch.setattr("llm_bench.telemetry._docker_sample", lambda name: (3.0, len(name)))
-    monkeypatch.setattr("llm_bench.telemetry._gpu_sample", lambda: (4.0, 5.0, 6.0))
+    monkeypatch.setattr("bench.telemetry._docker_sample", lambda name: (3.0, len(name)))
+    monkeypatch.setattr("bench.telemetry._gpu_sample", lambda: (4.0, 5.0, 6.0))
     energies = iter((10.0, 12.0))
-    monkeypatch.setattr("llm_bench.telemetry._rapl_energy", lambda: next(energies))
+    monkeypatch.setattr("bench.telemetry._rapl_energy", lambda: next(energies))
 
     assert ProcessTelemetryCollector(20).sample(1.0)["cpu_utilization_percent"] == 2.0
     assert DockerTelemetryCollector("container").sample(1.0)["rss_mib"] == 9
@@ -475,7 +475,7 @@ def test_model_preparation_records_revision_hashes_and_quantization(
     converter = tmp_path / "convert.py"
     converter.write_text("# converter", encoding="utf-8")
     monkeypatch.setenv("LLAMA_CPP_CONVERT_SCRIPT", str(converter))
-    monkeypatch.setattr("llm_bench.preparation._snapshot", lambda *args, **kwargs: snapshot)
+    monkeypatch.setattr("bench.preparation._snapshot", lambda *args, **kwargs: snapshot)
 
     def fake_run(command: list[str], log: Path) -> None:
         del log
@@ -485,7 +485,7 @@ def test_model_preparation_records_revision_hashes_and_quantization(
             output = Path(command[-2])
         output.write_bytes(("artifact:" + command[-1]).encode())
 
-    monkeypatch.setattr("llm_bench.preparation._run", fake_run)
+    monkeypatch.setattr("bench.preparation._run", fake_run)
     manifest = prepare_model(
         model,
         provider_name="native",
@@ -506,7 +506,7 @@ def test_model_preparation_records_revision_hashes_and_quantization(
         del command, log
         calls += 1
 
-    monkeypatch.setattr("llm_bench.preparation._run", fail_if_called)
+    monkeypatch.setattr("bench.preparation._run", fail_if_called)
     reused = prepare_model(
         model,
         provider_name="native",
@@ -536,12 +536,12 @@ def test_vllm_bf16_preparation_only_caches_the_source_snapshot(
     model = load_model_manifest(ROOT / "configs/models/llama31_8b.yaml")
     snapshot = tmp_path / "cache/models--test/snapshots" / ("d" * 40)
     snapshot.mkdir(parents=True)
-    monkeypatch.setattr("llm_bench.preparation._snapshot", lambda *args, **kwargs: snapshot)
+    monkeypatch.setattr("bench.preparation._snapshot", lambda *args, **kwargs: snapshot)
 
     def fail_if_called(*args: Any, **kwargs: Any) -> None:
         raise AssertionError("snapshot-only preparation must not run GGUF tools")
 
-    monkeypatch.setattr("llm_bench.preparation._run", fail_if_called)
+    monkeypatch.setattr("bench.preparation._run", fail_if_called)
 
     manifest = prepare_model(
         model,
@@ -563,7 +563,7 @@ def test_bf16_gguf_is_converted_from_the_snapshot_not_from_the_f16_base(
     model = load_model_manifest(ROOT / "configs/models/llama32_1b.yaml")
     snapshot = tmp_path / "cache/models--test/snapshots" / ("e" * 40)
     snapshot.mkdir(parents=True)
-    monkeypatch.setattr("llm_bench.preparation._snapshot", lambda *args, **kwargs: snapshot)
+    monkeypatch.setattr("bench.preparation._snapshot", lambda *args, **kwargs: snapshot)
     monkeypatch.setenv("LLAMA_CPP_CONVERT_SCRIPT", str(tmp_path / "convert_hf_to_gguf.py"))
     (tmp_path / "convert_hf_to_gguf.py").write_text("", encoding="utf-8")
 
@@ -574,7 +574,7 @@ def test_bf16_gguf_is_converted_from_the_snapshot_not_from_the_f16_base(
         # The converter writes to the temporary path that follows --outfile.
         Path(command[command.index("--outfile") + 1]).write_bytes(b"GGUF")
 
-    monkeypatch.setattr("llm_bench.preparation._run", record)
+    monkeypatch.setattr("bench.preparation._run", record)
 
     manifest = prepare_model(
         model,
@@ -601,7 +601,7 @@ def test_preparing_one_variant_keeps_the_other_artifacts_provenance(
     model = load_model_manifest(ROOT / "configs/models/llama32_1b.yaml")
     snapshot = tmp_path / "cache/models--test/snapshots" / ("f" * 40)
     snapshot.mkdir(parents=True)
-    monkeypatch.setattr("llm_bench.preparation._snapshot", lambda *args, **kwargs: snapshot)
+    monkeypatch.setattr("bench.preparation._snapshot", lambda *args, **kwargs: snapshot)
     monkeypatch.setenv("LLAMA_CPP_CONVERT_SCRIPT", str(tmp_path / "convert_hf_to_gguf.py"))
     (tmp_path / "convert_hf_to_gguf.py").write_text("", encoding="utf-8")
 
@@ -633,7 +633,7 @@ def test_preparing_one_variant_keeps_the_other_artifacts_provenance(
     def convert(command: list[str], log: Path) -> None:
         Path(command[command.index("--outfile") + 1]).write_bytes(b"NEW BF16")
 
-    monkeypatch.setattr("llm_bench.preparation._run", convert)
+    monkeypatch.setattr("bench.preparation._run", convert)
 
     manifest = prepare_model(
         model,
@@ -655,7 +655,7 @@ def test_dry_run_contains_provider_wrapped_server_argv(
     monkeypatch.setenv(
         "LLAMA_CPP_DOCKER_IMAGE", "ghcr.io/ggml-org/llama.cpp:server@sha256:" + "d" * 64
     )
-    monkeypatch.setattr("llm_bench.providers.shutil.which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr("bench.providers.shutil.which", lambda name: f"/usr/bin/{name}")
     report = validate_runtime(
         _config(provider="docker", artifact_path=str(tmp_path / "missing.gguf")),
         require_artifact=False,
@@ -693,8 +693,8 @@ def test_mocked_end_to_end_runner_writes_schema_two_evidence(
         sources[name] = path
 
     class FakeRunner:
-        measurement_method = "vllm_bench_throughput"
-        measurement_scope = "vllm_bench_throughput_native"
+        measurement_method = "vbench_throughput"
+        measurement_scope = "vbench_throughput_native"
 
         def run(self, context: Any):
             raw = context.run_directory / "raw_backend_output.json"
@@ -712,9 +712,9 @@ def test_mocked_end_to_end_runner_writes_schema_two_evidence(
             )
             return [raw], [], [], None
 
-    monkeypatch.setattr("llm_bench.runner.validate_runtime", lambda config: {})
+    monkeypatch.setattr("bench.runner.validate_runtime", lambda config: {})
     monkeypatch.setattr(
-        "llm_bench.runner.collect_metadata",
+        "bench.runner.collect_metadata",
         lambda *args, **kwargs: {
             "run_id": "mocked-run",
             "timestamp": "2026-01-01T00:00:00+00:00",
