@@ -30,10 +30,12 @@ validated on the cluster (job id named).
 | V-STALL-1 | 30 s prewarm removes the kernel-mode stall from measured windows (ADR-013) | — | — | — | R-11 |
 | V-VLLM-5 | `VLLM_CPU_OMP_THREADS_BIND` accepts comma-separated CPU lists per rank (needed with SMT or non-contiguous numbering; prior art used plain ranges) | — | — | — | R-06 |
 | V-TRACE-1 | Driver output conforms to the trace schema (`bench.trace.validate_trace`) per engine | impl (validator, WP-1.1) | `pytest tests/test_trace.py` (one valid + 18 invalid fixtures) | — | R-07 |
-| V-CTRL-1 | Control-pipe handshake (`ready k`/`go k`) switches perf groups between requests | contract only (WP-1.1 `drivers/README.md`) | — | — | R-02, R-07 |
+| V-CTRL-1 | Control-pipe handshake (`ready k`/`go k`) switches perf groups between requests | impl: handshake (WP-1.2 `store.ControlPipe` + `fake_driver`); perf switching not yet (WP-4.1) | `pytest tests/test_fake_engine.py -k "control or driver"` (macOS, fake driver) | — | R-02, R-07 (FIFOs on Lustre/Slurm tmp, real drivers) |
 | V-PY-2 | New modules run on Python 3.10 (local runs are 3.14) | — | — | — | R-01: `python3.10 -m pytest -q tests/test_config.py tests/test_trace.py tests/test_engine_base.py` |
 | V-CAP-1 | Usable HBM per socket (`MemTotal` of HBM nodes) vs the 56 GiB budget (ADR-017) | — | — | — | R-03 |
-| V-PY-1 | Cluster Python version and venv build (`scripts/setup-venv.sh`) | — | — | — | R-01 |
+| V-PY-1 | Cluster Python version and venv build (`scripts/setup-venv.sh`) | impl (WP-1.2) | ran once locally (Python 3.14.2); `.venv/bin/python -m pytest -q` | — | R-01 |
+| V-CLI-1 | `bench plan`, `bench run --engine fake`, `bench check` (prepare/build/campaign exit 2 with their WP) | impl (WP-1.2) | `pytest tests/test_cli.py` | — | R-01 (`bench check --topology --configs` on the node) |
+| V-STORE-1 | Run directory, run.yaml, summary.json (status, checks, null-with-warning metrics), placement.json, index.csv per `docs/results-format.md`; invalid runs kept | impl (WP-1.2) | `pytest tests/test_store.py tests/test_fake_engine.py` | — | R-07 (first real run: layout and `status` by eye) |
 
 ## 2. First day back on the cluster (runbook draft)
 

@@ -80,7 +80,10 @@ class CellPlan:
             raise ValueError("cell does not match the shape")
 
     @property
-    def artifact(self) -> Artifact:
+    def artifact(self) -> Artifact | None:
+        """The model artifact this engine family loads; `None` for the fake engine (no model)."""
+        if self.engine.family == "fake":
+            return None
         return self.model.artifact(self.cell.checkpoint, self.engine.family)
 
     @property

@@ -15,8 +15,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .launch import Bind, LaunchError, apptainer_command, host_env
 from .legacy_config import ConfigurationError, ModelManifest
-from .providers import ProviderContext, get_provider
 
 logger = logging.getLogger(__name__)
 
@@ -139,6 +139,16 @@ def _native_quantize_command(source: Path, output: Path, kind: str) -> list[str]
     return [binary, str(source), str(output), kind]
 
 
+_CONTAINER_ENV = (
+    "HF_HOME",
+    "HF_HUB_CACHE",
+    "OMP_NUM_THREADS",
+    "OMP_PLACES",
+    "OMP_PROC_BIND",
+    "TRANSFORMERS_CACHE",
+)
+
+
 def _provider_command(
     provider_name: str,
     model: ModelManifest,
@@ -148,26 +158,26 @@ def _provider_command(
 ) -> list[str]:
     if provider_name == "native":
         return command
-    from .legacy_config import ExperimentConfig
-
-    placeholder = ExperimentConfig(
-        experiment_name=f"prepare-{model.model_key}",
-        backend="llamacpp",
-        model_id=model.model_id,
-        provider=provider_name,
-        artifact_format="gguf",
-        artifact_path=str(model_root / "placeholder.gguf"),
-        hardware_type="cpu",
-    )
-    return get_provider(provider_name).wrap(
-        command,
-        placeholder,
-        # The preparation output lives under model_root, which is already mounted
-        # read-write as the provider run directory.  Mounting model_root.parent as
-        # the read-only artifact root as well creates overlapping binds; Singularity
-        # applies the parent bind last and makes the temporary output read-only.
-        ProviderContext(model_root, None, cache_root),
-    )
+    del model
+    image = os.environ.get("LLAMA_CPP_APPTAINER_IMAGE")
+    if not image or "<" in image or ">" in image:
+        raise ConfigurationError("LLAMA_CPP_APPTAINER_IMAGE is required for this provider")
+    # The preparation output lives under model_root, which is mounted read-write. Mounting
+    # model_root.parent as a read-only artifact root as well creates overlapping binds; Singularity
+    # applies the parent bind last and makes the temporary output read-only.
+    try:
+        return apptainer_command(
+            image,
+            command,
+            binds=[
+                Bind(model_root.resolve(), model_root.resolve(), read_only=False),
+                Bind(cache_root.resolve(), cache_root.resolve(), read_only=True),
+            ],
+            env=host_env(_CONTAINER_ENV),
+            llamacpp=True,
+        )
+    except LaunchError as exc:
+        raise ConfigurationError(str(exc)) from exc
 
 
 def _run(command: Sequence[str], log: Path) -> None:
@@ -280,7 +290,7 @@ def prepare_model(
         provider_name,
     )
     requested = list(dict.fromkeys(variants))
-    if provider_name not in {"native", "docker", "apptainer"}:
+    if provider_name not in {"native", "apptainer"}:
         raise ConfigurationError(f"unknown model preparation provider: {provider_name}")
     if not requested:
         raise ConfigurationError("at least one model variant must be requested")
@@ -347,11 +357,7 @@ def prepare_model(
     f16_path = model_root / f16_name if f16_name is not None else None
     produced: dict[str, dict[str, Any]] = {}
     provider_image = (
-        os.environ.get("LLAMA_CPP_DOCKER_IMAGE")
-        if provider_name == "docker"
-        else os.environ.get("LLAMA_CPP_APPTAINER_IMAGE")
-        if provider_name == "apptainer"
-        else None
+        os.environ.get("LLAMA_CPP_APPTAINER_IMAGE") if provider_name == "apptainer" else None
     )
     converter_path = os.environ.get("LLAMA_CPP_CONVERT_SCRIPT")
     quantizer_path = os.environ.get("LLAMA_CPP_QUANTIZE_BIN") or "llama-quantize"

@@ -1,211 +1,451 @@
-"""Public CLI for composed benchmark preparation, execution, and analysis."""
+"""The `bench` command line: `prepare`, `build`, `plan`, `run`, `campaign`, `check`.
+
+Output goes to stdout; diagnostics (logging) go to stderr, set globally with `--log-level` or the
+`BENCH_LOG_LEVEL` environment variable. Exit codes: 0 success, 1 a run finished but is `invalid`
+(or `bench check` found errors), 2 a usage, configuration, placement or engine-selection error or a
+subcommand that is not implemented yet.
+"""
 
 from __future__ import annotations
 
 import argparse
+import dataclasses
+import importlib
 import json
 import logging
-import os
 import sys
 from collections.abc import Sequence
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .legacy_config import (
-    PROVIDERS,
-    ConfigurationError,
-    load_composed_experiment,
-    load_model_manifest,
+from .config import (
+    CHECKPOINT_CLASSES,
+    KEY_PATTERN,
+    KIND_DIRS,
+    REPO_ROOT,
+    Cell,
+    ConfigError,
+    EngineConfig,
+    ModelConfig,
+    PlacementConfig,
+    Protocol,
+    Shape,
+    WorkloadSuite,
+    config_path,
+    expand_campaign,
+    load_campaign,
+    load_config,
+    load_engine,
+    load_model,
+    load_placement,
+    load_workload,
 )
-from .logging_config import LOG_LEVELS, configure_logging, format_json
-from .preparation import prepare_model
-from .results import ResultError, compare_paths
-from .runner import run_experiment, validate_runtime
+from .engines.base import CellPlan, Engine, EngineError, RunPaths
+from .launch import LaunchError
+from .logging import LOG_LEVELS, configure_logging
+from .placement import PlacementError, resolve
+from .store import (
+    ManifestInfo,
+    StoreError,
+    campaign_dir,
+    execute_cell,
+    load_manifest,
+    prompt_sha256,
+    reserve_run,
+)
+from .topology import Topology, discover
+from .types import ResolvedPlacement
 
-# Not __name__: `python -m bench.cli` (used by scripts/run_benchmark.sh)
-# runs this module as "__main__", which sits outside the bench logger
-# hierarchy configure_logging() sets up and would silently drop every message
-# logged here.
+# Not __name__: `python -m bench.cli` runs this module as "__main__", which sits outside the `bench`
+# logger hierarchy that configure_logging() sets up and would silently drop every message here.
 logger = logging.getLogger("bench.cli")
 
-
-def _composed(args: argparse.Namespace):
-    logger.debug(
-        "composing experiment: model=%s workload=%s profile=%s provider=%s variant=%s",
-        args.model,
-        args.workload,
-        args.profile,
-        args.provider,
-        args.variant,
-    )
-    config = load_composed_experiment(
-        args.model,
-        args.workload,
-        args.profile,
-        provider=args.provider,
-        variant=args.variant,
-        artifact_root=args.artifact_root,
-    )
-    logger.info(
-        "resolved experiment %s (backend=%s benchmark_type=%s)",
-        config.experiment_name,
-        config.backend,
-        config.benchmark_type,
-    )
-    logger.debug("resolved experiment configuration:\n%s", format_json(config.to_dict()))
-    return config
+DEFAULT_RESULTS_ROOT = REPO_ROOT / "results" / "_local"
+NOT_IMPLEMENTED = {
+    "prepare": ("WP-3.5", "download and convert model artifacts"),
+    "build": ("WP-3.6", "record engine builds"),
+    "campaign": ("WP-6.1", "run a whole campaign"),
+}
+EXIT_OK, EXIT_INVALID, EXIT_ERROR = 0, 1, 2
 
 
-def _validate(args: argparse.Namespace) -> int:
-    config = _composed(args)
-    print(json.dumps(config.to_dict(), indent=2, sort_keys=True, allow_nan=False))
-    return 0
+class CliError(RuntimeError):
+    """A user-facing error: printed as `error: ...`, exit code 2."""
 
 
-def _preflight(args: argparse.Namespace) -> int:
-    config = _composed(args)
-    logger.info("running preflight checks for %s", config.experiment_name)
-    report = validate_runtime(config, require_artifact=not args.allow_missing_artifact)
-    logger.info("preflight status: %s", report["status"])
-    logger.debug("preflight report:\n%s", format_json(report))
-    print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
-    return 0
+# --------------------------------------------------------------------------------------------------
+# bench plan
+# --------------------------------------------------------------------------------------------------
 
 
-def _prepare_model(args: argparse.Namespace) -> int:
-    model = load_model_manifest(args.model)
-    variants = [value.strip() for value in args.variants.split(",") if value.strip()]
-    if not variants:
-        raise ConfigurationError("--variants must contain at least one variant")
-    artifact_root = args.artifact_root or os.environ.get("MODEL_ARTIFACT_ROOT")
-    cache_root = args.cache_root or os.environ.get("MODEL_CACHE_DIR")
-    if not artifact_root or not cache_root:
-        raise ConfigurationError(
-            "prepare-model requires --artifact-root/--cache-root or "
-            "MODEL_ARTIFACT_ROOT/MODEL_CACHE_DIR"
+def _amx_text(cell: Cell) -> str:
+    expected = cell.amx_expected
+    phases = [name for name in ("prefill", "decode") if expected[name]]
+    return ",".join(phases) if phases else "none"
+
+
+def _cmd_plan(args: argparse.Namespace) -> int:
+    campaign = load_campaign(args.campaign)
+    cells = expand_campaign(campaign)
+    for cell in cells:
+        print(
+            f"{cell.cell_id}  engine={cell.engine} model={cell.model} checkpoint={cell.checkpoint}"
+            f" placement={cell.placement} shape={cell.input_tokens}x{cell.output_tokens}"
+            f" context_cap={cell.context_cap} amx_expected={_amx_text(cell)}"
         )
-    manifest = prepare_model(
-        model,
-        provider_name=args.provider,
-        variants=variants,
-        artifact_root=artifact_root,
-        cache_root=cache_root,
-        local_files_only=args.local_files_only,
+    print(f"{len(cells)} cells in campaign {campaign.key!r} (tier {campaign.tier})")
+    print(
+        "capacity skips and the cost estimate are computed by the planner in WP-2.2; "
+        "this list is the full matrix"
     )
-    print(json.dumps(manifest, indent=2, sort_keys=True, allow_nan=False))
-    return 0
+    for text in campaign.warnings:
+        print(f"warning: {campaign.source_path}: {text}", file=sys.stderr)
+    return EXIT_OK
 
 
-def _run(args: argparse.Namespace) -> int:
-    config = _composed(args)
+# --------------------------------------------------------------------------------------------------
+# bench check
+# --------------------------------------------------------------------------------------------------
+
+
+def _check_configs() -> int:
+    errors: list[str] = []
+    warnings: list[str] = []
+    legacy: list[Path] = []
+    checked = 0
+    campaigns = []
+    for kind in KIND_DIRS:
+        directory = config_path(kind, "x").parent
+        for path in sorted(directory.glob("*.yaml")):
+            if not KEY_PATTERN.match(path.stem):
+                legacy.append(path)  # v2 files (underscore names): loaded by bench.legacy_config
+                continue
+            checked += 1
+            try:
+                config = load_config(kind, path)
+            except ConfigError as exc:
+                errors.append(str(exc))
+                continue
+            warnings.extend(f"{path}: {text}" for text in getattr(config, "warnings", ()))
+            if kind == "campaign":
+                campaigns.append(config)
+    for config in campaigns:
+        try:
+            cells = expand_campaign(config)
+        except ConfigError as exc:
+            errors.append(str(exc))
+        else:
+            print(f"campaign {config.key}: {len(cells)} cells expand")
+    profiles = REPO_ROOT / "configs" / "profiles"
+    legacy.extend(sorted(profiles.glob("*.yaml")) if profiles.is_dir() else [])
+    print(f"configs: {checked} schema-1.0 files checked, {len(legacy)} legacy v2 files skipped")
+    for path in legacy:
+        print(f"skipped (legacy v2, bench.legacy_config): {path.relative_to(REPO_ROOT)}")
+    for text in warnings:
+        print(f"warning: {text}")
+    for text in errors:
+        print(f"error: {text}")
+    print(f"configs: {len(errors)} error(s), {len(warnings)} warning(s)")
+    return EXIT_INVALID if errors else EXIT_OK
+
+
+def _cmd_check(args: argparse.Namespace) -> int:
+    both = not args.topology and not args.configs
+    status = EXIT_OK
+    if args.topology or both:
+        json.dump(discover().snapshot(), sys.stdout, indent=2)
+        sys.stdout.write("\n")
+    if args.configs or both:
+        status = _check_configs()
+    return status
+
+
+# --------------------------------------------------------------------------------------------------
+# bench run
+# --------------------------------------------------------------------------------------------------
+
+
+def _adapter(config: EngineConfig) -> type[Engine]:
+    """The adapter class of an engine family: `bench.engines.<family>.ENGINE`."""
+    try:
+        module = importlib.import_module(f"bench.engines.{config.family}")
+    except ModuleNotFoundError as exc:
+        if exc.name != f"bench.engines.{config.family}":
+            raise
+        raise CliError(
+            f"engine {config.key!r} (family {config.family!r}) has no adapter yet; "
+            "the engine work packages (WP-3.x) add them"
+        ) from None
+    engine: type[Engine] = module.ENGINE
+    return engine
+
+
+def _protocol(args: argparse.Namespace, engine: EngineConfig) -> Protocol:
+    protocol = load_campaign(args.protocol_from).protocol if args.protocol_from else Protocol()
+    changes: dict[str, Any] = {}
+    if args.warmup is not None:
+        changes["warmup_requests"] = args.warmup
+    if args.measured is not None:
+        changes["measured_requests"] = args.measured
+    if args.prewarm_seconds is not None:
+        changes["prewarm_seconds"] = args.prewarm_seconds
+    elif engine.family == "fake" and not args.protocol_from:
+        # The fake driver computes nothing: waiting the protocol's 30 s teaches nothing.
+        changes["prewarm_seconds"] = 0
+    # perf counters arrive with WP-4.1: until then every request runs without a perf group.
+    changes["perf_cycle"] = ("none",)
+    return dataclasses.replace(protocol, **changes)
+
+
+def _manifest(
+    args: argparse.Namespace, suite: WorkloadSuite, model: ModelConfig, shape: Shape, family: str
+) -> ManifestInfo:
+    reference = args.manifest or suite.manifest.path
+    if reference:
+        path = Path(reference).expanduser()
+        if not path.is_absolute():
+            path = REPO_ROOT / path
+        ids, file_hash = load_manifest(path)
+        if len(ids) < shape.input_tokens:
+            raise CliError(f"manifest {path} has {len(ids)} ids; shape {shape.id} needs more")
+        return ManifestInfo(path, file_hash, prompt_sha256(ids, shape.input_tokens))
+    if family != "fake":
+        raise CliError(
+            f"suite {suite.key!r} has no token-ID manifest yet (WP-2.1) and {family!r} engines "
+            "need one; pass --manifest PATH"
+        )
+    from .engines.fake import synthetic_ids
+
+    vocab = model.fact("vocab")
+    if not isinstance(vocab, int):
+        raise CliError(f"model {model.key!r} has no vocab size: cannot build a synthetic manifest")
+    ids = synthetic_ids(vocab, shape.input_tokens)
+    return ManifestInfo(None, None, prompt_sha256(ids), synthetic=True)
+
+
+def _check_context(model: ModelConfig, shape: Shape) -> None:
+    limit = model.fact("max_position_embeddings")
+    if isinstance(limit, int) and shape.context_cap > limit:
+        raise CliError(
+            f"shape {shape.id}: context cap {shape.context_cap} exceeds {model.key} "
+            f"max_position_embeddings {limit}"
+        )
+
+
+def _placement(
+    config: PlacementConfig, topology: Topology, adapter: type[Engine]
+) -> ResolvedPlacement:
+    mode = getattr(adapter, "rank_mode", "single")
+    try:
+        resolved = resolve(
+            config.tier,
+            config.sockets,
+            config.socket or 0,
+            topology=topology,
+            ranks=mode,
+        )
+        return dataclasses.replace(resolved, treatment=config.key)
+    except PlacementError as exc:
+        raise CliError(
+            f"placement {config.key} cannot be resolved on this machine: "
+            f"{exc.reason}: {exc.message}"
+        ) from exc
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    engine_config = load_engine(args.engine)
+    model = load_model(args.model)
+    suite = load_workload(args.workload)
+    placement_config = load_placement(args.placement)
+    protocol = _protocol(args, engine_config)
+    shapes = suite.select(args.shape or None)
+    adapter = _adapter(engine_config)
+    engine = adapter(engine_config)
+    for shape in shapes:
+        _check_context(model, shape)
+    topology = discover()
+    placement = _placement(placement_config, topology, adapter)
+    results = campaign_dir(args.results_root or DEFAULT_RESULTS_ROOT, args.protocol_from)
+    logger.info(
+        "running %d cell(s) of %s/%s with %s: W=%d R=%d prewarm=%ss",
+        len(shapes),
+        suite.key,
+        model.key,
+        engine_config.key,
+        protocol.warmup_requests,
+        protocol.measured_requests,
+        protocol.prewarm_seconds,
+    )
+
+    status = EXIT_OK
+    for shape in shapes:
+        cell = Cell(
+            engine=engine_config.key,
+            model=model.key,
+            checkpoint=args.checkpoint,
+            placement=placement_config.key,
+            suite=suite.key,
+            shape_id=shape.id,
+            input_tokens=shape.input_tokens,
+            output_tokens=shape.output_tokens,
+        )
+        manifest = _manifest(args, suite, model, shape, engine_config.family)
+
+        def plan_for(
+            run_id: str, *, cell: Cell = cell, shape: Shape = shape, info: ManifestInfo = manifest
+        ) -> CellPlan:
+            return CellPlan(
+                cell=cell,
+                run_id=run_id,
+                engine=engine_config,
+                model=model,
+                shape=shape,
+                protocol=protocol,
+                manifest_sha256=info.prompt_sha256,
+            )
+
+        if args.dry_run:
+            run_id = cell.run_id(datetime.now(timezone.utc))
+            paths = dataclasses.replace(
+                RunPaths.placeholder(run_id), control_pipe=Path("<control-pipe>")
+            )
+            command = engine.dry_run(plan_for(run_id), placement, paths)
+            print(f"# {cell.cell_id}")
+            print(f"# placement {placement_config.key}: {json.dumps(placement.to_dict())}")
+            print(f"# manifest: {'synthetic' if manifest.synthetic else manifest.path}")
+            print(command.render())
+            continue
+
+        reservation = reserve_run(results, cell)
+        result = execute_cell(
+            plan_for(reservation.run_id),
+            engine,
+            placement_config=placement_config,
+            placement=placement,
+            topology=topology,
+            suite=suite,
+            manifest=manifest,
+            reservation=reservation,
+            campaign=args.protocol_from,
+            manifest_path=manifest.path,
+        )
+        reasons = ",".join(reason["check"] for reason in result.reasons)
+        suffix = f"  [{reasons}]" if reasons else ""
+        print(f"{result.status}  {result.run_id}  {result.run_dir}{suffix}")
+        if not result.valid:
+            status = EXIT_INVALID
     if args.dry_run:
-        logger.info("dry run: validating runtime only, no benchmark will execute")
-        report = validate_runtime(config, require_artifact=not args.allow_missing_artifact)
-        report["resolved_experiment"] = config.to_dict()
-        print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
-        return 0
-    results_root = args.results_root or os.environ.get("RESULTS_ROOT") or Path.cwd() / "results"
-    logger.info("starting run for %s (results_root=%s)", config.experiment_name, results_root)
-    destination = run_experiment(
-        config,
-        source_paths={
-            "model": Path(args.model).expanduser().resolve(),
-            "workload": Path(args.workload).expanduser().resolve(),
-            "profile": Path(args.profile).expanduser().resolve(),
-        },
-        results_root=results_root,
-        run_directory=args.run_dir,
-        repository=args.repository,
-    )
-    logger.info("run finished: %s", destination)
-    print(destination)
-    return 0
+        print("# dry run: nothing was written", file=sys.stderr)
+    return status
 
 
-def _compare(args: argparse.Namespace) -> int:
-    comparison, json_path, csv_path = compare_paths(args.left, args.right, args.output_dir)
-    print(f"compatibility: {comparison['compatibility']['status']}")
-    print(json_path)
-    print(csv_path)
-    return 0
+# --------------------------------------------------------------------------------------------------
+# Parser and entry point
+# --------------------------------------------------------------------------------------------------
 
 
-def _add_composed_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--model", type=Path, required=True, help="model manifest YAML")
-    parser.add_argument("--workload", type=Path, required=True, help="workload YAML")
-    parser.add_argument("--profile", type=Path, required=True, help="execution profile YAML")
-    parser.add_argument("--provider", choices=PROVIDERS, required=True)
-    parser.add_argument("--variant", required=True, help="model artifact variant, such as f16")
-    parser.add_argument("--artifact-root", type=Path, help="override MODEL_ARTIFACT_ROOT")
+def _not_implemented(name: str) -> Any:
+    work_package, purpose = NOT_IMPLEMENTED[name]
+
+    def handler(args: argparse.Namespace) -> int:
+        del args
+        print(f"bench {name}: not implemented yet ({work_package}): {purpose}", file=sys.stderr)
+        return EXIT_ERROR
+
+    return handler
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="llm-bench",
-        description="Composable vLLM and llama.cpp inference benchmarking",
+        prog="bench",
+        description="Three-engine CPU inference benchmark: llama.cpp, vLLM CPU and TinyLlama.c.",
     )
     parser.add_argument(
         "--log-level",
         choices=LOG_LEVELS,
         default=None,
         help=(
-            "diagnostic verbosity for this invocation (overrides BENCH_LOG_LEVEL; "
-            "default INFO). Must come before the subcommand, e.g. "
-            "'llm-bench --log-level DEBUG run ...'. Logs go to stderr; stdout stays "
-            "reserved for command output."
+            "diagnostic verbosity for this invocation (overrides BENCH_LOG_LEVEL; default INFO). "
+            "Must come before the subcommand, e.g. 'bench --log-level DEBUG run ...'. Logs go to "
+            "stderr; stdout stays reserved for command output."
         ),
     )
-    subparsers = parser.add_subparsers(dest="command", required=True)
+    commands = parser.add_subparsers(dest="command", required=True)
 
-    validate = subparsers.add_parser("validate", help="validate a composed experiment")
-    _add_composed_arguments(validate)
-    validate.set_defaults(handler=_validate)
+    for name, (work_package, purpose) in NOT_IMPLEMENTED.items():
+        stub = commands.add_parser(name, help=f"{purpose} (not implemented yet, {work_package})")
+        stub.set_defaults(handler=_not_implemented(name), stub=True)
 
-    prepare = subparsers.add_parser(
-        "prepare-model", help="download, convert, and optionally quantize a model"
+    plan = commands.add_parser("plan", help="expand a campaign into its cells")
+    plan.add_argument("campaign", help="campaign key (configs/campaigns/<key>.yaml) or a path")
+    plan.set_defaults(handler=_cmd_plan)
+
+    run = commands.add_parser("run", help="run one cell per shape through an engine")
+    run.add_argument("--engine", required=True, help="engine key (configs/engines/<key>.yaml)")
+    run.add_argument("--model", required=True, help="model key (configs/models/<key>.yaml)")
+    run.add_argument("--checkpoint", required=True, choices=CHECKPOINT_CLASSES)
+    run.add_argument("--placement", required=True, help="placement key, e.g. ddr-1s")
+    run.add_argument("--workload", required=True, help="workload suite key, e.g. smoke")
+    run.add_argument(
+        "--shape",
+        action="append",
+        metavar="ID",
+        help="shape id of the suite (repeatable); default: every non-optional shape",
     )
-    prepare.add_argument("--model", type=Path, required=True)
-    prepare.add_argument("--provider", choices=PROVIDERS, required=True)
-    prepare.add_argument("--variants", required=True, help="comma-separated GGUF variants")
-    prepare.add_argument("--artifact-root", type=Path)
-    prepare.add_argument("--cache-root", type=Path)
-    prepare.add_argument("--local-files-only", action="store_true")
-    prepare.set_defaults(handler=_prepare_model)
+    run.add_argument(
+        "--protocol-from",
+        metavar="CAMPAIGN",
+        help="take the protocol from this campaign and file the run under its directory",
+    )
+    run.add_argument("--warmup", type=int, metavar="N", help="warm-up requests (W)")
+    run.add_argument("--measured", type=int, metavar="N", help="measured requests (R)")
+    run.add_argument(
+        "--prewarm-seconds", type=float, metavar="S", help="untimed prewarm; fractions allowed"
+    )
+    run.add_argument(
+        "--results-root",
+        type=Path,
+        metavar="DIR",
+        help=f"parent of the campaign directory (default: {DEFAULT_RESULTS_ROOT})",
+    )
+    run.add_argument("--manifest", metavar="PATH", help="token-ID manifest (JSON with `ids`)")
+    run.add_argument(
+        "--dry-run", action="store_true", help="print the exact command and write nothing"
+    )
+    run.set_defaults(handler=_cmd_run)
 
-    preflight = subparsers.add_parser("preflight", help="validate runtime and artifacts")
-    _add_composed_arguments(preflight)
-    preflight.add_argument("--allow-missing-artifact", action="store_true", help=argparse.SUPPRESS)
-    preflight.set_defaults(handler=_preflight)
-
-    run = subparsers.add_parser("run", help="run one composed benchmark")
-    _add_composed_arguments(run)
-    run.add_argument("--results-root", type=Path)
-    run.add_argument("--run-dir", type=Path)
-    run.add_argument("--repository", type=Path, default=Path.cwd())
-    run.add_argument("--dry-run", action="store_true")
-    run.add_argument("--allow-missing-artifact", action="store_true", help=argparse.SUPPRESS)
-    run.set_defaults(handler=_run)
-
-    compare = subparsers.add_parser("compare", help="compare two summaries or result directories")
-    compare.add_argument("left", type=Path)
-    compare.add_argument("right", type=Path)
-    compare.add_argument("--output-dir", type=Path, required=True)
-    compare.set_defaults(handler=_compare)
-
+    check = commands.add_parser("check", help="check the topology and the configs")
+    check.add_argument("--topology", action="store_true", help="print the topology snapshot (JSON)")
+    check.add_argument(
+        "--configs", action="store_true", help="load every config under configs/ and report"
+    )
+    check.set_defaults(handler=_cmd_check)
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args, extra = parser.parse_known_args(argv)
+    if extra and not getattr(args, "stub", False):  # a stub accepts and ignores any arguments
+        parser.error(f"unrecognized arguments: {' '.join(extra)}")
     level = configure_logging(args.log_level)
     logger.debug("log level resolved to %s for command %r", level, args.command)
     try:
-        handler: Any = args.handler
-        return int(handler(args))
-    except (ConfigurationError, ResultError, OSError, ValueError) as exc:
-        logger.error("%s command failed: %s", args.command, exc)
-        parser.exit(2, f"error: {exc}\n")
+        return int(args.handler(args))
+    except (
+        CliError,
+        ConfigError,
+        EngineError,
+        LaunchError,
+        PlacementError,
+        StoreError,
+        OSError,
+        ValueError,
+    ) as exc:
+        logger.error("%s failed: %s", args.command, exc)
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
     except KeyboardInterrupt:
         logger.warning("interrupted by user")
         return 130

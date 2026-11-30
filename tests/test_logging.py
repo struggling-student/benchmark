@@ -5,7 +5,7 @@ import logging
 
 import pytest
 
-from bench.logging_config import (
+from bench.logging import (
     DEFAULT_LOG_LEVEL,
     LOG_LEVEL_ENV_VAR,
     configure_logging,
