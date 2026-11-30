@@ -1,0 +1,11 @@
+# Decode cost as the KV cache grows. Depth = prompt length (ADR-014): a depth-D cell is (input D, output 128) and
+# decode at depth is read from the trace. D = 0 is decode 128x128.
+schema_version: "1.0"
+kind: workload
+key: depth
+description: "depth: 128 output tokens after a prompt of 2048, 8192 or 32768 tokens"
+manifest: {path: null, sha256: null}   # WP-2.1
+shapes:
+  - {id: 2048x128, input_tokens: 2048, output_tokens: 128, tag: depth, source: "brief §5.2; ADR-014"}
+  - {id: 8192x128, input_tokens: 8192, output_tokens: 128, tag: depth, source: "brief §5.2; ADR-014"}
+  - {id: 32768x128, input_tokens: 32768, output_tokens: 128, tag: depth, source: "brief §5.2; ADR-014"}

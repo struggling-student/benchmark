@@ -1,8 +1,8 @@
 """Resolve a placement treatment (``tier`` × ``sockets``) to CPUs and memory nodes per engine rank.
 
 A treatment is ``tier`` in ``{"hbm", "ddr"}`` and ``sockets`` in ``{1, 2}`` (plus ``socket`` for
-1-socket treatments). :func:`resolve` turns it into a :class:`ResolvedPlacement` using only a
-discovered :class:`~bench.topology.Topology`:
+1-socket treatments). :func:`resolve` turns it into a :class:`~bench.types.ResolvedPlacement`
+(defined in ``bench.types``) using only a discovered :class:`~bench.topology.Topology`:
 
 - ``ddr``: memory = the CPU node(s) of each chosen socket (all SNC sub-nodes on SNC4);
 - ``hbm``: memory = the memory-only node(s) paired with each chosen socket by NUMA distance;
@@ -29,10 +29,22 @@ reserved cores the two forms select the same CPUs.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 from typing import Literal
 
 from .topology import Topology, discover, format_cpulist
+from .types import RankPlacement, ResolvedPlacement
+
+__all__ = [
+    "PlacementError",
+    "RankPlacement",
+    "ResolvedPlacement",
+    "helper_cpu",
+    "memory_nodes_per_rank",
+    "numactl_args",
+    "reserved_cpus",
+    "resolve",
+    "vllm_threads_bind",
+]
 
 Tier = Literal["hbm", "ddr"]
 Policy = Literal["membind", "interleave"]
@@ -48,47 +60,6 @@ class PlacementError(ValueError):
         super().__init__(f"{reason}: {message}")
         self.reason = reason
         self.message = message
-
-
-@dataclass(frozen=True)
-class RankPlacement:
-    socket: int
-    cpus: list[int]
-    cpu_nodes: list[int]
-    mem_nodes: list[int]
-
-
-@dataclass(frozen=True)
-class ResolvedPlacement:
-    tier: str
-    sockets: int
-    policy: Policy
-    ranks: list[RankPlacement] = field(default_factory=list)
-
-    def union(self) -> ResolvedPlacement:
-        """One combined rank over every socket, for single-process engines.
-
-        The combined rank's ``socket`` is the lowest socket of the union; ``sockets`` keeps the
-        count. With more than one memory node the policy is ``interleave``.
-        """
-
-        if len(self.ranks) == 1:
-            return self
-        cpus = sorted({c for r in self.ranks for c in r.cpus})
-        cpu_nodes = sorted({n for r in self.ranks for n in r.cpu_nodes})
-        mem_nodes = sorted({n for r in self.ranks for n in r.mem_nodes})
-        combined = RankPlacement(
-            socket=min(r.socket for r in self.ranks),
-            cpus=cpus,
-            cpu_nodes=cpu_nodes,
-            mem_nodes=mem_nodes,
-        )
-        return ResolvedPlacement(
-            tier=self.tier,
-            sockets=self.sockets,
-            policy=_policy_for(mem_nodes),
-            ranks=[combined],
-        )
 
 
 def _policy_for(mem_nodes: list[int]) -> Policy:

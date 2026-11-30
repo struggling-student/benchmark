@@ -1,0 +1,31 @@
+# vLLM CPU backend, stock (brief §6.3, ADR-007). On Flat nodes its memory lands on DDR whatever numactl says;
+# that is a finding, reported as such.
+schema_version: "1.0"
+kind: engine
+key: vllm
+family: vllm
+variant: stock
+patched: false
+patches: []
+pin:
+  repo: https://github.com/vllm-project/vllm
+  ref: v0.34.0
+  commit: 62d4bc3c7e33b1b6c906e233e6af2d3506c482ca
+  image: docker.io/vllm/vllm-openai-cpu:v0.34.0-x86_64
+  image_digest: sha256:b14c3a46a4b08852b32528643e070d57f3731cccb0fa33ef86d4f3b3f8ac36c4
+  source: "ADR-002"
+driver:
+  source: drivers/vllm_driver.py             # WP-3.3; contract in drivers/README.md
+  programs: {fp32: vllm_driver.py, q8: vllm_driver.py}
+settings:
+  kv_dtype: {fp32: f32, q8: bf16}            # ADR-009: KV follows the model dtype (correction C5)
+  prefill_batch: null                        # max_num_batched_tokens (the prefill chunk); null = engine default, recorded
+  thread_policy: all-cores                   # explicit VLLM_CPU_OMP_THREADS_BIND per rank, never `auto` (ADR-007)
+  mode: in-process                           # ADR-004: AsyncLLM; `server` only as a cross-check
+  dtype: {fp32: float32, q8: auto}           # W8A8 checkpoints declare torch_dtype bfloat16 (phase0/engine-facts.md §8)
+  prefix_caching: false                      # on by default at the pin (correction C22)
+  max_num_seqs: 1
+  kv_cache_bytes: null                       # sized per cell by the adapter (ADR-007)
+  tensor_parallel: one-rank-per-socket
+env:
+  VLLM_ENABLE_V1_MULTIPROCESSING: "1"        # ADR-004 driver rule: with 0 the thread binding is ignored

@@ -19,7 +19,7 @@ from typing import Any
 from uuid import uuid4
 
 from . import __version__
-from .config import ExperimentConfig
+from .legacy_config import ExperimentConfig
 from .hardware import inspect_hardware, lscpu_values, resolve_memory_binding
 from .providers import llama_cpp_runtime_variable, vllm_runtime_variable
 

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from bench.config import config_from_mapping
+from bench.legacy_config import config_from_mapping
 from bench.measurements import (
     create_measurements,
     load_measurements,

@@ -1,0 +1,523 @@
+# Results format (schema 1.0)
+
+> **This document is a contract with an external analysis repository.** That repository reads `results/` without
+> access to this code, so everything it needs is defined here. **Status: draft. Lucian reviews it before any Phase 3
+> work package that writes results is merged** (ADR-020, OPEN_QUESTIONS Q-10). Nothing described here is
+> cluster-validated yet (see `docs/refactor/VALIDATION.md`).
+
+Sources: brief §4 (measurement protocol), §7 (layout); ADR-003 (trace), ADR-009 (KV dtype), ADR-012 (AMX per phase),
+ADR-016 (repeats and perf groups), ADR-017 (capacity skips), ADR-019 (storage), ADR-020 (this schema). Driver side:
+`drivers/README.md`. Code: `src/bench/trace.py` (trace files and their validator), `src/bench/config.py` (configs,
+cell ids, run ids).
+
+---
+
+## 1. Conventions
+
+**Versioning.** Every JSON and YAML file has a top-level `schema_version: "1.0"`. JSON Lines files carry it per line
+(`requests.jsonl`) or inherit it from the `run.yaml` of their directory (`markers.jsonl`). CSV files inherit it from
+the `run.yaml` or `campaign.yaml` of their directory; `index.csv` also has a `schema_version` column. Config files
+(`configs/`) have their own, independent `schema_version`.
+
+**Types.** `int` is a JSON integer; `float` a JSON number; `string`; `bool`; `list[T]`; `object`. A type followed by
+`?` may be `null`.
+
+**Units.** Stamps: `int` nanoseconds of `CLOCK_MONOTONIC` (`*_ns`). Durations and latencies: `float` seconds
+(`*_s`). Rates: tokens per second (`*_tps`). Bytes: `int` bytes (`*_bytes`). Bandwidth: `float` GB/s, 1 GB = 10⁹
+bytes (`*_gbps`). Energy: `float` joules (`*_j`). Power: `float` watts (`*_w`). Frequency: `float` GHz. Wall-clock
+times: ISO 8601 UTC strings ending in `Z` (`*_utc`).
+
+**Null rule.** A value that cannot be measured or derived is `null`, never `0` and never an estimate, and the same
+file's `warnings` list (or, for CSV files, the run's `summary.json`) has a warning that names the field and the reason
+(§4.1). Local runs without privileged perf are expected to have mostly `null` hardware fields.
+
+**Immutability.** A result is never deleted or overwritten. A re-run gets a new run id. `index.csv` and
+`agreement.csv` are append-only. A run that fails a check stays, with `status: invalid` and its reasons.
+
+**Size.** Series are gzip-compressed. A run directory above 20 MB gets a `size_budget` warning (ADR-019). No Git LFS.
+
+**Compatibility.** Readers must ignore fields and files they do not know (§11). Enumerated values listed here are
+complete for 1.0, except warning codes (§4.1), which may grow without a version bump.
+
+## 2. Identifiers
+
+| Id | Rule | Example |
+| --- | --- | --- |
+| campaign id | directory name chosen when the campaign starts: `<YYYY>-<MM>-<cluster>-<campaign key>` | `2026-12-cresco8-pilot` |
+| cell id | `<engine>_<model>_<ckpt>_<placement>_<suite>-<in>x<out>` | `vllm-hbm_llama-3.1-8b_q8_hbm-1s_decode-128x128` |
+| run id | `<cell id>_<UTC start YYYYMMDDTHHMMSSZ>`, plus `-2`, `-3`, … if that id already exists | `vllm-hbm_llama-3.1-8b_q8_hbm-1s_decode-128x128_20261201T080507Z` |
+
+Keys (engine, model, placement, suite, shape) match `^[a-z0-9][a-z0-9.-]*$`, so `_` only separates parts and every id
+splits unambiguously (`bench.config.parse_run_id`). `<ckpt>` is `fp32` or `q8`. The engine key carries the variant
+(`vllm` stock, `vllm-hbm` patched).
+
+## 3. Layout
+
+```
+results/
+  <campaign id>/
+    campaign.yaml          campaign config, engine pins and builds, models, nodes, idle baseline reference   §5
+    index.csv              one row per run or skipped cell (append-only)                                    §6.1
+    agreement.csv          cross-engine greedy agreement (append-only)                                       §6.2
+    idle/                  idle baseline: idle.yaml, summary.json, perf-<group>.csv.gz, power.csv.gz       §6.3
+    <run id>/
+      run.yaml             resolved config and provenance, written before launch                            §7.1
+      requests.jsonl       one line per request: trace, token ids, per-request metrics                      §7.2
+      markers.jsonl        phase markers                                                                     §7.3
+      clock.json           CLOCK_REALTIME / CLOCK_MONOTONIC anchors                                          §7.4
+      summary.json         status, checks, warnings, aggregated metrics, per-phase hardware                 §7.5
+      perf/<group>.csv.gz  interval counter series, one file per perf group (mem, compute)                  §7.6
+      power.csv.gz         RAPL energy series                                                                §7.7
+      placement.json       requested vs measured memory placement                                            §7.8
+      engine/              raw driver and engine outputs                                                     §7.9
+```
+
+Local and test runs use the same layout under `results/_local/` (git-ignored).
+
+## 4. Common objects
+
+### 4.1 Warning
+
+```json
+{"code": "perf_unavailable", "message": "perf_event_paranoid=2 and no sudo", "fields": ["phases.decode.total.hbm_read_bytes"]}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `code` | string | stable machine-readable reason |
+| `message` | string | for people |
+| `fields` | list[string] | dotted paths of the values this warning explains (may be empty) |
+
+Initial codes: `perf_unavailable` (no perf or no permission), `event_unavailable` (one event missing on this CPU or
+node), `multiplexed` (an event ran less than 100% of an interval), `rapl_unavailable`, `rapl_domain_missing`,
+`numastat_unavailable`, `placement_report_unavailable`, `not_applicable` (metric undefined for this shape, e.g. decode
+metrics when `output_tokens = 1`), `revision_unresolved`, `manifest_not_built`, `unknown_setting`, `amx_unexpected`
+(AMX busy where not expected, ADR-012: reported, not a failure), `cv_above_threshold`, `short_fp32_agreement`,
+`size_budget`, `clock_drift`, `perf_overhead`. Readers must accept unknown codes.
+
+### 4.2 Reason
+
+Why a run is `invalid`: `{"check": "<check name>", "message": "..."}`. Check names are listed in §9.
+
+### 4.3 Stat
+
+Aggregate of one metric over the measured requests:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `n` | int | number of values used |
+| `median`, `min`, `max`, `mean` | float? | as named; `null` when `n = 0` |
+| `stdev` | float? | sample standard deviation (n − 1); `null` when `n < 2` |
+| `cv` | float? | `stdev / mean`; `null` when `n < 2` or `mean = 0` |
+
+## 5. `campaign.yaml`
+
+Written when the campaign starts; later updates append to `notes` and `warnings` only.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `schema_version` | string | `"1.0"` |
+| `campaign` | string | campaign id (§2) |
+| `key` | string | campaign config key (`pilot`, `core`, `full`) |
+| `tier` | string | `pilot`, `core` or `full` |
+| `config` | object | the campaign config as loaded: `matrix`, `protocol` (`warmup_requests`, `measured_requests`, `prewarm_seconds`, `perf_interval_ms`, `perf_cycle`, `cv_threshold`) |
+| `cells_planned` | int | cells in the expanded matrix |
+| `engines` | object | per engine key: the `engine` provenance block of §7.1 (pin, build, variant, patched, patches) |
+| `models` | object | per model key: `hf_id`, `revision`, `tokenizer`, artifact sha256s (§7.1 `model`, `checkpoint`) |
+| `manifests` | list[object] | `path`, `sha256` (of the file), `tokenizer_json_sha256` of every manifest used |
+| `nodes` | list[object] | `hostname`, `topology_sha256` (hash of the topology snapshot), `first_run_utc` |
+| `idle_baseline` | object? | `path` (`idle/`), `node`, `started_utc`, `duration_s`; `null` + warning if none was taken |
+| `bench` | object | `git_commit`, `git_dirty` (bool), `version` of this repository |
+| `created_utc` | string | |
+| `notes` | list[string] | |
+| `warnings` | list[Warning] | |
+
+## 6. Campaign-level files
+
+### 6.1 `index.csv`
+
+One row per run, and one row per cell skipped by the planner. Append-only; a re-run adds a row. Empty field = `null`.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `schema_version` | string | `1.0` |
+| `campaign` | string | campaign id |
+| `run_id` | string? | empty for a skipped cell |
+| `cell_id` | string | §2 |
+| `status` | string | `valid`, `invalid` or `skipped` |
+| `reasons` | string? | `;`-separated check names (invalid) |
+| `skip_reason` | string? | `capacity` (ADR-017) or another planner reason (skipped only) |
+| `engine`, `variant`, `patched` | string, string, bool | engine key, variant label, `true`/`false` |
+| `model`, `checkpoint`, `weight_format`, `kv_dtype` | string | §7.1 |
+| `placement`, `tier`, `sockets` | string, string, int | placement key, `hbm`/`ddr`, 1/2 |
+| `suite`, `shape_id`, `tag` | string | workload suite, shape, shape tag |
+| `input_tokens`, `output_tokens`, `context_cap` | int | |
+| `warmup_requests`, `measured_requests` | int | W, R |
+| `started_utc` | string? | run start |
+| `node` | string? | hostname |
+| `ttft_s_median`, `prefill_tps_median`, `decode_tps_median`, `tpot_s_median`, `e2e_s_median` | float? | medians from `summary.json` |
+| `ttft_s_cv`, `decode_tps_cv` | float? | |
+| `cv_flag` | bool? | `true` when either CV is above the campaign's `cv_threshold` |
+| `load_s` | float? | |
+| `peak_rss_bytes` | int? | |
+| `warnings_count` | int? | length of `summary.json` `warnings` |
+
+### 6.2 `agreement.csv`
+
+Cross-engine greedy agreement (brief §4.6), one row per pair of valid runs with the same model, checkpoint class,
+suite and shape. Computed in Phase 5 (WP-5.2). This file is an addition to the brief §7 layout.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `schema_version` | string | `1.0` |
+| `model`, `checkpoint`, `suite`, `shape_id` | string | the shared keys |
+| `run_id_a`, `run_id_b` | string | the two runs (first measured request of each) |
+| `engine_a`, `engine_b` | string | |
+| `compared_tokens` | int | `output_tokens` |
+| `first_divergence` | int? | 0-based index of the first differing generated token; empty = identical |
+| `status` | string | `agree`, `diverged`, or `short_fp32_agreement` (FP32 cell diverging early: a warning to investigate; in Q8 cells divergence is expected and only reported) |
+
+### 6.3 `idle/`
+
+Idle baseline: at least 10 s on the same node with no engine running, once per campaign (brief §4.5).
+
+| File | Content |
+| --- | --- |
+| `idle.yaml` | `schema_version`, `node`, `started_utc`, `duration_s`, `clock` (§7.4 anchors), `warnings` |
+| `perf-<group>.csv.gz` | as §7.6 |
+| `power.csv.gz` | as §7.7 |
+| `summary.json` | `schema_version`, `per_socket`: list of `{socket, package_w, dram_w}` (float?), `warnings` |
+
+## 7. Run directory
+
+### 7.1 `run.yaml`
+
+The fully resolved configuration and provenance, written before the driver starts. Configuration values are copied
+verbatim from `configs/` (`schema_version` "1.0" of the config files).
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `schema_version` | string | `"1.0"` |
+| `run_id`, `cell_id` | string | §2 |
+| `campaign` | string? | campaign id; `null` for an ad-hoc run |
+| `created_utc` | string | |
+| `cell` | object | `engine`, `model`, `checkpoint`, `placement`, `suite`, `shape_id`, `input_tokens`, `output_tokens`, `context_cap` |
+| `engine` | object | see below |
+| `model` | object | see below |
+| `checkpoint` | object | see below |
+| `workload` | object | see below |
+| `placement` | object | see below |
+| `protocol` | object | `warmup_requests`, `measured_requests`, `prewarm_seconds`, `perf_interval_ms`, `perf_cycle` (list), `cv_threshold`; the values used, with `perf_cycle: [none]` when perf is unavailable |
+| `amx_expected` | object | `{prefill: bool, decode: bool}` (ADR-012): `prefill` is `true` only for `q8` cells; `decode` is always `false`; FP32 cells are `false` in both |
+| `calibration` | object | factors used for derived bytes, each `{value, source}`: `ddr_cas_bytes` (64, brief §4.5), `hbm_cas_bytes` (32, brief §4.5; re-verified by VALIDATION V-PERF-2), `upi_flit_bytes` (64/9, an unverified assumption, V-PERF-3), `roofline_gbps` per tier per socket (brief §2.4 cites the hw-bench measurements), `ref_ghz` (nominal reference-cycle frequency, from the node); a factor without a source is `null` + warning |
+| `topology` | object | snapshot from `bench.topology` (WP-1.3; fields in `docs/hardware.md`): memory mode (`flat`/`cache`) and clustering (`quadrant`/`snc4`), sockets, NUMA nodes with their CPUs, `MemTotal`, kind (with cores / memory-only), socket pairing and the distance matrix, SMT |
+| `environment` | object | see below |
+| `command` | object | `argv` (list), `env` (object: the variables the adapter set), `cwd` (string): exactly what was launched |
+| `warnings` | list[Warning] | config warnings (e.g. `revision_unresolved`, `unknown_setting`) |
+
+`engine`:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `key` | string | `llamacpp`, `vllm`, `vllm-hbm`, `tinyllama` |
+| `family` | string | `llamacpp`, `vllm`, `tinyllama` |
+| `variant` | string | `stock`, or the patched variant's label (`hbm-patched`) |
+| `patched` | bool | `true` for any modified engine; a patched result is never labelled stock (brief §12.3) |
+| `patches` | list[object] | `path`, `sha256` of each patch file, and `applied_file_sha256` of the patched source as mounted |
+| `pin` | object | `repo`, `ref`, `commit` (string?), `image` (string?), `image_digest` (string?), `source` (ADR) |
+| `build` | object? | `commit`, `compiler`, `compiler_version`, `flags` (list), `isa` (e.g. `sapphirerapids`), `openmp` (bool?), `built_utc`, `binary_sha256`; `null` + warning for a prebuilt image whose build facts are unknown |
+| `driver` | object | `source`, `program`, `program_sha256` |
+| `adapter` | string | Python class that built the command |
+| `settings` | object | the engine config's `settings`, verbatim (`kv_dtype` policy, `prefill_batch`, `thread_policy`, and per-family fields such as `flash_attention`, `load_mode`, `prefix_caching`, `mode`) |
+| `resolved` | object | `engine/driver.json` `resolved`: the values actually used, including engine defaults |
+| `env` | object | the engine config's extra environment, verbatim |
+| `kv_dtype` | string | KV-cache dtype of this cell: `f32`, `f16` or `bf16` (ADR-009) |
+
+`model`: `key`, `hf_id`, `revision` (the resolved commit; never `null` in a run: an unresolved revision fails
+`prepare`), `mirror_of` (string?), `tokenizer` (`hf_id`, `revision`, `tokenizer_json_sha256`), `architecture` (the nine
+facts of `configs/models/*.yaml`, each `{value, source}`).
+
+`checkpoint` (brief §2.2: the real format, not only the class):
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `class` | string | `fp32` or `q8` |
+| `artifact` | string | `gguf`, `tinyllama-v3`, `hf-snapshot` |
+| `weight_format` | string | `f32`, `q8_0`, `int8-w8a8-per-channel` |
+| `group_size` | int? | elements per scale group (32 for `q8_0`); `null` for per-channel and unquantized |
+| `scale_dtype` | string? | dtype of the scales as published (`f16` for Q8_0) |
+| `scale_storage_dtype` | string? | dtype the engine stores them in, when different (TinyLlama.c: `f32`, exact) |
+| `activation_format` | string? | `f32`, `int8`, `int8-dynamic-per-token`; `null` when not verified |
+| `lm_head_format`, `embedding_format` | string? | e.g. `q8_0`, `bf16`, `f32` |
+| `source_repo`, `source_revision` | string, string? | where the artifact comes from |
+| `base_revision` | string? | for artifacts from another repository: the base model revision, or `unstated` (ADR-008) |
+| `derived_by` | string? | how it was made |
+| `files` | list[object] | `path` (relative to the model store), `bytes`, `sha256` of every file loaded |
+
+`workload`: `suite`, `shape_id`, `tag` (`prefill-heavy`, `decode-heavy`, `balanced`, `depth`, `long-prompt`),
+`source` (citation), `input_tokens`, `output_tokens`, `context_cap` (= `ceil128(input + output)`, ADR-015), `depth`
+(int?, = `input_tokens` for `depth` shapes, ADR-014), `manifest` (`path`, `file_sha256`, `prompt_sha256`: sha256 of
+the little-endian uint32 bytes of `ids[:input_tokens]`).
+
+`placement`: `key`, `tier`, `sockets`, `socket` (int?), `resolved` (the `ResolvedPlacement`: `tier`, `sockets`,
+`policy` `membind`/`interleave`, `ranks`: list of `{cpus, cpu_nodes, mem_nodes}`), `wrapper` (list[string]: the
+`numactl`/`taskset` prefix, empty if none).
+
+`environment`: `hostname`, `slurm_job_id` (string?), `kernel`, `os`, `glibc` (string?), `python`, `variables` (object:
+variables with the prefixes `LLAMA_`, `GGML_`, `VLLM_`, `OMP_`, `KMP_`, `MKL_`, `ONEDNN_`, `DNNL_`, `TORCH`, `HF_HUB_`,
+`BENCH_`, and `CPU_VISIBLE_MEMORY_NODES`), `redacted` (list[string]: names of variables dropped because they look
+secret; their values are never written).
+
+### 7.2 `requests.jsonl`
+
+One JSON object per line, one line per request (warm-up and measured), in request order. Written by the driver;
+validated by `bench.trace.validate_request`. The harness adds `metrics` once, when it finalizes the run; it never
+changes the other fields.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `schema_version` | string | `"1.0"` |
+| `run_id` | string | |
+| `request_index` | int | 0 … W+R−1 in file order; warm-ups first |
+| `kind` | string | `warmup` or `measured` |
+| `perf_group` | string? | `mem`, `compute` or `none` for measured requests; `null` for warm-ups (ADR-016) |
+| `prompt_tokens` | int | prompt length fed to the engine, BOS included |
+| `output_tokens_requested` | int | |
+| `manifest_sha256` | string | sha256 of the prompt ids (§7.1 `workload.manifest.prompt_sha256`) |
+| `t_submit_ns` | int | immediately before the first prefill call (vLLM: before `add_request`) |
+| `t_first_token_ns` | int | after the argmax of the first token (vLLM: first stream item received); equals `t_token_ns[0]` |
+| `t_token_ns` | list[int] | one stamp per generated token (per stream item for vLLM), non-decreasing |
+| `t_done_ns` | int | equals `t_token_ns[-1]` |
+| `token_ids` | list[int] | generated token ids |
+| `clock` | string | `CLOCK_MONOTONIC` |
+| `engine_timestamps` | object? | secondary evidence from the engine (e.g. vLLM engine-core first/last token): `clock` (string label of the engine's clock) and `*_ns` fields (int?). Never replaces the trace. |
+| `notes` | list[string]? | driver notes for this request |
+| `metrics` | object? | per-request metrics of §8.1 (added by the harness) |
+
+A trace line is valid only if: `len(token_ids) == output_tokens_requested` (`token_count`); `len(t_token_ns) ==
+len(token_ids)` (`merged_stream_items`); `t_token_ns[0] == t_first_token_ns` (`first_token_mismatch`); `t_done_ns ==
+t_token_ns[-1]` (`done_mismatch`); `t_submit_ns <= t_first_token_ns` (`submit_after_first_token`); stamps
+non-decreasing (`non_monotonic`); `clock` is `CLOCK_MONOTONIC` (`clock`); warm-ups have `perf_group: null` and
+measured requests a group (`perf_group_mismatch`).
+
+### 7.3 `markers.jsonl`
+
+Phase markers in time order, same clock as the trace.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `name` | string | one of the names below |
+| `t_ns` | int | |
+| `request_index` | int? | the request for per-request markers; `null` for process markers |
+
+| Name | Scope | When |
+| --- | --- | --- |
+| `load_start`, `load_end` | process | around model load |
+| `prewarm_start`, `prewarm_end` | process | around the untimed prewarm (ADR-013); both present even with 0 s |
+| `request_start` | request | after the control-pipe `go`, before the KV reset |
+| `prefill_start` | request | equals `t_submit_ns` |
+| `first_token` | request | equals `t_first_token_ns` |
+| `decode_end` | request | equals `t_done_ns` |
+
+Each process marker appears once; each per-request marker once per request. Order:
+`load_start ≤ load_end ≤ prewarm_start ≤ prewarm_end ≤ request_start(0) ≤ prefill_start ≤ first_token ≤ decode_end ≤
+request_start(1) …`. Phase windows: **load** `[load_start, load_end]`, **prefill** `[prefill_start, first_token]`,
+**decode** `[first_token, decode_end]` (brief §4.3).
+
+### 7.4 `clock.json`
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `schema_version` | string | `"1.0"` |
+| `clock` | string | `CLOCK_MONOTONIC` |
+| `start` | object | `{realtime_ns, monotonic_ns}` read back to back at process start |
+| `end` | object | the same at process end (`null` only while the process runs) |
+
+`realtime = start.realtime_ns + (t − start.monotonic_ns)` maps a trace stamp to wall-clock time for alignment with
+perf and RAPL series. `(end.realtime − start.realtime) − (end.monotonic − start.monotonic)` is the clock drift over
+the run (warning `clock_drift` when it is large; threshold set in Phase 5).
+
+### 7.5 `summary.json`
+
+Written once, when the run is finalized (Phase 5).
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `schema_version` | string | `"1.0"` |
+| `run_id`, `cell_id` | string | |
+| `status` | string | `valid` or `invalid` |
+| `reasons` | list[Reason] | empty when valid |
+| `warnings` | list[Warning] | every `null` field of this run (here, in `requests.jsonl` metrics, and in the series) is explained here |
+| `checks` | object | per check name (§9): `{result: pass|fail|warn|skipped, detail: string?, value: any?}` |
+| `driver_exit_code` | int? | `null` if killed by a signal; then `driver_signal` (string) |
+| `requests` | object | `warmup`, `measured`, `written` (int) |
+| `parameters` | object | metric parameters used: `itl_first_k` (int), `depth_bucket_tokens` (int) |
+| `load_s` | float? | `load_end − load_start` |
+| `peak_rss_bytes` | int? | maximum RSS of the engine process tree |
+| `rss_by_node_bytes` | object? | NUMA node id → bytes, after the run (from `placement.json`) |
+| `metrics` | object | metric name → Stat (§4.3) over the R measured requests (§8.2) |
+| `metrics_by_perf_group` | object | perf group → (metric name → Stat), for the perf-overhead comparison |
+| `phases` | object | `load`, `prefill`, `decode`: per-phase hardware and power (§8.3) |
+| `perf` | object | `available` (bool), `groups` (object: group → list of event strings as resolved, e.g. the raw encoding of `EXE.AMX_BUSY`), `interval_ms`, `alignment` (`method`, `skew_ns`), `min_running_pct` (float?) |
+| `power` | object | `available` (bool), `source` (`powercap` or `perf`), `domains` (list), `idle_baseline` (path to `idle/summary.json` or `null`) |
+| `size_bytes` | int | size of the run directory when finalized |
+
+### 7.6 `perf/<group>.csv.gz`
+
+Interval counter series of one perf group (`mem` or `compute`), covering the requests of that group. Gzip CSV with a
+header row. Times are already mapped to the trace clock.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `t_start_ns`, `t_end_ns` | int | interval on the trace clock |
+| `request_index` | int | request during which perf was running |
+| `socket` | int? | socket ordinal; empty for system-wide values |
+| `event` | string | normalized name: `cycles`, `ref_cycles`, `instructions`, `amx_busy`, `llc_misses`, `ddr_cas_rd`, `ddr_cas_wr`, `hbm_cas_rd`, `hbm_cas_wr`, `upi_rx_flits`, `upi_tx_flits`, `energy_pkg`, `energy_ram`, optional `dtlb_misses`, `topdown_*` |
+| `raw_event` | string | the event string given to perf |
+| `value` | float? | count in the interval as perf printed it; empty = `<not counted>` / `<not supported>` |
+| `unit` | string | perf's unit field (may be empty) |
+| `running_pct` | float? | enabled/running percentage (100 = no multiplexing) |
+
+The unmodified perf output is kept as `perf/<group>-<request_index>.raw.txt.gz`.
+
+### 7.7 `power.csv.gz`
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `t_start_ns`, `t_end_ns` | int | interval on the trace clock |
+| `socket` | int | socket ordinal |
+| `domain` | string | `package` or `dram` |
+| `energy_j` | float? | energy in the interval, counter wrap handled |
+
+RAPL `dram` does not include HBM on Xeon Max (brief §3): HBM energy is not visible in this file.
+
+### 7.8 `placement.json`
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `schema_version` | string | `"1.0"` |
+| `requested` | object | the `ResolvedPlacement` (§7.1 `placement.resolved`) and the wrapper argv |
+| `snapshots` | list[object] | one per process (main process and each vLLM worker) and moment |
+| `snapshots[].when` | string | `after_load` or `after_run` |
+| `snapshots[].t_ns` | int | trace clock |
+| `snapshots[].pid`, `snapshots[].role` | int, string | role: `main`, `rank-<r>` |
+| `snapshots[].numastat_bytes` | object? | NUMA node id → bytes (`numastat -p`) |
+| `snapshots[].numa_maps_bytes` | object? | NUMA node id → `{anon, file, heap, stack, total}` bytes (`/proc/<pid>/numa_maps`) |
+| `measured` | object | `bytes_by_tier` (`hbm`, `ddr`: int?), `share_on_requested_tier` (float?) after load and after the run |
+| `variant_detected` | string? | vLLM only: the variant the placement evidence shows (`stock` lands on the cores' DDR node in Flat mode) |
+| `engine_reports` | list[string] | paths under `engine/` of engine placement reports (TinyLlama.c region report) |
+| `warnings` | list[Warning] | |
+
+Node ids here are measured data, read from the system, never configured.
+
+### 7.9 `engine/`
+
+| File | Content |
+| --- | --- |
+| `driver.json` | driver self-description: `schema_version`, `driver`, `engine`, `argv`, `resolved`, `notes` (`drivers/README.md` §4) |
+| `stdout.log`, `stderr.log` | the driver's output streams |
+| other files | raw engine self-reports, kept as produced (TinyLlama.c `--json` report, llama.cpp system info and buffer lines, vLLM worker logs, `llama-bench` cross-check output); never used in place of the trace |
+
+## 8. Metrics (definitions; computed in Phase 5)
+
+### 8.1 Per request (`requests.jsonl` → `metrics`)
+
+| Name | Unit | Definition |
+| --- | --- | --- |
+| `ttft_s` | s | `t_first_token − t_submit` |
+| `prefill_tps` | tokens/s | `prompt_tokens / ttft_s` (includes the first sample) |
+| `decode_tps` | tokens/s | `(output_tokens − 1) / (t_done − t_first_token)`; `null` (`not_applicable`) when `output_tokens = 1` |
+| `tpot_s` | s | `1 / decode_tps` |
+| `e2e_s` | s | `t_done − t_submit` |
+| `itl_p50_s`, `itl_p90_s`, `itl_p99_s`, `itl_max_s`, `itl_mean_s`, `itl_stdev_s` | s | over the gaps `t_token[i] − t_token[i−1]`, i ≥ 1 |
+| `itl_cv` | 1 | `itl_stdev_s / itl_mean_s` |
+| `itl_first_k_mean_s`, `itl_steady_mean_s` | s | mean of the first `itl_first_k` gaps, and of the rest |
+| `decode_tps_by_depth` | list[object] | `{position_start, position_end, tokens, tps}` per bucket of `depth_bucket_tokens` context positions; the token `t_token[i]` sits at position `prompt_tokens + i` |
+| `first_divergence` | int? | filled only in `agreement.csv`, not here |
+
+### 8.2 Aggregated (`summary.json` → `metrics`)
+
+Every §8.1 scalar metric as a Stat (§4.3) over the R measured requests, all perf groups pooled. Warm-ups are never
+included. `cv_above_threshold` is warned when the CV of `ttft_s` or `decode_tps` exceeds the protocol's
+`cv_threshold` (0.05, brief §4.4). `metrics_by_perf_group` repeats the aggregation per group.
+
+### 8.3 Per phase (`summary.json` → `phases.<load|prefill|decode>`)
+
+Each phase has `per_socket` (list of objects with `socket`) and `total`, each with the fields below as Stats over the
+requests whose perf group measures the field (memory fields from `mem`, compute fields from `compute`; power from
+every request with power data). `load` has one value, not a Stat. The idle phase of brief §4.5 is the campaign's
+idle baseline (§6.3), referenced from `summary.json` `power.idle_baseline`.
+
+| Name | Unit | Definition |
+| --- | --- | --- |
+| `duration_s` | s | window length |
+| `cycles`, `ref_cycles`, `instructions` | count | |
+| `ipc` | 1 | `instructions / cycles` |
+| `ghz_effective` | GHz | `cycles / ref_cycles × ref_ghz` (`calibration.ref_ghz`) |
+| `amx_busy_cycles` | count | `EXE.AMX_BUSY` |
+| `amx_busy_share` | 1 | `amx_busy_cycles / cycles` |
+| `llc_misses` | count | |
+| `ddr_read_bytes`, `ddr_write_bytes` | bytes | CAS count × `calibration.ddr_cas_bytes` |
+| `hbm_read_bytes`, `hbm_write_bytes` | bytes | CAS count × `calibration.hbm_cas_bytes` |
+| `ddr_read_gbps`, `ddr_write_gbps`, `hbm_read_gbps`, `hbm_write_gbps` | GB/s | bytes / `duration_s` / 10⁹ |
+| `upi_rx_bytes`, `upi_tx_bytes` | bytes | flits × `calibration.upi_flit_bytes` |
+| `bytes_read_per_token` | bytes | decode: `(ddr_read_bytes + hbm_read_bytes) / (output_tokens − 1)`; prefill: per prompt token |
+| `nominal_bytes_per_token` | bytes | streamed weight bytes + KV bytes at the mean decode position, from the model facts and `kv_dtype` |
+| `bytes_ratio` | 1 | `bytes_read_per_token / nominal_bytes_per_token` |
+| `roofline_fraction` | 1 | achieved read GB/s of the tier / `calibration.roofline_gbps` of that tier |
+| `upi_bytes_per_token` | bytes | `(upi_rx_bytes + upi_tx_bytes) / tokens` |
+| `energy_pkg_j`, `energy_dram_j` | J | RAPL in the window |
+| `power_pkg_w`, `power_dram_w` | W | energy / `duration_s` |
+| `j_per_prompt_token`, `j_per_prompt_token_net` | J | prefill: `(energy_pkg_j + energy_dram_j) / prompt_tokens`; `_net` subtracts idle power × `duration_s` |
+| `j_per_output_token`, `j_per_output_token_net` | J | decode: same over `output_tokens − 1` |
+
+## 9. Validity checks (`summary.json` → `checks`)
+
+A `fail` makes the run `invalid` with a Reason; `warn` adds a warning only.
+
+| Check | Fails when | Source |
+| --- | --- | --- |
+| `driver_exit` | the driver exited non-zero or by a signal | `drivers/README.md` §5 |
+| `trace_valid` | `bench.trace.validate_trace` reports any problem (codes in its message) | ADR-003 |
+| `output_length` | any request has `len(token_ids) ≠ output_tokens` | brief §4.1 |
+| `merged_stream_items` | any request has fewer stamps than tokens | ADR-004 |
+| `prompt_length` | `prompt_tokens ≠ input_tokens` | brief §4.1 |
+| `manifest_hash` | `manifest_sha256` differs from `workload.manifest.prompt_sha256` | brief §4.6 |
+| `request_count` | not exactly W warm-ups and R measured requests | brief §4.2 |
+| `placement_match` | the measured share on the requested tier is below the documented threshold (set in WP-5.2) | brief §4.6 |
+| `amx_prefill` | `amx_expected.prefill` is true and `amx_busy_cycles` in prefill is 0 (skipped, with a warning, when perf is unavailable) | ADR-012 |
+| `amx_unexpected` | never fails: `warn` when AMX busy > 0 where not expected | ADR-012 |
+| `no_multiplexing` | any perf event has `running_pct < 100` | brief §4.5 |
+| `prefix_cache_off` | vLLM reports a prefix-cache hit | brief §4.1 |
+| `cv` | never fails: `warn` above `cv_threshold` | brief §4.4 |
+| `size_budget` | never fails: `warn` above 20 MB | ADR-019 |
+
+## 10. Where provenance lives
+
+| Item | Location |
+| --- | --- |
+| engine pin, build, driver, variant, patched, patch hashes | `run.yaml` `engine`; `campaign.yaml` `engines` |
+| model revision, tokenizer hash, artifact sha256 | `run.yaml` `model`, `checkpoint.files` |
+| real checkpoint format | `run.yaml` `checkpoint` |
+| KV dtype | `run.yaml` `engine.kv_dtype`; `index.csv` |
+| manifest | `run.yaml` `workload.manifest`; every request line |
+| topology | `run.yaml` `topology`; hash in `campaign.yaml` `nodes` |
+| environment | `run.yaml` `environment`, `command` |
+| AMX expectation | `run.yaml` `amx_expected`; result in `summary.json` `checks.amx_prefill` |
+
+## 11. Changing the schema
+
+1. Any change to a file described here bumps `schema_version`: **minor** (`1.0 → 1.1`) for additions (new optional
+   field, new file, new enumerated value), **major** (`1.x → 2.0`) for a removal, a rename, or a change of meaning or
+   unit. New warning codes need no bump.
+2. A change needs an ADR (the schema is a contract, ADR-020) and Lucian's review for a major bump.
+3. Update the constants (`bench.trace.TRACE_SCHEMA_VERSION` for the trace files) and this document in the same
+   change, and add an entry below with the date, the ADR, what changed, and how to read old runs.
+4. Existing results are never rewritten. A migration is either "readers handle both versions" or a script that writes
+   **new** derived files next to the old ones; the entry names which.
+
+### Migration notes
+
+| Version | Date | ADR | Change | Old runs |
+| --- | --- | --- | --- | --- |
+| 1.0 | 2026-11-30 | ADR-020 | first version | — |

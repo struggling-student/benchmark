@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from bench.config import ConfigurationError, config_from_mapping
+from bench.legacy_config import ConfigurationError, config_from_mapping
 from bench.hardware import (
     NumaNode,
     detect_xeon_max_hbm_mode,

@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 from typing import Protocol
 
-from .config import ConfigurationError, ExperimentConfig
+from .legacy_config import ConfigurationError, ExperimentConfig
 from .preparation import load_artifact_manifest, sha256_file
 
 

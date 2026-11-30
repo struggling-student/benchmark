@@ -14,7 +14,7 @@ from pathlib import Path
 from statistics import fmean
 from typing import Any, Protocol
 
-from .config import ExperimentConfig
+from .legacy_config import ExperimentConfig
 from .metadata import utc_timestamp
 
 SCHEMA_VERSION = "2.0"

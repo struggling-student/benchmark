@@ -1,776 +1,1181 @@
-"""Composable model, workload, and execution-profile configuration."""
+"""Configuration schema 1.0: models, engines, workload suites, placements and campaigns.
+
+Every file lives at `configs/<kind-dir>/<key>.yaml`, carries `schema_version: "1.0"` and `kind:
+<kind>`, and its `key` equals the file stem. Unknown fields are rejected with their dotted path.
+Facts that are not known are `null`; the loader records a warning for the ones that matter
+(`*.warnings`) and logs it on the `bench.config` logger.
+
+The schema is documented field by field in `docs/results-format.md` (provenance blocks) and in the
+YAML files themselves. The legacy v2 loader is `bench.legacy_config` until its users are removed.
+"""
 
 from __future__ import annotations
 
-import json
+import itertools
+import logging
 import math
-import os
-from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+import re
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import yaml
 
-BENCHMARK_TYPES = ("smoke", "offline", "serving")
-BACKENDS = ("vllm", "llamacpp")
-PROVIDERS = ("native", "docker", "apptainer")
-CPU_ISA_TARGETS = ("auto", "avx2", "avx512", "amx")
-MEMORY_MODES = ("none", "flat", "cache")
-# Host-level NUMA allocation policy applied around the backend process.
-# "interleave" round-robins pages across the selected nodes; on the Xeon Max
-# HBM nodes it stops first touch from stranding the whole model on one socket.
-MEMORY_POLICIES = ("bind", "interleave")
-# llama.cpp -lm/--load-mode. "none" reads the weights into anonymous memory
-# instead of mapping the GGUF, which matters when the file lives on Lustre.
-LOAD_MODES = ("auto", "none", "mmap", "mlock", "mmap+mlock", "dio")
-CONFIG_SCHEMA_VERSION = "2.0"
+SCHEMA_VERSION = "1.0"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+KIND_DIRS = {
+    "model": "models",
+    "engine": "engines",
+    "workload": "workloads",
+    "placement": "placements",
+    "campaign": "campaigns",
+}
+CHECKPOINT_CLASSES = ("fp32", "q8")
+ENGINE_FAMILIES = ("llamacpp", "vllm", "tinyllama")
+SHAPE_TAGS = ("prefill-heavy", "decode-heavy", "balanced", "depth", "long-prompt")
+TIERS = ("hbm", "ddr")
+CAMPAIGN_TIERS = ("pilot", "core", "full")
+PERF_GROUPS = ("mem", "compute", "none")
+KV_DTYPES = ("f32", "f16", "bf16")
+THREAD_POLICIES = ("all-cores", "all-cores-but-one")
+ARTIFACT_KINDS = ("gguf", "tinyllama-v3", "hf-snapshot")
+CONTEXT_CAP_ALIGN = 128
+ARCHITECTURE_FIELDS = (
+    "layers",
+    "hidden",
+    "heads",
+    "kv_heads",
+    "head_dim",
+    "intermediate",
+    "vocab",
+    "tied_embeddings",
+    "max_position_embeddings",
+)
+# Keys never contain "_": it separates the parts of a cell id and a run id.
+KEY_PATTERN = re.compile(r"^[a-z0-9][a-z0-9.-]*$")
+_COMMIT = re.compile(r"^[0-9a-f]{40}$")
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
+# Environment variables an engine config may never set (CLAUDE.md rule 5; ADR-004/007; ADR-012).
+_FORBIDDEN_ENV = {
+    "*": ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "ONEDNN_DEFAULT_FPMATH_MODE"),
+    "vllm": ("OMP_PROC_BIND", "OMP_PLACES"),
+}
+
+log = logging.getLogger(__name__)
+T = TypeVar("T")
 
 
-class ConfigurationError(ValueError):
-    """Raised when a configuration file or combination is invalid."""
+class ConfigError(ValueError):
+    """A configuration file is invalid. `path` is the dotted field path inside the file."""
+
+    def __init__(self, source: str, path: str, message: str) -> None:
+        self.source = source
+        self.path = path
+        super().__init__(f"{source}: {path or '<root>'}: {message}")
+
+
+# --------------------------------------------------------------------------------------------------
+# Strict field reading
+# --------------------------------------------------------------------------------------------------
+
+Check = Callable[[Any, str, str], T]
+
+
+def _join(path: str, key: str | int) -> str:
+    if isinstance(key, int):
+        return f"{path}[{key}]"
+    return f"{path}.{key}" if path else key
+
+
+class _Fields:
+    """A mapping read with a known field set; unknown fields fail first, with their full path."""
+
+    def __init__(self, data: Any, path: str, source: str, allowed: Iterable[str]) -> None:
+        if not isinstance(data, Mapping):
+            raise ConfigError(source, path, "must be a mapping")
+        for name in data:
+            if not isinstance(name, str):
+                raise ConfigError(source, path, f"field names must be strings, got {name!r}")
+        unknown = sorted(set(data) - set(allowed))
+        if unknown:
+            raise ConfigError(source, _join(path, unknown[0]), "unknown field")
+        self.data, self.path, self.source = data, path, source
+
+    def at(self, key: str) -> str:
+        return _join(self.path, key)
+
+    def error(self, key: str, message: str) -> ConfigError:
+        return ConfigError(self.source, self.at(key), message)
+
+    def req(self, key: str, check: Check[T]) -> T:
+        if key not in self.data:
+            raise self.error(key, "missing required field")
+        return check(self.data[key], self.source, self.at(key))
+
+    def opt(self, key: str, check: Check[T], default: T) -> T:
+        if key not in self.data:
+            return default
+        return check(self.data[key], self.source, self.at(key))
+
+    def child(self, key: str, allowed: Iterable[str], *, required: bool = True) -> _Fields | None:
+        if key not in self.data:
+            if required:
+                raise self.error(key, "missing required field")
+            return None
+        return _Fields(self.data[key], self.at(key), self.source, allowed)
+
+
+def _str(value: Any, source: str, path: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ConfigError(source, path, "must be a non-empty string")
+    return value
+
+
+def _key(value: Any, source: str, path: str) -> str:
+    text = _str(value, source, path)
+    if not KEY_PATTERN.match(text):
+        raise ConfigError(
+            source, path, f"must match {KEY_PATTERN.pattern} (lowercase, no '_'), got {text!r}"
+        )
+    return text
+
+
+def _bool(value: Any, source: str, path: str) -> bool:
+    if not isinstance(value, bool):
+        raise ConfigError(source, path, "must be true or false")
+    return value
+
+
+def _int(minimum: int) -> Check[int]:
+    def check(value: Any, source: str, path: str) -> int:
+        if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+            raise ConfigError(source, path, f"must be an integer >= {minimum}")
+        return value
+
+    return check
+
+
+def _number(lower: float, upper: float) -> Check[float]:
+    def check(value: Any, source: str, path: str) -> float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ConfigError(source, path, "must be a number")
+        number = float(value)
+        if not math.isfinite(number) or not lower < number < upper:
+            raise ConfigError(source, path, f"must be a number in ({lower}, {upper})")
+        return number
+
+    return check
+
+
+def _enum(values: Iterable[Any]) -> Check[Any]:
+    allowed = tuple(values)
+
+    def check(value: Any, source: str, path: str) -> Any:
+        # `True == 1` in Python: a boolean is never a valid enum member here.
+        if isinstance(value, bool) or value not in allowed:
+            raise ConfigError(
+                source, path, f"must be one of {', '.join(map(str, allowed))}; got {value!r}"
+            )
+        return value
+
+    return check
+
+
+def _pattern(regex: re.Pattern[str], what: str) -> Check[str]:
+    def check(value: Any, source: str, path: str) -> str:
+        if not isinstance(value, str) or not regex.match(value):
+            raise ConfigError(source, path, f"must be {what}")
+        return value
+
+    return check
+
+
+def _nullable(check: Check[T]) -> Check[T | None]:
+    def wrapped(value: Any, source: str, path: str) -> T | None:
+        return None if value is None else check(value, source, path)
+
+    return wrapped
+
+
+def _list(check: Check[T], *, min_items: int = 0, unique: bool = False) -> Check[tuple[T, ...]]:
+    def wrapped(value: Any, source: str, path: str) -> tuple[T, ...]:
+        if not isinstance(value, list):
+            raise ConfigError(source, path, "must be a list")
+        if len(value) < min_items:
+            raise ConfigError(source, path, f"must have at least {min_items} item(s)")
+        items = tuple(check(item, source, _join(path, index)) for index, item in enumerate(value))
+        if unique and len(set(items)) != len(items):
+            raise ConfigError(source, path, "must not contain duplicates")
+        return items
+
+    return wrapped
+
+
+def _str_map(value: Any, source: str, path: str) -> dict[str, str]:
+    if not isinstance(value, Mapping):
+        raise ConfigError(source, path, "must be a mapping")
+    result: dict[str, str] = {}
+    for name, item in value.items():
+        if not isinstance(name, str) or not name:
+            raise ConfigError(source, path, f"keys must be non-empty strings, got {name!r}")
+        if not isinstance(item, str):
+            raise ConfigError(source, _join(path, name), "must be a string (quote numbers in YAML)")
+        result[name] = item
+    return result
+
+
+def _plain(value: Any, source: str, path: str) -> Any:
+    """Any plain YAML value (scalars, lists, string-keyed mappings); recorded verbatim later."""
+    if value is None or isinstance(value, (str, bool, int, float)):
+        return value
+    if isinstance(value, list):
+        return [_plain(item, source, _join(path, index)) for index, item in enumerate(value)]
+    if isinstance(value, Mapping):
+        out = {}
+        for name, item in value.items():
+            if not isinstance(name, str):
+                raise ConfigError(source, path, f"keys must be strings, got {name!r}")
+            out[name] = _plain(item, source, _join(path, name))
+        return out
+    raise ConfigError(source, path, f"unsupported YAML value {value!r}")
+
+
+def _notes(fields: _Fields) -> str | None:
+    return fields.opt("notes", _nullable(_str), None)
+
+
+def _warn(warnings: list[str], source: str, message: str) -> None:
+    warnings.append(message)
+    log.warning("%s: %s", source, message)
+
+
+# --------------------------------------------------------------------------------------------------
+# Kinds
+# --------------------------------------------------------------------------------------------------
 
 
 @dataclass(frozen=True, slots=True)
-class ArtifactConfig:
-    format: str
-    filename: str | None = None
+class Fact:
+    """One architecture fact with its source (a URL, a file and line, or "derived: <rule>")."""
+
+    value: int | bool | None
+    source: str
 
 
 @dataclass(frozen=True, slots=True)
-class ModelVariant:
-    name: str
-    precision: str
-    quantization: str | None
-    artifacts: dict[str, ArtifactConfig]
+class TokenizerRef:
+    hf_id: str
+    revision: str | None
 
 
 @dataclass(frozen=True, slots=True)
-class ModelManifest:
-    model_key: str
-    model_id: str
-    tokenizer_id: str
-    model_revision: str | None
-    revision_policy: str
-    model_parameter_scale: str | None
-    max_model_len: int
-    variants: dict[str, ModelVariant]
-    source_path: Path
+class Artifact:
+    """What one engine family loads for one checkpoint class. Field meanings: brief §2.2, ADR-008,
+    ADR-010."""
 
-
-@dataclass(frozen=True, slots=True)
-class WorkloadConfig:
-    workload_key: str
-    benchmark_type: str
-    seed: int
-    number_of_prompts: int
-    input_length: int
-    output_length: int
-    repetitions: int
-    warmup_runs: int
-    telemetry_interval_ms: int
-    temperature: float | None
-    top_p: float | None
-    ignore_eos: bool | None
-    request_rate: float | None
-    maximum_concurrency: int | None
-    source_path: Path
-
-
-@dataclass(frozen=True, slots=True)
-class ExecutionProfile:
-    profile_name: str
-    backend: str
-    hardware_type: str
-    cpu_isa: str | None
-    cpu_features_required: tuple[str, ...]
-    host: str
-    port: int
-    tensor_parallel_size: int
-    gpu_memory_utilization: float | None
-    vllm_cpu_kvcache_space_gib: int | None
-    vllm_cpu_omp_threads_bind: str | None
-    vllm_cpu_num_reserved_cpu: int | None
-    thread_count: int | None
-    thread_count_batch: int | None
-    cpu_mask: str | None
-    numa_policy: str | None
-    memory_binding: str | None
-    memory_policy: str | None
-    load_mode: str | None
-    memory_type: str | None
-    memory_mode: str | None
-    gpu_layers: int | str | None
-    batch_size: int | None
-    ubatch_size: int | None
-    parallel_slots: int | None
-    source_path: Path
-
-
-@dataclass(frozen=True, slots=True)
-class ExperimentConfig:
-    """Fully resolved run contract consumed by runners and result writers."""
-
-    experiment_name: str
-    backend: str
-    model_id: str
-    model_revision: str | None = None
-    model_revision_policy: str | None = None
-    tokenizer_id: str | None = None
-    model_parameter_scale: str | None = None
-    benchmark_type: str = "offline"
-    dtype: str = "auto"
-    quantization: str | None = None
-    tensor_parallel_size: int = 1
-    seed: int = 0
-    number_of_prompts: int = 1
-    input_length: int = 128
-    output_length: int = 32
-    max_model_len: int | None = None
-    generation_config: str | None = None
-    temperature: float | None = None
-    top_p: float | None = None
-    ignore_eos: bool | None = None
-    request_rate: float | None = None
-    maximum_concurrency: int | None = None
-    gpu_memory_utilization: float | None = None
-    repetitions: int = 1
-    warmup_runs: int = 0
-    telemetry_interval_ms: int = 1000
-    model_key: str | None = None
-    workload_key: str | None = None
-    profile_name: str | None = None
-    provider: str = "native"
-    artifact_variant: str = "f16"
-    artifact_format: str | None = None
-    artifact_path: str | None = None
-    artifact_manifest_path: str | None = None
-    hardware_type: str = "unknown"
-    cpu_isa_target: str | None = None
-    cpu_features_required: tuple[str, ...] = ()
-    vllm_cpu_kvcache_space_gib: int | None = None
-    vllm_cpu_omp_threads_bind: str | None = None
-    vllm_cpu_num_reserved_cpu: int | None = None
-    host: str = "127.0.0.1"
-    port: int = 8000
-    thread_count: int | None = None
-    thread_count_batch: int | None = None
-    cpu_mask: str | None = None
-    numa_policy: str | None = None
-    memory_binding: str | None = None
-    memory_policy: str | None = None
-    load_mode: str | None = None
-    memory_type: str | None = None
-    memory_mode: str | None = None
-    gpu_layers: int | str | None = None
-    batch_size: int | None = None
-    ubatch_size: int | None = None
-    parallel_slots: int | None = None
-
-    @property
-    def tokenizer(self) -> str:
-        return self.tokenizer_id or self.model_id
-
-    @property
-    def resolved_benchmark_type(self) -> str:
-        return self.benchmark_type
+    family: str
+    artifact: str
+    weight_format: str
+    group_size: int | None
+    scale_dtype: str | None
+    scale_storage_dtype: str | None
+    activation_format: str | None
+    lm_head_format: str | None
+    embedding_format: str | None
+    source_repo: str
+    source_revision: str | None
+    base_revision: str | None
+    derived_by: str | None
+    notes: str | None
 
     def to_dict(self) -> dict[str, Any]:
-        data = asdict(self)
-        data["tokenizer_id"] = self.tokenizer
-        data["cpu_features_required"] = list(self.cpu_features_required)
-        return data
+        return {name: getattr(self, name) for name in self.__slots__}
 
 
-def _mapping(value: object, label: str) -> Mapping[str, Any]:
-    if not isinstance(value, Mapping):
-        raise ConfigurationError(f"{label} must be a YAML mapping")
-    return value
+@dataclass(frozen=True, slots=True)
+class ModelConfig:
+    key: str
+    hf_id: str
+    revision: str | None
+    mirror_of: str | None
+    tokenizer: TokenizerRef
+    architecture: dict[str, Fact]
+    checkpoints: dict[str, dict[str, Artifact]]
+    notes: str | None
+    source_path: Path
+    warnings: tuple[str, ...]
+
+    def fact(self, name: str) -> int | bool | None:
+        return self.architecture[name].value
+
+    def artifact(self, checkpoint: str, family: str) -> Artifact:
+        try:
+            return self.checkpoints[checkpoint][family]
+        except KeyError:
+            raise ConfigError(
+                str(self.source_path),
+                f"checkpoints.{checkpoint}.{family}",
+                "no artifact for this engine family",
+            ) from None
 
 
-def _strict(data: Mapping[str, Any], allowed: set[str], label: str) -> None:
-    unknown = sorted(set(data) - allowed)
-    if unknown:
-        raise ConfigurationError(f"unknown {label} field(s): " + ", ".join(unknown))
+@dataclass(frozen=True, slots=True)
+class Pin:
+    """ADR-002: what exactly is built or pulled. `commit` or `image_digest` must be set."""
+
+    repo: str
+    ref: str
+    commit: str | None
+    image: str | None
+    image_digest: str | None
+    source: str
 
 
-def _string(name: str, value: object) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise ConfigurationError(f"{name} must be a non-empty string")
-    return value.strip()
+@dataclass(frozen=True, slots=True)
+class DriverRef:
+    """The driver program (`drivers/README.md`) and its source. `programs` maps checkpoint class ->
+    program name."""
+
+    source: str
+    programs: dict[str, str]
 
 
-def _optional_string(name: str, value: object) -> str | None:
-    if value is None:
-        return None
-    return _string(name, value)
+@dataclass(frozen=True, slots=True)
+class EngineConfig:
+    key: str
+    family: str
+    variant: str
+    patched: bool
+    patches: tuple[str, ...]
+    pin: Pin
+    driver: DriverRef
+    settings: dict[str, Any]
+    env: dict[str, str]
+    notes: str | None
+    source_path: Path
+    warnings: tuple[str, ...]
+
+    def kv_dtype(self, checkpoint: str) -> str:
+        return self.settings["kv_dtype"][checkpoint]
+
+    def describe(self) -> dict[str, Any]:
+        """Provenance block for run.yaml (`engine` section, without build facts)."""
+        return {
+            "key": self.key,
+            "family": self.family,
+            "variant": self.variant,
+            "patched": self.patched,
+            "patches": list(self.patches),
+            "pin": {name: getattr(self.pin, name) for name in Pin.__slots__},
+            "driver": {"source": self.driver.source, "programs": dict(self.driver.programs)},
+            "settings": _plain(self.settings, "", ""),
+            "env": dict(self.env),
+        }
 
 
-def _string_tuple(name: str, value: object) -> tuple[str, ...]:
-    if not isinstance(value, list):
-        raise ConfigurationError(f"{name} must be a YAML list")
-    normalized = tuple(_string(f"{name} item", item).lower() for item in value)
-    if len(set(normalized)) != len(normalized):
-        raise ConfigurationError(f"{name} cannot contain duplicates")
-    return normalized
+def context_cap(input_tokens: int, output_tokens: int) -> int:
+    """ADR-015: the context cap of a shape, `ceil128(input + output)`, identical for every
+    engine."""
+    total = input_tokens + output_tokens
+    return -(-total // CONTEXT_CAP_ALIGN) * CONTEXT_CAP_ALIGN
 
 
-def _integer(name: str, value: object, minimum: int = 1) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
-        raise ConfigurationError(f"{name} must be an integer >= {minimum}")
-    return value
+@dataclass(frozen=True, slots=True)
+class Shape:
+    id: str
+    input_tokens: int
+    output_tokens: int
+    tag: str
+    source: str
+    optional: bool
+    notes: str | None
+
+    @property
+    def context_cap(self) -> int:
+        return context_cap(self.input_tokens, self.output_tokens)
+
+    @property
+    def depth(self) -> int | None:
+        """ADR-014: for `depth` shapes the depth is the prompt length."""
+        return self.input_tokens if self.tag == "depth" else None
+
+    @property
+    def label(self) -> str:
+        return f"{self.input_tokens}x{self.output_tokens}"
 
 
-def _optional_integer(name: str, value: object, minimum: int = 1) -> int | None:
-    return None if value is None else _integer(name, value, minimum)
+@dataclass(frozen=True, slots=True)
+class ManifestRef:
+    """Token-ID manifest (ADR-015). Both fields stay `null` until WP-2.1 builds the manifest."""
+
+    path: str | None
+    sha256: str | None
 
 
-def _positive_number(name: str, value: object, *, maximum: float | None = None) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ConfigurationError(f"{name} must be a positive number")
-    number = float(value)
-    if number <= 0 or not math.isfinite(number) or (maximum is not None and number > maximum):
-        suffix = f" <= {maximum}" if maximum is not None else ""
-        raise ConfigurationError(f"{name} must be a finite number > 0{suffix}")
-    return number
+@dataclass(frozen=True, slots=True)
+class WorkloadSuite:
+    key: str
+    description: str
+    manifest: ManifestRef
+    shapes: tuple[Shape, ...]
+    notes: str | None
+    source_path: Path
+    warnings: tuple[str, ...]
+
+    def shape(self, shape_id: str) -> Shape:
+        for shape in self.shapes:
+            if shape.id == shape_id:
+                return shape
+        raise ConfigError(str(self.source_path), "shapes", f"no shape with id {shape_id!r}")
+
+    def select(self, shape_ids: Iterable[str] | None = None) -> tuple[Shape, ...]:
+        """The named shapes, or every non-optional shape when `shape_ids` is None."""
+        if shape_ids is None:
+            return tuple(shape for shape in self.shapes if not shape.optional)
+        return tuple(self.shape(shape_id) for shape_id in shape_ids)
 
 
-def _read_yaml(path: str | Path, label: str) -> tuple[Path, Mapping[str, Any]]:
-    source = Path(path).expanduser().resolve()
-    if not source.is_file():
-        raise ConfigurationError(f"{label} not found: {source}")
-    try:
-        data = yaml.safe_load(source.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError) as exc:
-        raise ConfigurationError(f"cannot read {source}: {exc}") from exc
-    return source, _mapping(data, label)
+@dataclass(frozen=True, slots=True)
+class PlacementConfig:
+    """A placement treatment. WP-1.3 (`bench.placement`) resolves it into a
+    `bench.types.ResolvedPlacement`."""
+
+    key: str
+    tier: str
+    sockets: int
+    socket: int | None
+    notes: str | None
+    source_path: Path
 
 
-def _schema(data: Mapping[str, Any], label: str) -> None:
-    if str(data.get("schema_version")) != CONFIG_SCHEMA_VERSION:
-        raise ConfigurationError(
-            f"{label} schema_version must be {CONFIG_SCHEMA_VERSION}; legacy experiment "
-            "YAML is no longer accepted"
+@dataclass(frozen=True, slots=True)
+class Protocol:
+    """Measurement protocol (brief §4.2, ADR-013, ADR-016). Defaults are the accepted ADR values."""
+
+    warmup_requests: int = 1
+    measured_requests: int = 6
+    prewarm_seconds: int = 30
+    perf_interval_ms: int = 200
+    perf_cycle: tuple[str, ...] = ("mem", "compute", "none")
+    cv_threshold: float = 0.05
+
+    def perf_group(self, request_index: int) -> str | None:
+        """Perf group of request `request_index` (0-based over warm-up + measured). Warm-ups have
+        none (`None`)."""
+        if request_index < self.warmup_requests:
+            return None
+        return self.perf_cycle[(request_index - self.warmup_requests) % len(self.perf_cycle)]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "warmup_requests": self.warmup_requests,
+            "measured_requests": self.measured_requests,
+            "prewarm_seconds": self.prewarm_seconds,
+            "perf_interval_ms": self.perf_interval_ms,
+            "perf_cycle": list(self.perf_cycle),
+            "cv_threshold": self.cv_threshold,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class SuiteSelection:
+    suite: str
+    shapes: tuple[str, ...] | None
+
+
+@dataclass(frozen=True, slots=True)
+class MatrixBlock:
+    """One cross product: engines x models x checkpoints x placements x (suite, shapes)."""
+
+    engines: tuple[str, ...]
+    models: tuple[str, ...]
+    checkpoints: tuple[str, ...]
+    placements: tuple[str, ...]
+    suites: tuple[SuiteSelection, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class CampaignConfig:
+    key: str
+    tier: str
+    matrix: tuple[MatrixBlock, ...]
+    protocol: Protocol
+    notes: str | None
+    source_path: Path
+    warnings: tuple[str, ...]
+
+
+ConfigObject = ModelConfig | EngineConfig | WorkloadSuite | PlacementConfig | CampaignConfig
+
+
+# --------------------------------------------------------------------------------------------------
+# Parsers
+# --------------------------------------------------------------------------------------------------
+
+_HEADER = ("schema_version", "kind", "key", "notes")
+
+
+def _header(fields: _Fields, kind: str, stem: str) -> str:
+    version = fields.req("schema_version", lambda v, s, p: v)
+    if version != SCHEMA_VERSION:
+        raise fields.error(
+            "schema_version", f'must be the string "{SCHEMA_VERSION}", got {version!r}'
         )
+    fields.req("kind", _enum((kind,)))
+    key = fields.req("key", _key)
+    if key != stem:
+        raise fields.error("key", f"must equal the file name stem {stem!r}, got {key!r}")
+    return key
 
 
-def load_model_manifest(path: str | Path) -> ModelManifest:
-    source, data = _read_yaml(path, "model manifest")
-    _schema(data, "model manifest")
-    _strict(
-        data,
-        {
-            "schema_version",
-            "model_key",
-            "model_id",
-            "tokenizer_id",
-            "model_revision",
-            "revision_policy",
-            "model_parameter_scale",
-            "max_model_len",
-            "variants",
-        },
-        "model manifest",
-    )
-    variants_data = _mapping(data.get("variants"), "variants")
-    variants: dict[str, ModelVariant] = {}
-    for raw_name, raw_variant in variants_data.items():
-        name = _string("variant name", raw_name)
-        variant = _mapping(raw_variant, f"variant {name}")
-        _strict(variant, {"precision", "quantization", "artifacts"}, f"variant {name}")
-        artifact_data = _mapping(variant.get("artifacts"), f"variant {name} artifacts")
-        artifacts: dict[str, ArtifactConfig] = {}
-        for raw_backend, raw_artifact in artifact_data.items():
-            backend = _string("artifact backend", raw_backend)
-            if backend not in BACKENDS:
-                raise ConfigurationError(f"unsupported artifact backend: {backend}")
-            artifact = _mapping(raw_artifact, f"{name}/{backend} artifact")
-            _strict(artifact, {"format", "filename"}, f"{name}/{backend} artifact")
-            filename = _optional_string("filename", artifact.get("filename"))
-            artifact_format = _string("format", artifact.get("format"))
-            if artifact_format == "gguf" and filename is None:
-                raise ConfigurationError(f"{name}/{backend} GGUF artifact requires filename")
-            artifacts[backend] = ArtifactConfig(artifact_format, filename)
-        if not artifacts:
-            raise ConfigurationError(f"variant {name} must support at least one backend")
-        variants[name] = ModelVariant(
-            name=name,
-            precision=_string("precision", variant.get("precision")),
-            quantization=_optional_string("quantization", variant.get("quantization")),
-            artifacts=artifacts,
-        )
-    if not variants:
-        raise ConfigurationError("model manifest requires at least one variant")
-    model_id = _string("model_id", data.get("model_id"))
-    revision_policy = _string("revision_policy", data.get("revision_policy"))
-    if revision_policy not in {"pinned", "resolve-and-record"}:
-        raise ConfigurationError("revision_policy must be pinned or resolve-and-record")
-    model_revision = _optional_string("model_revision", data.get("model_revision"))
-    if revision_policy == "pinned" and model_revision is None:
-        raise ConfigurationError("pinned revision_policy requires model_revision")
-    return ModelManifest(
-        model_key=_string("model_key", data.get("model_key")),
-        model_id=model_id,
-        tokenizer_id=_optional_string("tokenizer_id", data.get("tokenizer_id")) or model_id,
-        model_revision=model_revision,
-        revision_policy=revision_policy,
-        model_parameter_scale=_optional_string(
-            "model_parameter_scale", data.get("model_parameter_scale")
-        ),
-        max_model_len=_integer("max_model_len", data.get("max_model_len")),
-        variants=variants,
-        source_path=source,
-    )
+def _fact(value: Any, source: str, path: str, *, boolean: bool) -> Fact:
+    fields = _Fields(value, path, source, ("value", "source"))
+    check: Check[Any] = _bool if boolean else _int(1)
+    return Fact(value=fields.req("value", _nullable(check)), source=fields.req("source", _str))
 
 
-def load_workload(path: str | Path) -> WorkloadConfig:
-    source, data = _read_yaml(path, "workload")
-    _schema(data, "workload")
-    _strict(
-        data,
-        {
-            "schema_version",
-            "workload_key",
-            "benchmark_type",
-            "seed",
-            "number_of_prompts",
-            "input_length",
-            "output_length",
-            "repetitions",
-            "warmup_runs",
-            "telemetry_interval_ms",
-            "temperature",
-            "top_p",
-            "ignore_eos",
-            "request_rate",
-            "maximum_concurrency",
-        },
-        "workload",
+_ARTIFACT_FIELDS = (
+    "artifact",
+    "weight_format",
+    "group_size",
+    "scale_dtype",
+    "scale_storage_dtype",
+    "activation_format",
+    "lm_head_format",
+    "embedding_format",
+    "source_repo",
+    "source_revision",
+    "base_revision",
+    "derived_by",
+    "notes",
+)
+
+
+def _artifact(
+    fields: _Fields, family: str, model_hf_id: str, model_revision: str | None, warnings: list[str]
+) -> Artifact:
+    nullable_str = _nullable(_str)
+    artifact = Artifact(
+        family=family,
+        artifact=fields.req("artifact", _enum(ARTIFACT_KINDS)),
+        weight_format=fields.req("weight_format", _str),
+        group_size=fields.req("group_size", _nullable(_int(1))),
+        scale_dtype=fields.req("scale_dtype", nullable_str),
+        scale_storage_dtype=fields.opt("scale_storage_dtype", nullable_str, None),
+        activation_format=fields.req("activation_format", nullable_str),
+        lm_head_format=fields.req("lm_head_format", nullable_str),
+        embedding_format=fields.opt("embedding_format", nullable_str, None),
+        source_repo=fields.req("source_repo", _str),
+        source_revision=fields.req("source_revision", nullable_str),
+        base_revision=fields.opt("base_revision", nullable_str, None),
+        derived_by=fields.opt("derived_by", nullable_str, None),
+        notes=_notes(fields),
     )
-    benchmark_type = _string("benchmark_type", data.get("benchmark_type"))
-    if benchmark_type not in BENCHMARK_TYPES:
-        raise ConfigurationError(f"benchmark_type must be one of {', '.join(BENCHMARK_TYPES)}")
-    temperature = data.get("temperature")
-    if temperature is not None:
-        if isinstance(temperature, bool) or not isinstance(temperature, (int, float)):
-            raise ConfigurationError("temperature must be null or a non-negative number")
-        temperature = float(temperature)
-        if temperature < 0 or not math.isfinite(temperature):
-            raise ConfigurationError("temperature must be null or a non-negative finite number")
-    top_p = data.get("top_p")
-    if top_p is not None:
-        top_p = _positive_number("top_p", top_p, maximum=1.0)
-    ignore_eos = data.get("ignore_eos")
-    if ignore_eos is not None and not isinstance(ignore_eos, bool):
-        raise ConfigurationError("ignore_eos must be null or a boolean")
-    request_rate = data.get("request_rate")
-    if request_rate is not None:
-        request_rate = _positive_number("request_rate", request_rate)
-    maximum_concurrency = _optional_integer(
-        "maximum_concurrency", data.get("maximum_concurrency")
-    )
-    if benchmark_type == "offline":
-        if any(
-            value is not None
-            for value in (temperature, top_p, ignore_eos, request_rate, maximum_concurrency)
-        ):
-            raise ConfigurationError("offline workloads require API generation controls to be null")
+    if artifact.source_repo == model_hf_id:
+        # Derived from the model's own snapshot: same revision, no separate base.
+        if artifact.source_revision != model_revision:
+            raise fields.error(
+                "source_revision", f"must equal the model revision {model_revision!r}"
+            )
+        if artifact.base_revision is not None:
+            raise fields.error(
+                "base_revision", "only for artifacts from another repository (ADR-008)"
+            )
     else:
-        missing = [
-            name
-            for name, value in (
-                ("temperature", temperature),
-                ("top_p", top_p),
-                ("ignore_eos", ignore_eos),
-                ("maximum_concurrency", maximum_concurrency),
+        if "base_revision" not in fields.data:
+            raise fields.error(
+                "base_revision",
+                "required when source_repo differs from the model's hf_id (ADR-008); "
+                "use `unstated` if unknown",
             )
-            if value is None
-        ]
-        if benchmark_type == "serving" and request_rate is None:
-            missing.append("request_rate")
-        if missing:
-            raise ConfigurationError(
-                f"{benchmark_type} workload requires: " + ", ".join(missing)
+        if artifact.source_revision is None:
+            _warn(warnings, fields.source, f"{fields.path}.source_revision is null: not pinned yet")
+    return artifact
+
+
+def _parse_model(fields: _Fields, stem: str) -> ModelConfig:
+    key = _header(fields, "model", stem)
+    warnings: list[str] = []
+    hf_id = fields.req("hf_id", _str)
+    revision = fields.req("revision", _nullable(_str))
+    if revision is None:
+        _warn(
+            warnings,
+            fields.source,
+            "revision is null: resolved at the first `bench prepare` and recorded (ADR-008)",
+        )
+    tok = fields.child("tokenizer", ("hf_id", "revision"))
+    assert tok is not None
+    tokenizer = TokenizerRef(
+        hf_id=tok.req("hf_id", _str), revision=tok.req("revision", _nullable(_str))
+    )
+    arch_fields = fields.child("architecture", ARCHITECTURE_FIELDS)
+    assert arch_fields is not None
+    architecture = {
+        name: arch_fields.req(
+            name, lambda v, s, p, n=name: _fact(v, s, p, boolean=(n == "tied_embeddings"))
+        )
+        for name in ARCHITECTURE_FIELDS
+    }
+    for name, fact in architecture.items():
+        if fact.value is None:
+            _warn(warnings, fields.source, f"architecture.{name} is null: not known")
+    ck = fields.child("checkpoints", CHECKPOINT_CLASSES)
+    assert ck is not None
+    checkpoints: dict[str, dict[str, Artifact]] = {}
+    for checkpoint in CHECKPOINT_CLASSES:
+        per_class = ck.child(checkpoint, ENGINE_FAMILIES)
+        assert per_class is not None
+        checkpoints[checkpoint] = {}
+        for family in ENGINE_FAMILIES:
+            art = per_class.child(family, _ARTIFACT_FIELDS)
+            assert art is not None
+            checkpoints[checkpoint][family] = _artifact(art, family, hf_id, revision, warnings)
+    return ModelConfig(
+        key=key,
+        hf_id=hf_id,
+        revision=revision,
+        mirror_of=fields.opt("mirror_of", _nullable(_str), None),
+        tokenizer=tokenizer,
+        architecture=architecture,
+        checkpoints=checkpoints,
+        notes=_notes(fields),
+        source_path=Path(fields.source),
+        warnings=tuple(warnings),
+    )
+
+
+def _kv_policy(family: str) -> Check[dict[str, str]]:
+    def check(value: Any, source: str, path: str) -> dict[str, str]:
+        fields = _Fields(value, path, source, CHECKPOINT_CLASSES)
+        policy = {name: fields.req(name, _enum(KV_DTYPES)) for name in CHECKPOINT_CLASSES}
+        # ADR-009: FP32 cells use F32 KV in every engine; TinyLlama.c has only an F32 KV cache.
+        if policy["fp32"] != "f32":
+            raise ConfigError(
+                source, _join(path, "fp32"), "must be f32 (ADR-009: matched F32 KV in FP32 cells)"
             )
-        if ignore_eos is not True:
-            raise ConfigurationError("API workloads require ignore_eos: true")
-    input_length = _integer("input_length", data.get("input_length"))
-    output_length = _integer("output_length", data.get("output_length"))
-    return WorkloadConfig(
-        workload_key=_string("workload_key", data.get("workload_key")),
-        benchmark_type=benchmark_type,
-        seed=_integer("seed", data.get("seed", 0), 0),
-        number_of_prompts=_integer("number_of_prompts", data.get("number_of_prompts")),
-        input_length=input_length,
-        output_length=output_length,
-        repetitions=_integer("repetitions", data.get("repetitions", 1)),
-        warmup_runs=_integer("warmup_runs", data.get("warmup_runs", 0), 0),
-        telemetry_interval_ms=_integer(
-            "telemetry_interval_ms", data.get("telemetry_interval_ms", 1000)
-        ),
-        temperature=temperature,
-        top_p=top_p,
-        ignore_eos=ignore_eos,
-        request_rate=request_rate,
-        maximum_concurrency=maximum_concurrency,
-        source_path=source,
-    )
-
-
-def load_execution_profile(path: str | Path) -> ExecutionProfile:
-    source, data = _read_yaml(path, "execution profile")
-    _schema(data, "execution profile")
-    _strict(
-        data,
-        {
-            "schema_version",
-            "profile_name",
-            "backend",
-            "hardware_type",
-            "cpu_isa",
-            "cpu_features_required",
-            "host",
-            "port",
-            "tensor_parallel_size",
-            "gpu_memory_utilization",
-            "vllm_cpu_kvcache_space_gib",
-            "vllm_cpu_omp_threads_bind",
-            "vllm_cpu_num_reserved_cpu",
-            "thread_count",
-            "thread_count_batch",
-            "cpu_mask",
-            "numa_policy",
-            "memory_binding",
-            "memory_policy",
-            "load_mode",
-            "memory_type",
-            "memory_mode",
-            "gpu_layers",
-            "batch_size",
-            "ubatch_size",
-            "parallel_slots",
-        },
-        "execution profile",
-    )
-    backend = _string("backend", data.get("backend"))
-    if backend not in BACKENDS:
-        raise ConfigurationError(f"backend must be one of {', '.join(BACKENDS)}")
-    hardware = _string("hardware_type", data.get("hardware_type"))
-    if hardware not in {"cpu", "gpu", "hybrid"}:
-        raise ConfigurationError("hardware_type must be cpu, gpu, or hybrid")
-    cpu_isa = _optional_string("cpu_isa", data.get("cpu_isa"))
-    if cpu_isa is not None:
-        cpu_isa = cpu_isa.lower()
-        if cpu_isa not in CPU_ISA_TARGETS:
-            raise ConfigurationError(
-                f"cpu_isa must be one of {', '.join(CPU_ISA_TARGETS)} or null"
+        if family == "tinyllama" and policy["q8"] != "f32":
+            raise ConfigError(
+                source, _join(path, "q8"), "must be f32 (TinyLlama.c has only an F32 KV cache)"
             )
-    cpu_features_required = _string_tuple(
-        "cpu_features_required", data.get("cpu_features_required", [])
-    )
-    gpu_memory = data.get("gpu_memory_utilization")
-    if gpu_memory is not None:
-        gpu_memory = _positive_number("gpu_memory_utilization", gpu_memory, maximum=1.0)
-    gpu_layers = data.get("gpu_layers")
-    if gpu_layers != "all" and gpu_layers is not None:
-        gpu_layers = _integer("gpu_layers", gpu_layers, 0)
-    memory_mode = _optional_string("memory_mode", data.get("memory_mode"))
-    if memory_mode is not None:
-        memory_mode = memory_mode.lower()
-    profile = ExecutionProfile(
-        profile_name=_string("profile_name", data.get("profile_name")),
-        backend=backend,
-        hardware_type=hardware,
-        cpu_isa=cpu_isa,
-        cpu_features_required=cpu_features_required,
-        host=_string("host", data.get("host", "127.0.0.1")),
-        port=_integer("port", data.get("port", 8000)),
-        tensor_parallel_size=_integer(
-            "tensor_parallel_size", data.get("tensor_parallel_size", 1)
-        ),
-        gpu_memory_utilization=gpu_memory,
-        vllm_cpu_kvcache_space_gib=_optional_integer(
-            "vllm_cpu_kvcache_space_gib", data.get("vllm_cpu_kvcache_space_gib")
-        ),
-        vllm_cpu_omp_threads_bind=_optional_string(
-            "vllm_cpu_omp_threads_bind", data.get("vllm_cpu_omp_threads_bind")
-        ),
-        vllm_cpu_num_reserved_cpu=_optional_integer(
-            "vllm_cpu_num_reserved_cpu",
-            data.get("vllm_cpu_num_reserved_cpu"),
-            0,
-        ),
-        thread_count=_optional_integer("thread_count", data.get("thread_count")),
-        thread_count_batch=_optional_integer(
-            "thread_count_batch", data.get("thread_count_batch")
-        ),
-        cpu_mask=_optional_string("cpu_mask", data.get("cpu_mask")),
-        numa_policy=_optional_string("numa_policy", data.get("numa_policy")),
-        memory_binding=_optional_string("memory_binding", data.get("memory_binding")),
-        memory_policy=_optional_string("memory_policy", data.get("memory_policy")),
-        load_mode=_optional_string("load_mode", data.get("load_mode")),
-        memory_type=_optional_string("memory_type", data.get("memory_type")),
-        memory_mode=memory_mode,
-        gpu_layers=gpu_layers,
-        batch_size=_optional_integer("batch_size", data.get("batch_size")),
-        ubatch_size=_optional_integer("ubatch_size", data.get("ubatch_size")),
-        parallel_slots=_optional_integer("parallel_slots", data.get("parallel_slots")),
-        source_path=source,
-    )
-    # memory_binding is deliberately absent here: it is an OS-level NUMA policy that
-    # the providers apply around any backend (numactl --membind, or --cpuset-mems for
-    # Docker), not a llama.cpp argv control. GPU profiles reject it further down.
-    if backend == "vllm" and any(
-        value is not None
-        for value in (
-            profile.thread_count,
-            profile.thread_count_batch,
-            profile.cpu_mask,
-            profile.numa_policy,
-            profile.gpu_layers,
-            profile.batch_size,
-            profile.ubatch_size,
-            profile.parallel_slots,
-        )
-    ):
-        raise ConfigurationError("vLLM profiles cannot contain llama.cpp execution controls")
-    if backend == "vllm" and hardware == "hybrid":
-        raise ConfigurationError("vLLM profiles support hardware_type: cpu or gpu")
-    vllm_cpu_controls = (
-        profile.vllm_cpu_kvcache_space_gib,
-        profile.vllm_cpu_omp_threads_bind,
-        profile.vllm_cpu_num_reserved_cpu,
-    )
-    if (backend, hardware) != ("vllm", "cpu") and any(
-        value is not None for value in vllm_cpu_controls
-    ):
-        raise ConfigurationError("vLLM CPU controls require a vLLM CPU profile")
-    if backend == "vllm" and hardware == "cpu" and any(
-        value is None for value in vllm_cpu_controls
-    ):
-        raise ConfigurationError(
-            "vLLM CPU profiles require explicit KV-cache, OpenMP binding, "
-            "and reserved-core controls"
-        )
-    if backend == "vllm" and hardware == "cpu" and gpu_memory is not None:
-        raise ConfigurationError("vLLM CPU profiles cannot set gpu_memory_utilization")
-    if hardware == "cpu" and cpu_isa is None:
-        raise ConfigurationError("CPU profiles require an explicit cpu_isa target")
-    if hardware == "gpu" and (cpu_isa is not None or cpu_features_required):
-        raise ConfigurationError("GPU profiles cannot require a CPU ISA target or features")
-    if hardware == "gpu" and any(
-        value is not None
-        for value in (profile.memory_binding, profile.memory_type, profile.memory_mode)
-    ):
-        raise ConfigurationError("GPU profiles cannot contain CPU memory controls")
-    if backend == "llamacpp" and hardware == "cpu" and gpu_layers not in (None, 0):
-        raise ConfigurationError("CPU llama.cpp profiles require gpu_layers: 0")
-    if hardware == "cpu" and (profile.memory_type is None or profile.memory_mode is None):
-        raise ConfigurationError("CPU profiles require explicit memory_type and memory_mode")
-    if profile.memory_mode is not None and profile.memory_mode not in MEMORY_MODES:
-        raise ConfigurationError(f"memory_mode must be one of {', '.join(MEMORY_MODES)} or null")
-    memory_type = (profile.memory_type or "").lower()
-    if profile.memory_mode == "cache" and "hbm" not in memory_type:
-        raise ConfigurationError("cache mode requires an HBM memory_type")
-    if profile.memory_mode == "flat" and not any(
-        tier in memory_type for tier in ("hbm", "ddr")
-    ):
-        raise ConfigurationError("flat mode requires an HBM or DDR memory_type")
-    if (
-        profile.memory_mode == "flat"
-        and memory_type
-        and ("hbm" in memory_type) != ("ddr" in memory_type)
-        and profile.memory_binding is None
-    ):
-        raise ConfigurationError(
-            "flat mode with a single memory tier requires an explicit memory_binding"
-        )
-    if profile.memory_policy is not None and profile.memory_policy not in MEMORY_POLICIES:
-        raise ConfigurationError(
-            f"memory_policy must be one of {', '.join(MEMORY_POLICIES)} or null"
-        )
-    if profile.load_mode is not None:
-        if backend != "llamacpp":
-            raise ConfigurationError("load_mode is a llama.cpp control")
-        if profile.load_mode not in LOAD_MODES:
-            raise ConfigurationError(f"load_mode must be one of {', '.join(LOAD_MODES)} or null")
-    if backend == "llamacpp" and hardware in {"gpu", "hybrid"} and gpu_layers in (None, 0):
-        raise ConfigurationError("GPU/hybrid llama.cpp profiles require non-zero gpu_layers")
-    return profile
+        return policy
+
+    return check
 
 
-def resolve_experiment(
-    model: ModelManifest,
-    workload: WorkloadConfig,
-    profile: ExecutionProfile,
-    *,
-    provider: str,
-    variant: str,
-    artifact_root: str | Path | None = None,
-) -> ExperimentConfig:
-    if provider not in PROVIDERS:
-        raise ConfigurationError(f"provider must be one of {', '.join(PROVIDERS)}")
-    if variant not in model.variants:
-        raise ConfigurationError(
-            f"unknown model variant {variant!r}; choose: {', '.join(sorted(model.variants))}"
+def _const(expected: Any, why: str) -> Check[Any]:
+    def check(value: Any, source: str, path: str) -> Any:
+        if value != expected or type(value) is not type(expected):
+            raise ConfigError(source, path, f"must be {expected!r} ({why})")
+        return value
+
+    return check
+
+
+def _vllm_dtype(value: Any, source: str, path: str) -> dict[str, str]:
+    fields = _Fields(value, path, source, CHECKPOINT_CLASSES)
+    dtypes = {
+        name: fields.req(name, _enum(("float32", "bfloat16", "auto")))
+        for name in CHECKPOINT_CLASSES
+    }
+    if dtypes["fp32"] != "float32":
+        raise ConfigError(source, _join(path, "fp32"), "must be float32 (ADR-009)")
+    return dtypes
+
+
+# Known settings per family. Known keys are type-checked; unknown keys are kept verbatim and
+# reported as warnings.
+_COMMON_SETTINGS: dict[str, tuple[bool, Callable[[str], Check[Any]]]] = {
+    "kv_dtype": (True, _kv_policy),
+    "prefill_batch": (True, lambda family: _nullable(_int(1))),
+    "thread_policy": (True, lambda family: _enum(THREAD_POLICIES)),
+}
+_FAMILY_SETTINGS: dict[str, dict[str, tuple[bool, Check[Any]]]] = {
+    "llamacpp": {
+        "flash_attention": (True, _enum(("on", "off", "auto"))),
+        "load_mode": (True, _enum(("auto", "none", "mmap", "mlock", "mmap+mlock", "dio"))),
+        "prefill_ubatch": (True, _nullable(_int(1))),
+        "repack": (True, _bool),
+    },
+    "vllm": {
+        "mode": (True, _enum(("in-process", "server"))),
+        "dtype": (True, _vllm_dtype),
+        "prefix_caching": (True, _const(False, "brief §4.1: prefix caching off")),
+        "max_num_seqs": (True, _const(1, "brief §4.1: one request in flight")),
+        "kv_cache_bytes": (True, _nullable(_int(1))),
+        "tensor_parallel": (True, _enum(("one-rank-per-socket",))),
+    },
+    "tinyllama": {
+        "kernels": (True, _enum(("auto", "scalar", "avx512", "amx"))),
+        "placement_strict": (True, _bool),
+    },
+}
+
+
+def _settings(
+    value: Any, source: str, path: str, family: str, warnings: list[str]
+) -> dict[str, Any]:
+    if not isinstance(value, Mapping):
+        raise ConfigError(source, path, "must be a mapping")
+    known: dict[str, tuple[bool, Check[Any]]] = {
+        name: (required, factory(family)) for name, (required, factory) in _COMMON_SETTINGS.items()
+    }
+    known.update(_FAMILY_SETTINGS[family])
+    result: dict[str, Any] = {}
+    for name, (required, check) in known.items():
+        if name not in value:
+            if required:
+                raise ConfigError(
+                    source, _join(path, name), f"missing required setting for {family}"
+                )
+            continue
+        result[name] = check(value[name], source, _join(path, name))
+    for name in value:
+        if name not in known:
+            result[name] = _plain(value[name], source, _join(path, name))
+            _warn(
+                warnings,
+                source,
+                f"{_join(path, name)} is not a known {family} setting: recorded unchecked",
+            )
+    return result
+
+
+def _parse_engine(fields: _Fields, stem: str) -> EngineConfig:
+    key = _header(fields, "engine", stem)
+    warnings: list[str] = []
+    family = fields.req("family", _enum(ENGINE_FAMILIES))
+    variant = fields.req("variant", _key)
+    patched = fields.req("patched", _bool)
+    patches = fields.req("patches", _list(_str, unique=True))
+    if patched != bool(patches):
+        raise fields.error("patches", "must be non-empty exactly when patched is true")
+    if patched == (variant == "stock"):
+        raise fields.error(
+            "variant", "is `stock` exactly when patched is false (ADR-007: patched is never stock)"
         )
-    selected = model.variants[variant]
-    if profile.backend not in selected.artifacts:
-        raise ConfigurationError(
-            f"model variant {variant!r} does not support backend {profile.backend!r}"
-        )
-    artifact = selected.artifacts[profile.backend]
-    artifact_path: str | None = None
-    effective_revision = model.model_revision
-    root: Path | None = None
-    artifact_manifest_path: str | None = None
-    root_value = artifact_root or os.environ.get("MODEL_ARTIFACT_ROOT")
-    if root_value:
-        root = Path(root_value).expanduser()
-        if not root.is_absolute():
-            raise ConfigurationError("MODEL_ARTIFACT_ROOT must be an absolute path")
-        manifest_path = root / model.model_key / "artifact-manifest.json"
-        artifact_manifest_path = str(manifest_path.resolve())
-        if manifest_path.is_file():
-            try:
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError) as exc:
-                raise ConfigurationError(f"cannot read artifact manifest: {manifest_path}") from exc
-            if manifest.get("model_id") != model.model_id:
-                raise ConfigurationError("artifact manifest model_id does not match model manifest")
-            recorded_revision = manifest.get("resolved_revision")
-            if isinstance(recorded_revision, str) and recorded_revision:
-                if model.model_revision and model.model_revision != recorded_revision:
-                    raise ConfigurationError(
-                        "artifact manifest revision does not match pinned model_revision"
-                    )
-                effective_revision = recorded_revision
-    if artifact.filename:
-        if root is not None:
-            artifact_path = str((root / model.model_key / artifact.filename).resolve())
-        else:
-            artifact_path = artifact.filename
-    if model.max_model_len < workload.input_length + workload.output_length:
-        raise ConfigurationError(
-            "model max_model_len must be at least workload input_length + output_length"
-        )
-    api_workload = workload.benchmark_type in {"smoke", "serving"}
-    return ExperimentConfig(
-        experiment_name=(
-            f"{model.model_key}-{workload.workload_key}-{profile.profile_name}-{variant}"
+    pin_fields = fields.child("pin", ("repo", "ref", "commit", "image", "image_digest", "source"))
+    assert pin_fields is not None
+    pin = Pin(
+        repo=pin_fields.req("repo", _str),
+        ref=pin_fields.req("ref", _str),
+        commit=pin_fields.req(
+            "commit", _nullable(_pattern(_COMMIT, "a 40-character lowercase commit hash"))
         ),
-        backend=profile.backend,
-        model_id=model.model_id,
-        model_revision=effective_revision,
-        model_revision_policy=model.revision_policy,
-        tokenizer_id=model.tokenizer_id,
-        model_parameter_scale=model.model_parameter_scale,
-        benchmark_type=workload.benchmark_type,
-        dtype=selected.precision,
-        quantization=selected.quantization,
-        tensor_parallel_size=profile.tensor_parallel_size,
-        seed=workload.seed,
-        number_of_prompts=workload.number_of_prompts,
-        input_length=workload.input_length,
-        output_length=workload.output_length,
-        max_model_len=model.max_model_len,
-        generation_config="controlled" if api_workload else None,
-        temperature=workload.temperature,
-        top_p=workload.top_p,
-        ignore_eos=workload.ignore_eos,
-        request_rate=workload.request_rate,
-        maximum_concurrency=workload.maximum_concurrency,
-        gpu_memory_utilization=profile.gpu_memory_utilization,
-        repetitions=workload.repetitions,
-        warmup_runs=workload.warmup_runs,
-        telemetry_interval_ms=workload.telemetry_interval_ms,
-        model_key=model.model_key,
-        workload_key=workload.workload_key,
-        profile_name=profile.profile_name,
-        provider=provider,
-        artifact_variant=variant,
-        artifact_format=artifact.format,
-        artifact_path=artifact_path,
-        artifact_manifest_path=artifact_manifest_path,
-        hardware_type=profile.hardware_type,
-        cpu_isa_target=profile.cpu_isa,
-        cpu_features_required=profile.cpu_features_required,
-        vllm_cpu_kvcache_space_gib=profile.vllm_cpu_kvcache_space_gib,
-        vllm_cpu_omp_threads_bind=profile.vllm_cpu_omp_threads_bind,
-        vllm_cpu_num_reserved_cpu=profile.vllm_cpu_num_reserved_cpu,
-        host=profile.host,
-        port=profile.port,
-        thread_count=profile.thread_count,
-        thread_count_batch=profile.thread_count_batch,
-        cpu_mask=profile.cpu_mask,
-        numa_policy=profile.numa_policy,
-        memory_binding=profile.memory_binding,
-        memory_policy=profile.memory_policy,
-        load_mode=profile.load_mode,
-        memory_type=profile.memory_type,
-        memory_mode=profile.memory_mode,
-        gpu_layers=profile.gpu_layers,
-        batch_size=profile.batch_size,
-        ubatch_size=profile.ubatch_size,
-        parallel_slots=profile.parallel_slots,
+        image=pin_fields.req("image", _nullable(_str)),
+        image_digest=pin_fields.req(
+            "image_digest", _nullable(_pattern(_DIGEST, "sha256:<64 hex>"))
+        ),
+        source=pin_fields.req("source", _str),
     )
-
-
-def load_composed_experiment(
-    model_path: str | Path,
-    workload_path: str | Path,
-    profile_path: str | Path,
-    *,
-    provider: str,
-    variant: str,
-    artifact_root: str | Path | None = None,
-) -> ExperimentConfig:
-    return resolve_experiment(
-        load_model_manifest(model_path),
-        load_workload(workload_path),
-        load_execution_profile(profile_path),
-        provider=provider,
+    if pin.commit is None and pin.image_digest is None:
+        raise pin_fields.error("commit", "commit or image_digest must be set (ADR-002)")
+    if (pin.image is None) != (pin.image_digest is None):
+        raise pin_fields.error("image_digest", "image and image_digest are set together")
+    drv = fields.child("driver", ("source", "programs"))
+    assert drv is not None
+    prog = drv.child("programs", CHECKPOINT_CLASSES)
+    assert prog is not None
+    driver = DriverRef(
+        source=drv.req("source", _str),
+        programs={name: prog.req(name, _str) for name in CHECKPOINT_CLASSES},
+    )
+    settings = fields.req("settings", lambda v, s, p: _settings(v, s, p, family, warnings))
+    env = fields.req("env", _str_map)
+    for name in _FORBIDDEN_ENV["*"] + _FORBIDDEN_ENV.get(family, ()):
+        if name in env:
+            raise ConfigError(fields.source, f"env.{name}", "must not be set in an engine config")
+    return EngineConfig(
+        key=key,
+        family=family,
         variant=variant,
-        artifact_root=artifact_root,
+        patched=patched,
+        patches=patches,
+        pin=pin,
+        driver=driver,
+        settings=settings,
+        env=env,
+        notes=_notes(fields),
+        source_path=Path(fields.source),
+        warnings=tuple(warnings),
     )
 
 
-def config_from_mapping(data: Mapping[str, Any]) -> ExperimentConfig:
-    """Build a resolved config for internal/tests; file-based legacy loading is removed."""
+def _shape(value: Any, source: str, path: str) -> Shape:
+    fields = _Fields(
+        value,
+        path,
+        source,
+        (
+            "id",
+            "input_tokens",
+            "output_tokens",
+            "tag",
+            "source",
+            "optional",
+            "notes",
+            "context_cap",
+        ),
+    )
+    if "context_cap" in fields.data:
+        raise fields.error(
+            "context_cap", "is computed as ceil128(input + output) (ADR-015), never written"
+        )
+    return Shape(
+        id=fields.req("id", _key),
+        input_tokens=fields.req("input_tokens", _int(1)),
+        output_tokens=fields.req("output_tokens", _int(1)),
+        tag=fields.req("tag", _enum(SHAPE_TAGS)),
+        source=fields.req("source", _str),
+        optional=fields.opt("optional", _bool, False),
+        notes=_notes(fields),
+    )
 
+
+def _parse_workload(fields: _Fields, stem: str) -> WorkloadSuite:
+    key = _header(fields, "workload", stem)
+    warnings: list[str] = []
+    man = fields.child("manifest", ("path", "sha256"))
+    assert man is not None
+    manifest = ManifestRef(
+        path=man.req("path", _nullable(_str)),
+        sha256=man.req("sha256", _nullable(_pattern(_SHA256, "64 lowercase hex characters"))),
+    )
+    if manifest.path is None or manifest.sha256 is None:
+        _warn(
+            warnings,
+            fields.source,
+            "manifest path or sha256 is null: token-ID manifest not built yet (WP-2.1)",
+        )
+    shapes = fields.req("shapes", _list(_shape, min_items=1))
+    seen_ids: set[str] = set()
+    seen_lengths: set[tuple[int, int]] = set()
+    for index, shape in enumerate(shapes):
+        if shape.id in seen_ids:
+            raise ConfigError(
+                fields.source, f"shapes[{index}].id", f"duplicate shape id {shape.id!r}"
+            )
+        if (shape.input_tokens, shape.output_tokens) in seen_lengths:
+            raise ConfigError(
+                fields.source,
+                f"shapes[{index}]",
+                f"duplicate shape {shape.label} (run ids collide)",
+            )
+        seen_ids.add(shape.id)
+        seen_lengths.add((shape.input_tokens, shape.output_tokens))
+    return WorkloadSuite(
+        key=key,
+        description=fields.req("description", _str),
+        manifest=manifest,
+        shapes=shapes,
+        notes=_notes(fields),
+        source_path=Path(fields.source),
+        warnings=tuple(warnings),
+    )
+
+
+def _parse_placement(fields: _Fields, stem: str) -> PlacementConfig:
+    key = _header(fields, "placement", stem)
+    sockets = fields.req("sockets", _enum((1, 2)))
+    socket = fields.opt("socket", _int(0), None)
+    if sockets == 2 and socket is not None:
+        raise fields.error("socket", "only valid with sockets: 1")
+    if sockets == 1 and socket is None:
+        socket = 0
+    return PlacementConfig(
+        key=key,
+        tier=fields.req("tier", _enum(TIERS)),
+        sockets=sockets,
+        socket=socket,
+        notes=_notes(fields),
+        source_path=Path(fields.source),
+    )
+
+
+def _protocol(value: Any, source: str, path: str) -> Protocol:
+    names = (
+        "warmup_requests",
+        "measured_requests",
+        "prewarm_seconds",
+        "perf_interval_ms",
+        "perf_cycle",
+        "cv_threshold",
+    )
+    fields = _Fields(value, path, source, names)
+    return Protocol(
+        warmup_requests=fields.req("warmup_requests", _int(0)),
+        measured_requests=fields.req("measured_requests", _int(1)),
+        prewarm_seconds=fields.req("prewarm_seconds", _int(0)),
+        perf_interval_ms=fields.req("perf_interval_ms", _int(1)),
+        perf_cycle=fields.req("perf_cycle", _list(_enum(PERF_GROUPS), min_items=1)),
+        cv_threshold=fields.req("cv_threshold", _number(0.0, 1.0)),
+    )
+
+
+def _suite_selection(value: Any, source: str, path: str) -> SuiteSelection:
+    fields = _Fields(value, path, source, ("suite", "shapes"))
+    return SuiteSelection(
+        suite=fields.req("suite", _key),
+        shapes=fields.opt("shapes", _nullable(_list(_key, min_items=1, unique=True)), None),
+    )
+
+
+def _matrix_block(value: Any, source: str, path: str) -> MatrixBlock:
+    fields = _Fields(
+        value, path, source, ("engines", "models", "checkpoints", "placements", "suites")
+    )
+    keys = _list(_key, min_items=1, unique=True)
+    return MatrixBlock(
+        engines=fields.req("engines", keys),
+        models=fields.req("models", keys),
+        checkpoints=fields.req(
+            "checkpoints", _list(_enum(CHECKPOINT_CLASSES), min_items=1, unique=True)
+        ),
+        placements=fields.req("placements", keys),
+        suites=fields.req("suites", _list(_suite_selection, min_items=1)),
+    )
+
+
+def _parse_campaign(fields: _Fields, stem: str) -> CampaignConfig:
+    key = _header(fields, "campaign", stem)
+    warnings: list[str] = []
+    protocol = fields.req("protocol", _protocol)
+    if protocol.prewarm_seconds < 30:
+        _warn(warnings, fields.source, "protocol.prewarm_seconds < 30: below the ADR-013 minimum")
+    return CampaignConfig(
+        key=key,
+        tier=fields.req("tier", _enum(CAMPAIGN_TIERS)),
+        matrix=fields.req("matrix", _list(_matrix_block, min_items=1)),
+        protocol=protocol,
+        notes=_notes(fields),
+        source_path=Path(fields.source),
+        warnings=tuple(warnings),
+    )
+
+
+_KIND_FIELDS: dict[str, tuple[tuple[str, ...], Callable[[_Fields, str], Any]]] = {
+    "model": (
+        _HEADER + ("hf_id", "revision", "mirror_of", "tokenizer", "architecture", "checkpoints"),
+        _parse_model,
+    ),
+    "engine": (
+        _HEADER + ("family", "variant", "patched", "patches", "pin", "driver", "settings", "env"),
+        _parse_engine,
+    ),
+    "workload": (_HEADER + ("description", "manifest", "shapes"), _parse_workload),
+    "placement": (_HEADER + ("tier", "sockets", "socket"), _parse_placement),
+    "campaign": (_HEADER + ("tier", "matrix", "protocol"), _parse_campaign),
+}
+
+
+# --------------------------------------------------------------------------------------------------
+# Loading
+# --------------------------------------------------------------------------------------------------
+
+
+def config_path(kind: str, key: str, root: Path | None = None) -> Path:
+    if kind not in KIND_DIRS:
+        raise ValueError(f"unknown config kind {kind!r}; expected one of {', '.join(KIND_DIRS)}")
+    return (root or REPO_ROOT) / "configs" / KIND_DIRS[kind] / f"{key}.yaml"
+
+
+def _is_path(ref: str | Path) -> bool:
+    text = str(ref)
+    return isinstance(ref, Path) or "/" in text or text.endswith((".yaml", ".yml"))
+
+
+def load_config(kind: str | None, ref: str | Path, root: Path | None = None) -> Any:
+    """Load a config by key (`configs/<kind-dir>/<key>.yaml`) or by path. With `kind=None`, `ref`
+    must be a path and the file's own `kind` decides the parser."""
+    if _is_path(ref):
+        path = Path(ref).expanduser()
+    elif kind is None:
+        raise ValueError("a key needs a kind; pass a path to load a file of any kind")
+    else:
+        path = config_path(kind, str(ref), root)
+    source = str(path)
+    if not path.is_file():
+        raise ConfigError(source, "", "file not found")
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as exc:
+        raise ConfigError(source, "", f"cannot read YAML: {exc}") from exc
     if not isinstance(data, Mapping):
-        raise ConfigurationError("resolved experiment configuration must be a mapping")
-    allowed = set(ExperimentConfig.__dataclass_fields__)
-    unknown = sorted(set(data) - allowed)
-    if unknown:
-        raise ConfigurationError("unknown resolved field(s): " + ", ".join(unknown))
-    missing = [name for name in ("experiment_name", "backend", "model_id") if name not in data]
-    if missing:
-        raise ConfigurationError("missing required field(s): " + ", ".join(missing))
-    values = dict(data)
-    if "cpu_features_required" in values:
-        raw_features = values["cpu_features_required"]
-        if not isinstance(raw_features, (list, tuple)):
-            raise ConfigurationError("cpu_features_required must be a list or tuple")
-        values["cpu_features_required"] = tuple(
-            _string("cpu_features_required item", item).lower() for item in raw_features
-        )
-    config = ExperimentConfig(**values)
-    if config.backend not in BACKENDS:
-        raise ConfigurationError(f"backend must be one of {', '.join(BACKENDS)}")
-    if config.benchmark_type not in BENCHMARK_TYPES:
-        raise ConfigurationError(f"benchmark_type must be one of {', '.join(BENCHMARK_TYPES)}")
-    if config.hardware_type not in {"unknown", "cpu", "gpu", "hybrid"}:
-        raise ConfigurationError("hardware_type must be cpu, gpu, hybrid, or unknown")
-    if config.cpu_isa_target is not None and config.cpu_isa_target not in CPU_ISA_TARGETS:
-        raise ConfigurationError(
-            f"cpu_isa_target must be one of {', '.join(CPU_ISA_TARGETS)} or null"
-        )
-    return config
+        raise ConfigError(source, "", "must be a mapping")
+    file_kind = data.get("kind")
+    if kind is None:
+        if file_kind not in _KIND_FIELDS:
+            raise ConfigError(
+                source, "kind", f"must be one of {', '.join(_KIND_FIELDS)}; got {file_kind!r}"
+            )
+        kind = file_kind
+    allowed, parser = _KIND_FIELDS[kind]
+    return parser(_Fields(data, "", source, allowed), path.stem)
 
 
-def load_experiment(path: str | Path) -> ExperimentConfig:
-    raise ConfigurationError(
-        "legacy monolithic experiment YAML is no longer supported; use --model, --workload, "
-        "--profile, --provider, and --variant"
+def load_model(ref: str | Path, root: Path | None = None) -> ModelConfig:
+    return load_config("model", ref, root)
+
+
+def load_engine(ref: str | Path, root: Path | None = None) -> EngineConfig:
+    return load_config("engine", ref, root)
+
+
+def load_workload(ref: str | Path, root: Path | None = None) -> WorkloadSuite:
+    return load_config("workload", ref, root)
+
+
+def load_placement(ref: str | Path, root: Path | None = None) -> PlacementConfig:
+    return load_config("placement", ref, root)
+
+
+def load_campaign(ref: str | Path, root: Path | None = None) -> CampaignConfig:
+    return load_config("campaign", ref, root)
+
+
+def config_keys(kind: str, root: Path | None = None) -> list[str]:
+    """Keys of every schema-1.0 file of a kind. File names that are not valid keys (the legacy v2
+    files such as `configs/models/llama32_1b.yaml`) are skipped."""
+    directory = config_path(kind, "x", root).parent
+    return sorted(path.stem for path in directory.glob("*.yaml") if KEY_PATTERN.match(path.stem))
+
+
+# --------------------------------------------------------------------------------------------------
+# Cells and run ids
+# --------------------------------------------------------------------------------------------------
+
+RUN_ID_PATTERN = re.compile(
+    r"^(?P<engine>[a-z0-9][a-z0-9.-]*)_(?P<model>[a-z0-9][a-z0-9.-]*)_(?P<checkpoint>fp32|q8)"
+    r"_(?P<placement>[a-z0-9][a-z0-9.-]*)_(?P<suite>[a-z0-9][a-z0-9.-]*)-(?P<input>[0-9]+)x(?P<output>[0-9]+)"
+    r"_(?P<timestamp>[0-9]{8}T[0-9]{6}Z)(?:-(?P<suffix>[2-9]|[1-9][0-9]+))?$"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class Cell:
+    """One point of the matrix: (engine, model, checkpoint class, placement, suite, shape)."""
+
+    engine: str
+    model: str
+    checkpoint: str
+    placement: str
+    suite: str
+    shape_id: str
+    input_tokens: int
+    output_tokens: int
+
+    def __post_init__(self) -> None:
+        for name in ("engine", "model", "placement", "suite", "shape_id"):
+            if not KEY_PATTERN.match(getattr(self, name)):
+                raise ValueError(
+                    f"{name} {getattr(self, name)!r} is not a valid key ({KEY_PATTERN.pattern})"
+                )
+        if self.checkpoint not in CHECKPOINT_CLASSES:
+            raise ValueError(
+                f"checkpoint must be one of {CHECKPOINT_CLASSES}, got {self.checkpoint!r}"
+            )
+        for name in ("input_tokens", "output_tokens"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{name} must be an integer >= 1")
+
+    @property
+    def context_cap(self) -> int:
+        return context_cap(self.input_tokens, self.output_tokens)
+
+    @property
+    def cell_id(self) -> str:
+        """Deterministic id: `<engine>_<model>_<ckpt>_<placement>_<suite>-<in>x<out>` (the run id
+        without time)."""
+        return (
+            f"{self.engine}_{self.model}_{self.checkpoint}_{self.placement}"
+            f"_{self.suite}-{self.input_tokens}x{self.output_tokens}"
+        )
+
+    @property
+    def amx_expected(self) -> dict[str, bool]:
+        """ADR-012: AMX is expected only in Q8 prefill; never in decode; never in FP32 cells."""
+        return {"prefill": self.checkpoint == "q8", "decode": False}
+
+    def run_id(self, started: datetime) -> str:
+        """Brief §7 run id. `started` must be timezone-aware; it is converted to UTC. The store
+        appends `-2`, `-3` ... on a collision."""
+        if started.tzinfo is None:
+            raise ValueError("started must be timezone-aware")
+        return f"{self.cell_id}_{started.astimezone(timezone.utc):%Y%m%dT%H%M%SZ}"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "cell_id": self.cell_id,
+            "engine": self.engine,
+            "model": self.model,
+            "checkpoint": self.checkpoint,
+            "placement": self.placement,
+            "suite": self.suite,
+            "shape_id": self.shape_id,
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "context_cap": self.context_cap,
+        }
+
+
+def parse_run_id(run_id: str) -> dict[str, Any]:
+    """Split a run id into its parts. Raises ValueError when it does not follow the rule."""
+    match = RUN_ID_PATTERN.match(run_id)
+    if not match:
+        raise ValueError(f"not a valid run id: {run_id!r}")
+    parts: dict[str, Any] = match.groupdict()
+    parts["input"] = int(parts["input"])
+    parts["output"] = int(parts["output"])
+    parts["suffix"] = int(parts["suffix"]) if parts["suffix"] else None
+    parts["started"] = datetime.strptime(parts["timestamp"], "%Y%m%dT%H%M%SZ").replace(
+        tzinfo=timezone.utc
     )
+    return parts
+
+
+def expand_campaign(campaign: CampaignConfig, root: Path | None = None) -> list[Cell]:
+    """Every cell of a campaign, in matrix order. Every referenced key must load; a context cap
+    above a model's `max_position_embeddings` and a cell listed twice are errors. Capacity skips are
+    the planner's job (WP-2.2)."""
+    source = str(campaign.source_path)
+    cells: list[Cell] = []
+    seen: set[str] = set()
+    for index, block in enumerate(campaign.matrix):
+        where = f"matrix[{index}]"
+        for engine in block.engines:
+            load_engine(engine, root)
+        for placement in block.placements:
+            load_placement(placement, root)
+        models = {key: load_model(key, root) for key in block.models}
+        suites = [(sel, load_workload(sel.suite, root)) for sel in block.suites]
+        for engine, model_key, checkpoint, placement, (selection, suite) in itertools.product(
+            block.engines, block.models, block.checkpoints, block.placements, suites
+        ):
+            limit = models[model_key].fact("max_position_embeddings")
+            for shape in suite.select(selection.shapes):
+                if isinstance(limit, int) and shape.context_cap > limit:
+                    raise ConfigError(
+                        source,
+                        where,
+                        f"{suite.key}/{shape.id}: cap {shape.context_cap} > "
+                        f"{model_key} max_position_embeddings {limit}",
+                    )
+                cell = Cell(
+                    engine=engine,
+                    model=model_key,
+                    checkpoint=checkpoint,
+                    placement=placement,
+                    suite=suite.key,
+                    shape_id=shape.id,
+                    input_tokens=shape.input_tokens,
+                    output_tokens=shape.output_tokens,
+                )
+                if cell.cell_id in seen:
+                    raise ConfigError(source, where, f"cell {cell.cell_id} is listed twice")
+                seen.add(cell.cell_id)
+                cells.append(cell)
+    return cells
