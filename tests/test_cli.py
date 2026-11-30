@@ -1,47 +1,312 @@
+"""The `bench` command line."""
+
 from __future__ import annotations
 
+import csv
+import json
 import logging
+from pathlib import Path
 
 import pytest
+import yaml
 
+from bench import cli
 from bench.cli import build_parser, main
-from bench.logging_config import LOG_LEVEL_ENV_VAR
+from bench.logging import LOG_LEVEL_ENV_VAR
+from bench.placement import PlacementError, resolve
+from bench.topology import virtual
+
+RUN = [
+    "run",
+    "--engine",
+    "fake",
+    "--model",
+    "llama-3.2-1b",
+    "--checkpoint",
+    "fp32",
+    "--placement",
+    "ddr-1s",
+    "--workload",
+    "smoke",
+]
+
+
+@pytest.fixture(autouse=True)
+def _isolated(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Same result on any machine: a 4-core virtual node, no inherited fake-engine settings."""
+    monkeypatch.setattr(cli, "discover", lambda: virtual(1, 4))
+    for name in list(__import__("os").environ):
+        if name.startswith("BENCH_FAKE_"):
+            monkeypatch.delenv(name)
+
+
+def _run_dirs(root: Path) -> list[Path]:
+    return sorted(p for p in (root / "adhoc").iterdir() if p.is_dir())
+
+
+def _index(root: Path, campaign: str = "adhoc") -> list[dict[str, str]]:
+    with open(root / campaign / "index.csv", encoding="utf-8", newline="") as handle:
+        return list(csv.DictReader(handle))
+
+
+# --- logging flag ---------------------------------------------------------------------------------
 
 
 def test_log_level_flag_defaults_to_none() -> None:
-    args = build_parser().parse_args(["compare", "left", "right", "--output-dir", "out"])
-    assert args.log_level is None
+    assert build_parser().parse_args(["plan", "pilot"]).log_level is None
 
 
 def test_log_level_flag_must_precede_subcommand_and_is_validated() -> None:
-    args = build_parser().parse_args(
-        ["--log-level", "DEBUG", "compare", "left", "right", "--output-dir", "out"]
-    )
-    assert args.log_level == "DEBUG"
+    assert build_parser().parse_args(["--log-level", "DEBUG", "plan", "pilot"]).log_level == "DEBUG"
     with pytest.raises(SystemExit):
-        build_parser().parse_args(
-            ["compare", "--log-level", "DEBUG", "left", "right", "--output-dir", "out"]
-        )
+        build_parser().parse_args(["plan", "--log-level", "DEBUG", "pilot"])
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["--log-level", "LOUD", "plan", "pilot"])
 
 
-def test_main_configures_bench_logger_from_flag(
-    monkeypatch: pytest.MonkeyPatch,
+def test_main_configures_the_bench_logger_from_the_flag(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.delenv(LOG_LEVEL_ENV_VAR, raising=False)
-    monkeypatch.setattr(
-        "bench.cli.compare_paths",
-        lambda left, right, output_dir: ({"compatibility": {"status": "compatible"}}, left, right),
-    )
-    main(["--log-level", "DEBUG", "compare", "left", "right", "--output-dir", "out"])
+    assert main(["--log-level", "DEBUG", "plan", "pilot"]) == 0
     assert logging.getLogger("bench").level == logging.DEBUG
+    capsys.readouterr()
 
 
 def test_cli_logger_stays_in_the_bench_hierarchy() -> None:
-    # scripts/run_benchmark.sh invokes `python -m bench.cli`, which makes
-    # this module's __name__ "__main__" at runtime. A logger bound to
-    # __name__ would then sit outside the "bench" logger tree and never
-    # reach the handler configure_logging() installs, so cli.py must bind an
-    # explicit "bench.cli" name instead.
-    import bench.cli as cli_module
+    # `python -m bench.cli` makes this module's __name__ "__main__", outside the `bench` logger tree
+    # that configure_logging() sets up; cli.py binds the explicit name "bench.cli" instead.
+    assert cli.logger.name == "bench.cli"
 
-    assert cli_module.logger.name == "bench.cli"
+
+# --- not implemented yet --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("command", "work_package"),
+    [("prepare", "WP-3.5"), ("build", "WP-3.6"), ("campaign", "WP-6.1")],
+)
+def test_unimplemented_subcommands_exit_2_and_name_the_work_package(
+    command: str, work_package: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main([command, "--anything", "goes"]) == 2
+    assert f"not implemented yet ({work_package})" in capsys.readouterr().err
+
+
+# --- plan -----------------------------------------------------------------------------------------
+
+
+def test_plan_pilot_prints_24_cells(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["plan", "pilot"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    cells = [line for line in out if "engine=" in line]
+    assert len(cells) == 24 and "24 cells in campaign 'pilot'" in "\n".join(out)
+    first = cells[0]
+    for field in (
+        "engine=",
+        "model=",
+        "checkpoint=",
+        "placement=",
+        "shape=",
+        "context_cap=",
+        "amx_expected=",
+    ):
+        assert field in first
+    assert any("amx_expected=prefill" in line for line in cells)
+    assert any("amx_expected=none" in line for line in cells)
+    assert any("WP-2.2" in line for line in out)  # capacity skips and the estimate come later
+
+
+def test_plan_accepts_a_path_and_rejects_an_unknown_campaign(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    path = Path(__file__).parents[1] / "configs" / "campaigns" / "pilot.yaml"
+    assert main(["plan", str(path)]) == 0
+    capsys.readouterr()
+    assert main(["plan", "nope"]) == 2
+    assert "file not found" in capsys.readouterr().err
+
+
+# --- check ----------------------------------------------------------------------------------------
+
+
+def test_check_configs_passes_on_the_shipped_configs(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["check", "--configs"]) == 0
+    out = capsys.readouterr().out
+    assert "0 error(s)" in out and "campaign pilot: 24 cells expand" in out
+    assert "skipped (legacy v2" in out and "warning:" in out  # null revisions are reported
+
+
+def test_check_configs_reports_a_broken_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "repo"
+    for kind_dir in ("campaigns", "engines", "models", "placements", "workloads"):
+        (root / "configs" / kind_dir).mkdir(parents=True)
+    (root / "configs" / "placements" / "bad.yaml").write_text("kind: placement\n", encoding="utf-8")
+    monkeypatch.setattr(cli, "REPO_ROOT", root)
+    from bench import config
+
+    monkeypatch.setattr(config, "REPO_ROOT", root)
+    assert main(["check", "--configs"]) == 1
+    assert "error:" in capsys.readouterr().out
+
+
+def test_check_topology_prints_the_snapshot_json(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["check", "--topology"]) == 0
+    snapshot = json.loads(capsys.readouterr().out)
+    assert snapshot["schema"] == "bench.topology/1" and snapshot["source"] == "virtual"
+
+
+def test_check_without_flags_does_both(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["check"]) == 0
+    out = capsys.readouterr().out
+    assert '"schema": "bench.topology/1"' in out and "0 error(s)" in out
+
+
+# --- run ------------------------------------------------------------------------------------------
+
+
+def test_run_fake_writes_a_valid_run_per_shape(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main([*RUN, "--results-root", str(tmp_path)]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert [line.split()[0] for line in out] == ["valid", "valid"]  # smoke has two shapes
+    dirs = _run_dirs(tmp_path)
+    assert [d.name.split("_")[4].split("-", 1)[1] for d in dirs] == ["128x16", "32x8"]
+    for directory in dirs:
+        summary = json.loads((directory / "summary.json").read_text())
+        assert summary["status"] == "valid" and summary["checks"]["trace_valid"]["result"] == "pass"
+        record = yaml.safe_load((directory / "run.yaml").read_text())
+        assert record["campaign"] is None and record["protocol"]["prewarm_seconds"] == 0
+        assert record["placement"]["resolved"]["treatment"] == "ddr-1s"
+        assert record["workload"]["manifest"]["synthetic"] is True
+    assert len(_index(tmp_path)) == 2
+
+
+def test_running_twice_gives_two_run_ids_and_two_index_rows(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = [*RUN, "--shape", "32x8", "--results-root", str(tmp_path)]
+    assert main(args) == 0 and main(args) == 0
+    capsys.readouterr()
+    rows = _index(tmp_path)
+    assert len(rows) == 2 and rows[0]["run_id"] != rows[1]["run_id"]
+    assert len(_run_dirs(tmp_path)) == 2
+
+
+def test_run_takes_the_protocol_from_a_campaign_and_files_under_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = [
+        *RUN,
+        "--shape",
+        "32x8",
+        "--protocol-from",
+        "pilot",
+        "--prewarm-seconds",
+        "0.05",
+        "--measured",
+        "3",
+        "--warmup",
+        "2",
+        "--results-root",
+        str(tmp_path),
+    ]
+    assert main(args) == 0
+    capsys.readouterr()
+    (directory,) = [p for p in (tmp_path / "pilot").iterdir() if p.is_dir()]
+    record = yaml.safe_load((directory / "run.yaml").read_text())
+    assert record["campaign"] == "pilot"
+    assert (record["protocol"]["warmup_requests"], record["protocol"]["measured_requests"]) == (
+        2,
+        3,
+    )
+    assert record["protocol"]["prewarm_seconds"] == 0.05
+    assert record["protocol"]["cv_threshold"] == 0.05  # from the campaign
+    assert _index(tmp_path, "pilot")[0]["campaign"] == "pilot"
+
+
+def test_run_with_a_failure_injected_exits_1_and_keeps_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("BENCH_FAKE_FAIL", "merged_item")
+    assert main([*RUN, "--shape", "32x8", "--results-root", str(tmp_path)]) == 1
+    out = capsys.readouterr().out
+    assert out.startswith("invalid") and "merged_stream_items" in out
+    (directory,) = _run_dirs(tmp_path)
+    assert json.loads((directory / "summary.json").read_text())["status"] == "invalid"
+    assert _index(tmp_path)[0]["status"] == "invalid"
+
+
+def test_dry_run_prints_the_command_and_writes_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "results"
+    assert main([*RUN, "--dry-run", "--results-root", str(root)]) == 0
+    captured = capsys.readouterr()
+    assert "bench.engines.fake_driver" in captured.out and "--control-pipe" in captured.out
+    assert "--threads 4" in captured.out and "PYTHONPATH=" in captured.out
+    assert captured.out.count("# fake_llama-3.2-1b_fp32_ddr-1s_smoke-") == 2
+    assert not root.exists() and list(tmp_path.iterdir()) == []
+
+
+def test_hbm_placement_fails_cleanly_where_there_is_no_hbm(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(PlacementError) as expected:
+        resolve("hbm", 1, 0, topology=virtual(1, 4), ranks="single")
+    args = [part if part != "ddr-1s" else "hbm-1s" for part in RUN]
+    assert main([*args, "--results-root", str(tmp_path / "results")]) == 2
+    err = capsys.readouterr().err
+    assert "placement hbm-1s cannot be resolved" in err and expected.value.reason in err
+    assert not (tmp_path / "results").exists()  # nothing was written
+
+
+def test_run_rejects_an_engine_without_an_adapter_yet(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = [part if part != "fake" else "llamacpp" for part in RUN]
+    assert main([*args, "--results-root", str(tmp_path)]) == 2
+    assert "no adapter yet" in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_run_rejects_unknown_keys_and_shapes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main([*RUN, "--shape", "nope", "--results-root", str(tmp_path)]) == 2
+    assert "no shape with id 'nope'" in capsys.readouterr().err
+    assert main([*RUN[:2], "ghost", *RUN[3:], "--results-root", str(tmp_path)]) == 2
+    assert "file not found" in capsys.readouterr().err
+
+
+def test_run_with_a_manifest_file_uses_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    manifest = tmp_path / "ids.json"
+    manifest.write_text(json.dumps({"ids": list(range(1, 200))}), encoding="utf-8")
+    assert (
+        main(
+            [
+                *RUN,
+                "--shape",
+                "32x8",
+                "--manifest",
+                str(manifest),
+                "--results-root",
+                str(tmp_path / "r"),
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    (directory,) = _run_dirs(tmp_path / "r")
+    record = yaml.safe_load((directory / "run.yaml").read_text())
+    assert record["workload"]["manifest"]["synthetic"] is False
+    assert record["workload"]["manifest"]["path"] == str(manifest)
+    from bench.store import file_sha256, prompt_sha256
+
+    assert record["workload"]["manifest"]["file_sha256"] == file_sha256(manifest)
+    assert record["workload"]["manifest"]["prompt_sha256"] == prompt_sha256(list(range(1, 33)))
