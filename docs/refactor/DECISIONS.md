@@ -766,6 +766,25 @@ hooks give `on_ready(k)` only.
 *Why not a sampler thread.* It would catch the process alive at the end, but adds a thread that reads large `numa_maps`
 files while requests run, which can disturb timing; the `on_done` hook gives the same moment outside the timed window.
 
+*Amendment (2026-11-30): `bye` after `done n` (driver contract 1.1).* With contract 1.0 a driver wrote `done n` and
+exited at once, so on Linux the `on_done` snapshot could lose the race with the exit (`numa_maps` of a large process
+takes seconds) and `after_run` fell back to the last `on_ready` with `process_vanished` (STATUS, follow-up (a) of
+I-2). Now, after `done n`, the driver blocks until it reads one line from the harness: `bye` or end of file lets it go
+on (end of file is noted in `engine/driver.json` `notes`), any other line exits 5. `ControlPipe.serve` writes `bye`
+only after the `on_done` callback (every monitor's `on_done`) has returned, then closes `to-driver`; when it raises (a
+failing callback, or the existing whole-run `timeout_s` running out, checked again before `bye`) its `finally` closes
+`to-driver`, which is end of file for the driver. So the wait never outlasts the harness and needs no timeout of its
+own: no new timeout or number was introduced. Order in the driver: `done n` → wait → end anchor → `clock.json` →
+`engine/driver.json` → exit; the end anchor stays the driver's real end, the engine stays loaded during the wait
+(vLLM: `backend.close()` comes after it, so the worker processes are still there), and the wait lies after `t_done`
+of the last request, outside every timed window. Without a control pipe nothing changes. Implemented once for both
+native drivers in `drivers/common/bench.c` (`pipe_finish`), and in `drivers/vllm_driver.py` and
+`src/bench/engines/fake_driver.py` (`Pipe.finish`). The trace files do not change, so `TRACE_SCHEMA_VERSION` stays
+`1.0` and old runs stay valid; the contract version goes to 1.1 (`drivers/README.md` §7), recorded in
+`engine/driver.json` `driver.contract` by every driver. A 1.1 driver with a 1.0 harness would wait until the harness
+timeout: harness and drivers ship together. *Why not a driver-side timeout.* A driver cannot know how long a snapshot
+takes; end of file already bounds the wait by the harness's own budget, as for `go k`. Cluster check: V-CTRL-1 (R-07).
+
 ### ADR-035 — vLLM HBM patch: file, applier, mount target, variant check — **accepted** (WP-3.4; cluster check pending)
 
 *Context.* ADR-007 fixes the variants, `BENCH_VLLM_MEMORY_NODES` and the bind-mount method; ADR-028 fixes the hook
