@@ -5,8 +5,10 @@ Last update: 2026-11-30.
 
 ## Phase
 
-**Phase 2: workloads — running (started 2026-11-30, Lucian's "Start Phase 2").** WP-2.1 and WP-2.2 run in
-parallel; WP-2.3 follows WP-2.1. Still waiting for Lucian's review of `docs/results-format.md` (Q-10) before any
+**Phase 2: workloads — running (started 2026-11-30, Lucian's "Start Phase 2").** WP-2.1 and WP-2.2 merged; WP-2.3
+running. The `natural-v1` manifests are **not built**: the corpus host (Project Gutenberg, including its
+`gutenberg.pglaf.org` mirror) resolves to 127.0.0.1 on this machine, so the corpus is unpinned and every suite warns
+"stream not built". Real-engine runs need it; the fake engine falls back to synthetic ids. Needs Lucian (see Blockers). Still waiting for Lucian's review of `docs/results-format.md` (Q-10) before any
 Phase 3 package that writes results is merged.
 
 Deviation from `PLAN.md`: the plan lists WP-2.2 as depending on WP-2.1. The estimator needs only the suite shapes
@@ -43,20 +45,25 @@ Integration branch: `refactor/three-engine` (from `develop` at `0ed09ae`). Nothi
 | WP-1.1 | Core contracts: config, trace, engine base, results format | Opus | merged | done | 2026-11-30 |
 | WP-1.2 | CLI, fake engine, store, old-code removal | Sonnet | merged | done | 2026-11-30 |
 | WP-1.3 | Topology and placement | Opus | merged | done | 2026-11-30 |
-| WP-2.1 | Token-ID manifests and suites | Sonnet | `refactor/wp-2.1-manifests`, `../benchmark-wt/wp-2.1` | running | 2026-11-30 |
-| WP-2.2 | Capacity and cost estimator, `bench plan` | Sonnet | `refactor/wp-2.2-estimator`, `../benchmark-wt/wp-2.2` | running | 2026-11-30 |
-| WP-2.3 | Long-prompt importer (RULER) | Sonnet | — | waiting for WP-2.1 | 2026-11-30 |
+| WP-2.1 | Token-ID manifests and suites | Sonnet | merged (`3011afe`) | done in code; manifests not built (corpus blocked) | 2026-11-30 |
+| WP-2.2 | Capacity and cost estimator, `bench plan` | Sonnet | merged (`424dde4`) | done | 2026-11-30 |
+| WP-2.3 | Long-prompt importer (RULER at `db43f92`) | Sonnet | `refactor/wp-2.3-long-prompt`, `../benchmark-wt/wp-2.3` | running | 2026-11-30 |
 | WP-3.1 … WP-7.3 | see `PLAN.md` | — | — | not started | 2026-11-30 |
 
 ## Blockers
 
 - The CRESCO8 cluster is down. Nothing here is cluster-validated.
 - Long-prompt benchmark: RULER by default (Q-02).
+- Corpus for `natural-v1` (Q-06): `www.gutenberg.org` and `gutenberg.pglaf.org` resolve to 127.0.0.1 here (DNS, not
+  `/etc/hosts`), which looks deliberate, so it was not worked around. Pinned candidate: ebook 2701 (Moby Dick),
+  sha256/size/token count not verified. Finish with `docs/workloads.md` "Finishing the build" on a machine that reaches
+  Gutenberg, or choose another source (Lucian).
+- Tokenizers (computed from ungated mirrors, manager re-hashed two): 8B and 70B `tokenizer.json` are byte-identical
+  (`79e3e522…`); 1B differs (`6b9e4e7f…`, merges serialised as pairs) → two manifests per stream.
 
 ## Local environment notes
 
-- `scripts/setup-venv.sh` creates `.venv` (Python 3.14.2 locally); `.venv/bin/python -m pytest -q` → 242 passed.
-- Still on old code, replaced later: `legacy_config.py` + `preparation.py` (WP-3.5), `telemetry.py` (WP-4.2),
-  `workloads.py` (WP-2.1), `slurm/benchmark.sbatch` + `scripts/_common.sh` (WP-6.2, currently broken: they call
+- `scripts/setup-venv.sh` creates `.venv` (Python 3.14.2 locally); `.venv/bin/python -m pytest -q` → 353 passed, 1 skipped (committed manifests absent).
+- Still on old code, replaced later: `legacy_config.py` + `preparation.py` (WP-3.5), `telemetry.py` (WP-4.2), `slurm/benchmark.sbatch` + `scripts/_common.sh` (WP-6.2, currently broken: they call
   removed scripts).
 - Local machine: macOS arm64. Engine runs here prove function only (brief §6.2, §12).
