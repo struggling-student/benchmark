@@ -51,7 +51,7 @@ def test_shipped_keys_are_the_brief_tree() -> None:
         "smoke",
     ]
     assert c.config_keys("placement") == ["ddr-1s", "ddr-2s", "hbm-1s", "hbm-2s"]
-    assert c.config_keys("campaign") == ["pilot"]
+    assert c.config_keys("campaign") == ["core", "full", "pilot"]
 
 
 def test_legacy_model_files_are_skipped_not_loaded() -> None:
