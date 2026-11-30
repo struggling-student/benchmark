@@ -2,7 +2,7 @@
 
 How the benchmark runs llama.cpp: settings, placement, AMX, KV dtype, quirks, fairness notes and what is verified. The
 build and the model files are in [setup.md](../setup.md); the driver contract (version 1.1, including `bye` after `done n`)
-is `drivers/README.md`. **Nothing here is cluster-validated** (CRESCO8 is down; `docs/refactor/VALIDATION.md`, V-LC-1 to
+is `drivers/README.md`. **Nothing here is cluster-validated** (see `docs/refactor/VALIDATION.md`, V-LC-1 to
 V-LC-4). Local tests prove that the command is built as described, never how fast anything runs.
 
 Sources: **brief** = `docs/refactor/BRIEF.md`; **ADR-n**, **C-n** = `docs/refactor/DECISIONS.md` (decisions,

@@ -37,19 +37,6 @@ def _findings(path: Path, root: Path = FIXTURES) -> list[tuple[int, str]]:
     return [(finding.line, finding.code) for finding in checker.check_file(path, repo)]
 
 
-def _repository_targets() -> list[Path]:
-    """The documents the repository test covers: docs/refactor (not phase0), two READMEs."""
-    refactor = [
-        path
-        for path in sorted((REPO_ROOT / "docs" / "refactor").rglob("*.md"))
-        if "phase0" not in path.relative_to(REPO_ROOT).parts
-    ]
-    return refactor + [REPO_ROOT / "drivers" / "README.md", REPO_ROOT / "patches" / "README.md"]
-
-
-_REPO_FINDINGS = checker.check_paths(REPO_ROOT, _repository_targets())
-
-
 # --- one good and one bad case per code ----------------------------------------------------------
 
 
@@ -148,16 +135,11 @@ def test_main_exit_status(capsys: pytest.CaptureFixture[str]) -> None:
 # --- the repository's own documentation ----------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    bool(_REPO_FINDINGS),
-    strict=False,
-    reason=(
-        f"{len(_REPO_FINDINGS)} finding(s) in docs/refactor, drivers/README.md and "
-        "patches/README.md when this test was written; the WP-7.2 report lists them"
-    ),
-)
 def test_repository_docs_have_no_findings() -> None:
-    assert [str(finding) for finding in _REPO_FINDINGS] == []
+    """The checker's default set (README, docs/ without history and phase0, the driver, patch and
+    golden READMEs) is clean; a new broken link, path, flag or id fails the suite (Phase 7)."""
+    findings = checker.check_paths(REPO_ROOT, checker.default_paths(REPO_ROOT))
+    assert [str(finding) for finding in findings] == []
 
 
 def test_record_files_name_removed_paths_without_a_path_finding() -> None:

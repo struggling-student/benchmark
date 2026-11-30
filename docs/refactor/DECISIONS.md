@@ -237,6 +237,9 @@ are markers.
 `decode_tps_by_depth`); TTFT at D comes free. `llama-bench -d` and TL `--warm-context` remain cross-checks.
 Depth cells overlap the prefill-sweep; the planner may skip `D/1` sweep points when the `D/128` cell is in the same
 campaign (recorded in the plan output). 2026-11-30.
+*Amendment (manager, 2026-11-30, Phase 7).* The optional skip is not implemented: `bench.estimate` plans every
+`D/1` sweep point, and `configs/campaigns/core.yaml` plans both `8192x1` and `8192x128`. The overlap costs node time,
+not correctness; implementing the skip is a follow-up (STATUS).
 
 ### ADR-015 — Workload suites and token-ID manifests — **accepted** (corpus pending Q-06)
 

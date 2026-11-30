@@ -6,8 +6,8 @@ campaigns is in [running.md](running.md). What the engines do with these files i
 
 **Status.** Everything here is implemented and tested on a laptop (macOS, no AMX, no HBM, no cluster). The scripts
 run, their refusals are tested, and the commands below were checked as stated in section 8.
-**Nothing is cluster-validated** (CRESCO8 is down; `docs/refactor/VALIDATION.md`: V-LC-1, V-TL-1, V-VLLM-1, V-PREP-2,
-R-04 to R-06, R-12). Local runs prove function, never performance.
+**Nothing is cluster-validated** (see `docs/refactor/VALIDATION.md`: V-LC-1, V-TL-1, V-VLLM-1, V-PREP-2,
+R-04 to R-06, R-13). Local runs prove function, never performance.
 
 Sources: **brief** = `docs/refactor/BRIEF.md`; **ADR-n** = `docs/refactor/DECISIONS.md`; **V-** and **R-** rows =
 `docs/refactor/VALIDATION.md`.
@@ -144,8 +144,10 @@ bench build vllm-hbm                                                # the same i
 bench build llamacpp --dry-run --source-repo /path/to/llama.cpp-clone   # print the plan and the script command, write nothing
 ```
 
-`bench build` does not pass `--require-amx` or `--commit` to the scripts. To make a build fail when AMX is not compiled
-in, call the script directly (examples below), or read `options.amx_compiled` in the recorded `build.json` afterwards.
+`bench build ENGINE --require-amx` passes `--require-amx` to a source build's script, which exits 3 when AMX kernels
+are not compiled in; use it for cluster builds. `--mode auto|cluster|local` is passed to llama.cpp's script only. Both
+are kept in `build.json` under `script.options`. `bench build` does not pass `--commit`; the scripts can also be called
+directly (examples below).
 
 ### 5.1 What each script records (`build-facts.json`)
 
@@ -236,7 +238,7 @@ and the cluster's glibc was not checked (ADR-002).
 
 `bench prepare` turns a pinned Hugging Face snapshot into the files each engine loads, in the model store (ADR-026,
 ADR-029). Preparation is outside every timed window. The real converters on real weights were never run here (no
-`HF_TOKEN`, no weights): V-PREP-2, V-TL-2, R-12.
+`HF_TOKEN`, no weights): V-PREP-2, V-TL-2, R-13.
 
 ### 6.1 What is made
 
@@ -356,12 +358,12 @@ named in V-LC-1, V-TL-1, V-BUILD-1 and V-PREP-1.
 - Any build on the cluster: GCC 14 and the pin, AMX compiled and usable, the TinyLlama.c driver build at `c5c73e3`, the
   vLLM image pull and start (V-LC-1, V-TL-1, V-VLLM-1; R-04 to R-06).
 - The real converters on real weights, the official `tokenizer.json` hashes, and the Q/K row order of TinyLlama.c's export
-  against the GGUF converter's (V-PREP-2, V-TL-2, R-12).
+  against the GGUF converter's (V-PREP-2, V-TL-2, R-13).
 - Disk and memory needed by the 70B artifacts.
 
 ## 10. Absorbed from the old setup guide
 
-`docs/02_ENVIRONMENT_AND_MODEL_SETUP.md` described the old harness: native, Docker and Apptainer providers, `llm-bench
+`docs/history/02_ENVIRONMENT_AND_MODEL_SETUP.md` described the old harness: native, Docker and Apptainer providers, `llm-bench
 prepare-model`, GGUF F16 and Q4_K_M variants made with `llama-quantize`, `sapienza.env`. What is still valid is here:
 separate locations for repository, caches, artifacts and results; interactive-only access to gated models with the token
 never in a file; preparation outside timed runs; artifacts reused only when their provenance matches; one record of source

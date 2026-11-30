@@ -2,7 +2,7 @@
 
 How the benchmark runs TinyLlama.c: the driver, settings, environment, placement, AMX, the Q8 repack, KV dtype, requests to
 the engine and what is verified. Build and model files: [setup.md](../setup.md); the driver contract (version 1.1, with
-`bye` after `done n`): `drivers/README.md`. **Nothing here is cluster-validated** (CRESCO8 is down; `docs/refactor/VALIDATION.md`,
+`bye` after `done n`): `drivers/README.md`. **Nothing here is cluster-validated** (see `docs/refactor/VALIDATION.md`,
 V-TL-1 to V-TL-3). Local tests prove that the command and environment are built as described, never performance.
 
 Sources: **brief** = `docs/refactor/BRIEF.md`; **ADR-n**, **C-n** = `docs/refactor/DECISIONS.md`; **TL-config:n** =
@@ -121,7 +121,7 @@ callbacks. Prefill uses `engine_forward_batch` in chunks of `engine_max_batch` (
 `engine_forward`. Prewarm repeats the same chunks over the first `min(input_tokens, 1024)` tokens without logits, as the
 engine's own `--benchmark` does (ADR-013). There is no KV reset call: each request restarts at position 0, which rewrites
 the cache (R-7). The vocabulary is checked after load and before prewarm (R-6). If the engine calls `exit()` the driver
-writes the remaining markers and files and exits 4 (R-5). It compiles the engine's `src/app/report.c` unchanged and writes
+writes the remaining markers and files and exits 4 (R-5). It compiles the engine's `TinyLlama.c/src/app/report.c` unchanged and writes
 the engine's placement report to `engine/placement_report.json`, plus page-verified KV statistics after the last request
 (R-3). After `done n` it waits for `bye` or end of file from the harness (contract 1.1, ADR-034 amendment), so the harness
 can take the after-run placement snapshot of the live process.

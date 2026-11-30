@@ -120,6 +120,14 @@ Store changes no single WP owns; done by the manager once their inputs have merg
 - Results-format points from WP-6.1 for the Q-10 review: `skip_reason` holds only `capacity` / `placement:<reason>`
   (a detail column?); `idle/summary.json` extra keys `power`, `perf`; `idle.yaml` extra `requested_s`;
   `campaign.yaml` `nodes` lists only the creating node (later nodes are in `run.yaml` and `idle/nodes/`).
+- Follow-ups from Phase 7 docs (WP-7.1a/b reports; not done): a `bench check` probe for perf availability and the
+  engine's detected ISA (the runbook uses `python -m bench.monitor.perf probe` and the run's `summary.perf` today);
+  `reserve_cores_per_socket` is a `placement.resolve()` parameter that no config sets (always 0; the prior art kept one
+  core per socket spare); the ADR-014 `D/1` skip is not implemented; `bench run --dry-run` of a per-length long-prompt
+  shape writes its content-addressed prompt file into `$BENCH_CACHE/prompts/` (cache, not results) while printing
+  that nothing was written.
+- Results-format points from Phase 7 for the Q-10 review: §9 lists 14 checks, the store also writes `harness`; the
+  size budget is 20 MiB in code (`20*1024*1024`), "20 MB" in §1/§9.
 - Calibration: `roofline_gbps`/`ref_ghz` stay null (`calibration_missing`). Candidate for the Xeon Max node profile:
   552 GB/s HBM and 262 GB/s DDR read per socket (prior art, `docs/hardware.md` §8, not re-measured on the pinned stack);
   decide with WP-6.x whether a node profile may fill them, labelled.
