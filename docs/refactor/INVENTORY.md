@@ -334,3 +334,4 @@ Edits outside the owned list: `tests/test_cli.py`, `tests/test_config.py`, `test
 | WP-3.1 | — | `scripts/build-tinyllama.sh` | build script and `build-facts.json` (ADR-026) |
 | WP-3.1 | — | `tests/drivers/test_tinyllama_driver.py` | driver tests on a synthetic TinyLlama.c model; skipped without cmake, a C compiler or a TinyLlama.c tree |
 | WP-3.1 | — | `docs/requests/tinyllama.md` | requests to TinyLlama.c (Q-11), R-1 to R-10 |
+| WP-4.1 | — | `src/bench/monitor/perf.py`, `src/bench/monitor/markers.py`, `tests/test_perf.py`, `tests/fixtures/perf/` | perf groups switched per request, idle baseline, phase windows and slicing (ADR-032); new code, the old tree had no PMU code (§5 item 8) |
