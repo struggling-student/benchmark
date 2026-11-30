@@ -66,7 +66,7 @@ Integration branch: `refactor/three-engine` (from `develop` at `0ed09ae`). Nothi
 | WP-4.1 | perf groups and slicing | Opus | merged | done (ADR-032) | 2026-11-30 |
 | WP-4.2 | RAPL, process sampling, power | Sonnet | merged | done (ADR-033) | 2026-11-30 |
 | WP-4.3 | Placement evidence | Sonnet | merged | done (ADR-034) | 2026-11-30 |
-| WP-5.1 | Metrics | Opus | `refactor/wp-5.1-metrics`, `../benchmark-wt/wp-5.1` | running (ADR-037 reserved) | 2026-11-30 |
+| WP-5.1 | Metrics | Opus | merged | done (ADR-037 accepted; `itl_first_k = 8` is a recorded choice) | 2026-11-30 |
 | WP-5.2 | Checks, agreement | Sonnet | merged | done (ADR-038 accepted) | 2026-11-30 |
 | WP-6.1 … WP-7.3 | see `PLAN.md` | — | — | not started | 2026-11-30 |
 
@@ -74,7 +74,7 @@ Integration branch: `refactor/three-engine` (from `develop` at `0ed09ae`). Nothi
 
 Store changes no single WP owns; done by the manager once their inputs have merged.
 
-- I-1 (after Phase 3): `bench run` passes the adapter's model path to `execute_cell` (today real engines get none);
+- I-1 (done, `76f4362`): `bench run` passes the adapter's model path to `execute_cell` (today real engines get none);
   `run.yaml` `engine.build` from `Engine.describe()["build"]` + `build_block(cell)` instead of `null` +
   `build_not_recorded`; the adapter's `amx_expected(cell)` (ADR-030 refines ADR-012) written to `run.yaml` (today `plan.cell.amx_expected`; `amx_prefill` reads it); vLLM:
   `VllmEngine.resolve_model_path(plan)` and `engine.patch_records` into `store._engine_block` (WP-3.3).
@@ -82,7 +82,7 @@ Store changes no single WP owns; done by the manager once their inputs have merg
   Linux (falls back to the last `on_ready`); fix = a `bye` line from the harness after `done n`, a contract amendment for
   all drivers; (b) nothing writes `<campaign>/idle/` yet (`idle.yaml` with `node`, `summary.json` per §6.3) — campaign
   runner (WP-6.1); (c) placement/RAPL/process text warnings lose `fields` — use perf's `code: message [fields]` form.
-- I-3 (after I-2, WP-5.1, WP-5.2): call the metrics entry point and `evaluate_run` at finalize; per-request
+- I-3 (running in `refactor/i-3-finalize`, `../benchmark-wt/i-3`): call the metrics entry point and `evaluate_run` at finalize; per-request
   `metrics` into `requests.jsonl`, `metrics`/`phases`/`checks`/`status`/`reasons` into `summary.json`, `index_status` into
   `index.csv` (+ `cv_flag`); `write_agreement` at campaign level; `variant_detected`/`variant_check` into `summary.json`;
   keep the store's `harness` check; drop the store's stub `_checks` and overlapping placeholder warnings (WP-5.2 notes). Changes written result files; may merge before Q-10 (Lucian, 2026-11-30).
@@ -96,6 +96,9 @@ Store changes no single WP owns; done by the manager once their inputs have merg
   `ControlPipe.serve`, `stop()` only after `markers.jsonl`/`clock.json` are complete; merge `summary["perf"]`.
   Energy source for `phases.*.energy_*`: powercap (WP-4.2) — independent of perf availability and carries DRAM; the
   perf RAPL events stay as a cross-check (manager decision, 2026-11-30).
+- Calibration: `roofline_gbps`/`ref_ghz` stay null (`calibration_missing`). Candidate for the Xeon Max node profile:
+  552 GB/s HBM and 262 GB/s DDR read per socket (prior art, `docs/hardware.md` §8, not re-measured on the pinned stack);
+  decide with WP-6.x whether a node profile may fill them, labelled.
 - Results-format additions to put to Lucian with Q-10 (not applied: the format is under his review): `process.csv.gz`;
   `summary.power.sockets`/`notes`; §7.8 additive placement fields and raw files `placement/numa_maps-*.txt.gz`,
   `placement/numastat-*.txt`; new warning codes from WP-4.2/4.3 (`process_unavailable`, `numa_maps_*`, `process_vanished`,
@@ -112,7 +115,7 @@ Store changes no single WP owns; done by the manager once their inputs have merg
 
 ## Local environment notes
 
-- `scripts/setup-venv.sh` creates `.venv` (Python 3.14.2 locally); `.venv/bin/python -m pytest -q` → 960 passed, 1 skipped (Linux-only affinity test; TinyLlama.c driver tests need `BENCH_TINYLLAMA_REPO=<local clone>`, else they skip).
+- `scripts/setup-venv.sh` creates `.venv` (Python 3.14.2 locally); `.venv/bin/python -m pytest -q` → 1015 passed, 1 skipped (Linux-only affinity test; TinyLlama.c driver tests need `BENCH_TINYLLAMA_REPO=<local clone>`, else they skip).
 - Still on old code, replaced later: `slurm/benchmark.sbatch` + `scripts/_common.sh` (WP-6.2, currently broken: they call
   removed scripts).
 - Local machine: macOS arm64. Engine runs here prove function only (brief §6.2, §12).
