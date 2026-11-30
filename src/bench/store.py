@@ -16,12 +16,21 @@ Layout and every field: `docs/results-format.md`. This module implements, for on
    `[none]` (results-format §7.1). A monitor that raises is recorded as a `monitor_error` warning
    and never stops the run. The default set is `default_monitors`; `execute_cell(monitors=...)`
    replaces it (tests, stand-ins).
-5. The trace is validated with `bench.trace.validate_trace`. `summary.json` gets `status`, the
-   validity checks, the warnings and the monitors' fragments (`perf`, `power`, `peak_rss_bytes`,
-   `process_tree`, `rss_by_node_bytes`); `power.idle_baseline` points at the campaign's `idle/`
-   baseline when there is one. **No metric is computed here**: metric and phase fields are `null`
-   with a warning that names the work package.
-6. One row is appended to `<campaign dir>/index.csv`.
+5. Finalize (`_finalize`), after the monitors stopped. `summary.json` gets the monitors' fragments
+   (`perf`, `power`, `peak_rss_bytes`, `process_tree`, `rss_by_node_bytes`); `power.idle_baseline`
+   points at the campaign's `idle/` baseline when there is one. Then the metrics
+   (`bench.metrics.compute_summary_metrics`, WP-5.1): `parameters`, `load_s`, `metrics`,
+   `metrics_by_perf_group`, `phases` into `summary.json`, and each request's metrics into its
+   `requests.jsonl` line. The driver appends that file while it runs; at finalize the harness
+   writes it once more, with `"metrics"` spliced into every line and every other byte kept, as one
+   atomic replace (results-format §7.2); it is never touched again. Then the validity checks
+   (`bench.checks.evaluate_run`, WP-5.2) on the directory: `checks`, `status`, `reasons`,
+   `variant_detected`, `variant_check`, plus the store's own `harness` check (the harness got
+   through the run and its finalization). A metrics or checks stage that raises becomes a
+   `finalize_error` warning and a failed `harness` check: the run is `invalid`, never lost.
+6. One row is appended to `<campaign dir>/index.csv` (status, reasons, medians, CVs, `cv_flag`).
+7. A valid campaign run updates `<campaign dir>/agreement.csv` (`bench.checks.write_agreement`,
+   idempotent and append-only); ad-hoc runs do not (`_update_agreement`).
 
 A failed, crashed or killed driver, or a harness error, still leaves a run directory with
 `status: invalid` and the reason (brief §4.6). Nothing is deleted or overwritten (CLAUDE.md rule 4).
@@ -55,6 +64,7 @@ import yaml
 
 from . import __version__
 from .artifacts import ArtifactError
+from .checks import CHECK_NAMES, CheckResult, cv_flag, evaluate_run, index_status, write_agreement
 from .config import (
     REPO_ROOT,
     Cell,
@@ -62,9 +72,10 @@ from .config import (
     WorkloadSuite,
 )
 from .engines.base import CellPlan, CollectedTrace, Command, Engine, RunPaths
+from .metrics import MetricsResult, compute_summary_metrics, inputs_from_run_yaml
 from .monitor import MonitorContext, MonitorResult, warning_from_text
 from .topology import Topology
-from .trace import Problem, write_json
+from .trace import REQUESTS_FILE, write_json
 from .types import ResolvedPlacement
 
 __all__ = [
@@ -91,7 +102,6 @@ __all__ = [
 ]
 
 SCHEMA_VERSION = "1.0"
-SIZE_BUDGET_BYTES = 20 * 1024 * 1024
 ADHOC_CAMPAIGN = "adhoc"
 INDEX_FILE = "index.csv"
 RUN_FILE = "run.yaml"
@@ -537,6 +547,14 @@ _STORE_FIELDS = frozenset(
         "requests",
         "size_bytes",
         "monitors",
+        # filled at finalize from bench.metrics (WP-5.1) and bench.checks (WP-5.2)
+        "parameters",
+        "load_s",
+        "metrics",
+        "metrics_by_perf_group",
+        "phases",
+        "variant_detected",
+        "variant_check",
     }
 )
 
@@ -747,94 +765,28 @@ def _check(result: str, detail: str | None = None, value: Any = None) -> dict[st
     return {"result": result, "detail": detail, "value": value}
 
 
-def _checks(
-    plan: CellPlan,
-    exit_code: int | None,
-    signal_name: str | None,
-    collected: CollectedTrace | None,
-    size_bytes: int,
-    harness_error: str | None,
-) -> tuple[dict[str, Any], list[dict[str, str]]]:
-    """The `checks` object of summary.json (docs/results-format.md §9) and the failing reasons."""
-    checks: dict[str, Any] = {}
-    failures: list[dict[str, str]] = []
-
-    def fail(name: str, message: str, value: Any = None) -> None:
-        checks[name] = _check("fail", message, value)
-        failures.append({"check": name, "message": message})
-
-    if harness_error is not None:
-        fail("harness", harness_error)
-    if signal_name is not None:
-        fail("driver_exit", f"the driver was killed by {signal_name}", signal_name)
-    elif exit_code is None:
-        fail("driver_exit", "the driver did not run or its exit status is unknown")
-    elif exit_code != 0:
-        fail(
-            "driver_exit",
-            f"the driver exited with code {exit_code} (drivers/README.md §5)",
-            exit_code,
-        )
-    else:
-        checks["driver_exit"] = _check("pass", value=0)
-
-    problems: list[Problem] = list(collected.problems) if collected else []
-    if collected is None:
-        checks["trace_valid"] = _check("skipped", "the trace was not collected")
-    elif problems:
-        fail("trace_valid", "; ".join(str(p) for p in problems), [p.code for p in problems])
-    else:
-        checks["trace_valid"] = _check("pass")
-
-    def codes(*names: str) -> list[Problem]:
-        return [p for p in problems if p.code in names]
-
-    if collected is not None:
-        for name, source_code in (
-            ("output_length", "token_count"),
-            ("merged_stream_items", "merged_stream_items"),
-            ("manifest_hash", "manifest_mismatch"),
-            ("request_count", "request_count"),
-        ):
-            found = codes(source_code)
-            if found:
-                fail(name, "; ".join(str(p) for p in found))
-            else:
-                checks[name] = _check("pass")
-        wrong = [
-            r.get("request_index")
-            for r in collected.requests
-            if isinstance(r, Mapping) and r.get("prompt_tokens") != plan.cell.input_tokens
-        ]
-        if wrong:
-            fail(
-                "prompt_length",
-                f"prompt_tokens != {plan.cell.input_tokens} in request(s) {wrong}",
-                wrong,
-            )
-        else:
-            checks["prompt_length"] = _check("pass")
-        if any(
-            isinstance(r, Mapping) and r.get("manifest_sha256") != plan.manifest_sha256
-            for r in collected.requests
-        ) and "manifest_hash" not in {f["check"] for f in failures}:
-            fail("manifest_hash", "a request carries a different manifest_sha256")
-    for name, why in (
-        ("placement_match", "evidence is in placement.json; the check is evaluated in WP-5.2"),
-        ("amx_prefill", "evidence is in perf/windows.json; the check is evaluated in WP-5.2"),
-        ("amx_unexpected", "evidence is in perf/windows.json; the check is evaluated in WP-5.2"),
-        ("no_multiplexing", "evidence is summary.perf.min_running_pct; evaluated in WP-5.2"),
-        ("prefix_cache_off", "applies to vLLM only (WP-3.3)"),
-        ("cv", "metrics are computed in WP-5.1"),
-    ):
-        checks[name] = _check("skipped", why)
-    if size_bytes > SIZE_BUDGET_BYTES:
-        checks["size_budget"] = _check(
-            "warn", f"run directory is {size_bytes} bytes (budget {SIZE_BUDGET_BYTES})", size_bytes
-        )
-    else:
-        checks["size_budget"] = _check("pass", value=size_bytes)
-    return checks, failures
+def _fold_engine_problems(
+    collected: CollectedTrace | None, checks: dict[str, Any], reasons: list[dict[str, str]]
+) -> None:
+    """The adapter's own findings from `Engine.collect` (a missing `engine/driver.json`, vLLM
+    `kv_dtype_mismatch`, ...) fail `trace_valid`, as they did before I-3. Problems that
+    `bench.checks` already reported (same text in its detail) are not repeated."""
+    if collected is None or not collected.problems:
+        return
+    current = checks.get("trace_valid") or {}
+    prior = current.get("detail") if current.get("result") == "fail" else None
+    extra = [p for p in collected.problems if str(p) not in (prior or "")]
+    if not extra:
+        return
+    detail = "; ".join(str(p) for p in extra)
+    value = current.get("value") if isinstance(current.get("value"), list) else []
+    checks["trace_valid"] = _check(
+        "fail",
+        "; ".join(text for text in (prior, detail) if text),
+        [*value, *(p.code for p in extra)],
+    )
+    if not any(reason["check"] == "trace_valid" for reason in reasons):
+        reasons.append({"check": "trace_valid", "message": detail})
 
 
 def _calibration() -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -1046,26 +998,31 @@ def _placement_record(ctx: _Context) -> dict[str, Any]:
     }
 
 
-_NOT_COMPUTED_FIELDS = (
-    "metrics",
-    "metrics_by_perf_group",
-    "phases",
-    "parameters",
-    "load_s",
-)
+#: summary.json fields filled by `bench.metrics` (WP-5.1); `null` when that stage failed.
+_METRIC_FIELDS = ("parameters", "load_s", "metrics", "metrics_by_perf_group", "phases")
+#: `index.csv` median columns and the metric they come from (results-format §6.1).
+_INDEX_MEDIANS = ("ttft_s", "prefill_tps", "decode_tps", "tpot_s", "e2e_s")
 
 
-def _index_row(ctx: _Context, summary: Mapping[str, Any]) -> dict[str, Any]:
+def _index_row(
+    ctx: _Context,
+    summary: Mapping[str, Any],
+    checked: CheckResult,
+    metrics: MetricsResult | None,
+) -> dict[str, Any]:
+    """One `index.csv` row (results-format §6.1). `checked` carries every reason of the run (the
+    store's `harness` check included); `metrics` is `None` when the metrics stage failed."""
     plan = ctx.plan
     artifact = plan.artifact
     protocol = plan.protocol
+    status, reasons = index_status(checked)
     row: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "campaign": ctx.campaign,
         "run_id": plan.run_id,
         "cell_id": plan.cell.cell_id,
-        "status": summary["status"],
-        "reasons": ";".join(reason["check"] for reason in summary["reasons"]) or None,
+        "status": status,
+        "reasons": reasons,
         "skip_reason": None,
         "engine": plan.engine.key,
         "variant": plan.engine.variant,
@@ -1087,9 +1044,18 @@ def _index_row(ctx: _Context, summary: Mapping[str, Any]) -> dict[str, Any]:
         "measured_requests": protocol.measured_requests,
         "started_utc": _utc(ctx.reservation.started),
         "node": socket.gethostname(),
+        "cv_flag": cv_flag(checked),
+        "load_s": summary.get("load_s"),
         "peak_rss_bytes": summary.get("peak_rss_bytes"),
         "warnings_count": len(summary["warnings"]),
     }
+    aggregated = summary.get("metrics") if isinstance(summary.get("metrics"), Mapping) else {}
+    for name in _INDEX_MEDIANS:
+        value = aggregated.get(name)
+        row[f"{name}_median"] = value.get("median") if isinstance(value, Mapping) else None
+    cvs = metrics.cv if metrics is not None else {}
+    row["ttft_s_cv"] = cvs.get("ttft_s")
+    row["decode_tps_cv"] = cvs.get("decode_tps")
     return row
 
 
@@ -1499,6 +1465,188 @@ def _idle_baseline(ctx: _Context) -> tuple[str | None, dict[str, Any] | None]:
     return relative, None
 
 
+def _attach_request_metrics(
+    run_dir: Path, per_request: Mapping[int, Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """Add `metrics` to every line of the driver's `requests.jsonl` (results-format §7.2: "the
+    harness adds `metrics` once, when it finalizes the run; it never changes the other fields").
+
+    The driver appends the lines while it runs; the file becomes a result here, at finalize, and is
+    written exactly once: every line is kept byte for byte and `,"metrics":{...}` is spliced in
+    before its closing brace, then the whole file replaces the driver's atomically (temporary file
+    + rename). A line is keyed like `bench.metrics.requests_metrics` keys it: its `request_index`,
+    else its position among the object lines. A line that is not a JSON object, already has
+    `metrics`, or shares its key with another line is kept unchanged, with a warning. Returns the
+    warnings; nothing is written when no line gets metrics."""
+    path = run_dir / REQUESTS_FILE
+    if not path.exists():
+        return []  # no trace: the metrics and checks already say so
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    keyed: list[tuple[str, dict[str, Any] | None, int | None]] = []
+    position = 0
+    for line in lines:
+        try:
+            parsed = json.loads(line) if line.strip() else None
+        except ValueError:
+            parsed = None
+        if not isinstance(parsed, dict):
+            keyed.append((line, None, None))
+            continue
+        index = parsed.get("request_index")
+        is_int = isinstance(index, int) and not isinstance(index, bool)
+        keyed.append((line, parsed, index if is_int else position))
+        position += 1
+    counts: dict[int, int] = {}
+    for _line, _parsed, key in keyed:
+        if key is not None:
+            counts[key] = counts.get(key, 0) + 1
+
+    out: list[str] = []
+    skipped: dict[str, list[str]] = {}
+    changed = False
+    for number, (line, parsed, key) in enumerate(keyed, start=1):
+        why = None
+        if parsed is None:
+            if line.strip():
+                why = "a line that is not a JSON object"
+        elif key is None or counts[key] > 1:
+            why = "a request_index that appears on more than one line"
+        elif "metrics" in parsed:
+            why = "a line that already has metrics (written by the driver)"
+        elif key not in per_request:
+            why = "a line the metrics stage computed nothing for"
+        if why is None and parsed is not None and key is not None:
+            body = line.rstrip()
+            ending = line[len(body) :]
+            payload = json.dumps(
+                per_request[key], separators=(",", ":"), ensure_ascii=False, allow_nan=False
+            )
+            joiner = "," if parsed else ""
+            spliced = f'{body[:-1]}{joiner}"metrics":{payload}}}'
+            try:
+                same = json.loads(spliced) == {**parsed, "metrics": json.loads(payload)}
+            except ValueError:
+                same = False
+            if body.endswith("}") and same:
+                out.append(spliced + ending)
+                changed = True
+                continue
+            why = "a line whose text could not be extended safely"
+        out.append(line)
+        if why is not None:
+            label = f"requests.{key}.metrics" if key is not None else f"requests.line{number}"
+            skipped.setdefault(why, []).append(label)
+    if changed:
+        temporary = path.with_name(path.name + ".tmp")
+        temporary.write_text("".join(out), encoding="utf-8")
+        os.replace(temporary, path)
+    return [
+        warning(
+            "request_metrics_not_attached",
+            f"requests.jsonl: no metrics added to {why}",
+            fields,
+        )
+        for why, fields in skipped.items()
+    ]
+
+
+def _amx_busy_cycles(metrics: MetricsResult | None) -> dict[str, float | None] | None:
+    """`{prefill, decode}` total `amx_busy_cycles` over the measured requests, for
+    `evaluate_run`. The phase Stat holds no sum, so the total is `mean × n` (the sum of the
+    per-request values); `None` where the Stat has no value (not measured)."""
+    if metrics is None:
+        return None
+    out: dict[str, float | None] = {}
+    for phase in ("prefill", "decode"):
+        block = metrics.phases.get(phase) if isinstance(metrics.phases, Mapping) else None
+        total = block.get("total") if isinstance(block, Mapping) else None
+        value = total.get("amx_busy_cycles") if isinstance(total, Mapping) else None
+        n = value.get("n") if isinstance(value, Mapping) else None
+        mean = value.get("mean") if isinstance(value, Mapping) else None
+        out[phase] = float(mean) * n if n and mean is not None else None
+    return out
+
+
+def _by_group_null_notes(
+    by_group: Any, warnings: Sequence[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """results-format §7.5: every null is named. `bench.metrics` names the empty pooled Stats
+    (`metrics.<name>`) but not the same Stats per perf group; name those not yet covered."""
+    named = {f for w in warnings for f in w.get("fields", ())}
+    missing: list[str] = []
+    for group, block in (by_group or {}).items() if isinstance(by_group, Mapping) else ():
+        for name, value in block.items() if isinstance(block, Mapping) else ():
+            path = f"metrics_by_perf_group.{group}.{name}"
+            if isinstance(value, Mapping) and value.get("n") == 0 and path not in named:
+                missing.append(path)
+    if not missing:
+        return []
+    return [
+        warning(
+            "no_values",
+            "no measured request of this perf group has a value (see the request warnings and "
+            "the pooled metrics.<name> warning)",
+            missing,
+        )
+    ]
+
+
+def _compute_metrics(
+    ctx: _Context,
+    record: Mapping[str, Any],
+    perf: Any,
+    records: Sequence[Mapping[str, Any]],
+    idle_path: str | None,
+) -> MetricsResult:
+    """`bench.metrics.compute_summary_metrics` with the inputs of `run.yaml` (as written), the
+    monitors' `summary.perf`, the collected trace lines and the campaign's idle baseline (only
+    when `_idle_baseline` accepted it for this node)."""
+    kw = inputs_from_run_yaml(_plain(record))
+    idle_dir = ctx.reservation.campaign_dir / IDLE_DIR if idle_path is not None else None
+    return compute_summary_metrics(
+        ctx.reservation.run_dir,
+        kw["protocol"],
+        kw["model_facts"],
+        kw["calibration"],
+        idle_dir=idle_dir,
+        checkpoint=kw["checkpoint"],
+        kv_dtype=kw["kv_dtype"],
+        placement=kw["placement"],
+        sockets=kw["sockets"],
+        perf=perf if isinstance(perf, Mapping) else None,
+        records=records,
+    )
+
+
+def _update_agreement(ctx: _Context) -> None:
+    """results-format §6.2: append the campaign's new cross-engine pairs (`write_agreement` is
+    idempotent and append-only). Campaign runs only: ad-hoc runs share `<results>/adhoc/` across
+    sessions, manifests and nodes, so their pairs would not be a controlled comparison and
+    `agreement.csv` is a campaign file. A `short_fp32_agreement` row is logged as a warning; it
+    is campaign evidence, not part of the finished run's summary. A failure here is logged; the
+    run (already written) is not touched."""
+    run_id = ctx.plan.run_id
+    if ctx.campaign is None:
+        logger.debug("%s: ad-hoc run, %s is campaign-level: not updated", run_id, "agreement.csv")
+        return
+    try:
+        report = write_agreement(ctx.reservation.campaign_dir)
+    except Exception as exc:  # the run is written; reported only
+        logger.error("%s: could not update agreement.csv: %s: %s", run_id, type(exc).__name__, exc)
+        return
+    for row in report.appended:
+        message = (
+            f"{row['run_id_a']} ({row['engine_a']}) vs {row['run_id_b']} ({row['engine_b']}): "
+            f"{row['status']}, first divergence {row['first_divergence']}"
+        )
+        if row["status"] == "short_fp32_agreement":
+            logger.warning("agreement: short_fp32_agreement: %s", message)
+        else:
+            logger.info("agreement: %s", message)
+    for note in report.warnings:
+        logger.info("agreement: %s: %s", note["code"], note["message"])
+
+
 def _finalize(
     ctx: _Context,
     collected: CollectedTrace | None,
@@ -1506,6 +1654,11 @@ def _finalize(
     signal_name: str | None,
     harness_error: str | None,
 ) -> RunResult:
+    """Complete the run directory: `run.yaml` (with `engine.resolved`), the fallback
+    `placement.json`, the monitors' fragments, the metrics (WP-5.1: `summary.json` and each
+    `requests.jsonl` line), the validity checks (WP-5.2), `summary.json`, one `index.csv` row and,
+    for a valid campaign run, `agreement.csv`. A stage that raises never loses the run: it becomes
+    a `finalize_error` warning and a failed `harness` check."""
     plan, run_dir = ctx.plan, ctx.reservation.run_dir
     # run.yaml: complete it where the driver told us what it resolved, or write it if the harness
     # failed before it could be written.
@@ -1526,29 +1679,31 @@ def _finalize(
     if not (run_dir / PLACEMENT_FILE).exists():  # the placement monitor's file is never replaced
         write_json(run_dir / PLACEMENT_FILE, _placement_record(ctx))
 
-    size_bytes = _directory_size(run_dir)  # excludes summary.json itself, written next
-    checks, reasons = _checks(plan, exit_code, signal_name, collected, size_bytes, harness_error)
     warnings = list(record["warnings"])
-    warnings.append(
-        warning(
-            "metrics_not_computed",
-            "metrics are computed in WP-5.1",
-            list(_NOT_COMPUTED_FIELDS),
-        )
-    )
-    if size_bytes > SIZE_BUDGET_BYTES:
-        warnings.append(
-            warning("size_budget", f"run directory is {size_bytes} bytes", ["size_bytes"])
-        )
+    harness_failures = [harness_error] if harness_error is not None else []
     requests = collected.requests if collected is not None else []
+    records = [r for r in requests if isinstance(r, Mapping)]
+    request_fields = [
+        f"requests.{r['request_index'] if 'request_index' in r else i}.metrics"
+        for i, r in enumerate(records)
+    ]
+
+    def stage_failed(stage: str, exc: Exception, fields: Sequence[str]) -> None:
+        logger.error("%s: the %s stage failed", plan.run_id, stage, exc_info=exc)
+        message = f"the {stage} stage raised {type(exc).__name__}: {exc}"
+        warnings.append(warning("finalize_error", message, fields))
+        harness_failures.append(message)
+
     summary: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "run_id": plan.run_id,
         "cell_id": plan.cell.cell_id,
-        "status": "invalid" if reasons else "valid",
-        "reasons": reasons,
+        "status": None,
+        "reasons": [],
         "warnings": warnings,
-        "checks": checks,
+        "checks": {},
+        "variant_detected": None,
+        "variant_check": None,
         "driver_exit_code": exit_code,
         "requests": {
             "warmup": plan.protocol.warmup_requests,
@@ -1570,7 +1725,7 @@ def _finalize(
             "min_running_pct": None,
         },
         "power": {"available": False, "source": None, "domains": [], "idle_baseline": None},
-        "size_bytes": size_bytes,
+        "size_bytes": None,
     }
     if signal_name is not None:
         summary["driver_signal"] = signal_name
@@ -1580,12 +1735,86 @@ def _finalize(
         summary["power"]["idle_baseline"] = idle_path
     if idle_warning is not None:
         warnings.append(idle_warning)
+
+    # Metrics (WP-5.1), after the monitors stopped: the series and markers are complete.
+    metrics: MetricsResult | None = None
+    try:
+        metrics = _compute_metrics(ctx, record, summary.get("perf"), records, idle_path)
+    except Exception as exc:  # a broken stage must not lose the run
+        stage_failed("metrics", exc, [*_METRIC_FIELDS, *request_fields])
+    if metrics is not None:
+        summary.update(metrics.to_summary())
+        warnings.extend(metrics.warnings)
+        warnings.extend(_by_group_null_notes(metrics.metrics_by_perf_group, warnings))
+        try:
+            warnings.extend(_attach_request_metrics(run_dir, metrics.requests_metrics))
+        except Exception as exc:
+            stage_failed("requests.jsonl metrics", exc, request_fields)
+
+    # Validity checks (WP-5.2), on the directory as it now is (summary.json not yet written).
+    size_bytes = _directory_size(run_dir)  # excludes summary.json itself, written last
+    summary["size_bytes"] = size_bytes
+    checked: CheckResult | None = None
+    try:
+        checked = evaluate_run(
+            run_dir,
+            driver_exit_code=exit_code,
+            driver_signal=signal_name,
+            perf=summary["perf"] if isinstance(summary.get("perf"), Mapping) else None,
+            amx_busy_cycles=_amx_busy_cycles(metrics),
+            running_pct_by_event=None,
+            cv=(
+                {"ttft_s": metrics.cv.get("ttft_s"), "decode_tps": metrics.cv.get("decode_tps")}
+                if metrics is not None
+                else None
+            ),
+            cv_threshold=None,
+            size_bytes=size_bytes,
+            placement_threshold=None,
+        )
+    except Exception as exc:
+        stage_failed(
+            "checks",
+            exc,
+            [*(f"checks.{name}" for name in CHECK_NAMES), "variant_detected", "variant_check"],
+        )
+
+    # The store's own check: did the harness itself get through the run and its finalization?
+    checks: dict[str, Any] = {}
+    reasons: list[dict[str, str]] = []
+    if harness_failures:
+        detail = "; ".join(harness_failures)
+        checks["harness"] = _check("fail", detail)
+        reasons.append({"check": "harness", "message": detail})
+    else:
+        checks["harness"] = _check("pass")
+    if checked is not None:
+        checks.update(checked.to_summary_fields()["checks"])
+        reasons.extend(dict(r) for r in checked.reasons)
+        warnings.extend(checked.warnings)
+        summary["variant_detected"] = checked.variant_detected
+        summary["variant_check"] = checked.variant_check
+    else:
+        for name in CHECK_NAMES:
+            checks[name] = _check("skipped", "the checks stage failed (see the harness check)")
+    _fold_engine_problems(collected, checks, reasons)
+    combined = CheckResult(
+        checks=checks,
+        status="invalid" if reasons else "valid",
+        reasons=reasons,
+        warnings=[],
+        variant_detected=summary["variant_detected"],
+        variant_check=summary["variant_check"],
+    )
+    summary.update(combined.to_summary_fields())
     write_json(run_dir / SUMMARY_FILE, summary)
     try:
-        append_index(ctx.reservation.campaign_dir, _index_row(ctx, summary))
+        append_index(ctx.reservation.campaign_dir, _index_row(ctx, summary, combined, metrics))
     except (OSError, StoreError) as exc:  # the run stays; the index problem is reported loudly
         logger.error("%s: could not append to %s: %s", plan.run_id, INDEX_FILE, exc)
     logger.info("%s: %s %s", plan.run_id, summary["status"], [r["check"] for r in reasons])
+    if combined.valid:  # a pair needs two valid runs; the later one adds it
+        _update_agreement(ctx)
     return RunResult(
         run_id=plan.run_id,
         run_dir=run_dir,
