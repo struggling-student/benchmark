@@ -375,7 +375,7 @@ class PipeLog:
 
 class ControlPipe:
     """The directory with the two FIFOs of `drivers/README.md` §3 and the harness side of the
-    protocol: answer `ready k` with `go k`, note `done n`.
+    protocol: answer `ready k` with `go k`, answer `done n` with `bye`.
 
     FIFOs are opened non-blocking and polled, so a driver that dies before it opens its ends cannot
     hang the harness. The directory lives outside the results tree (FIFOs are never committed).
@@ -384,6 +384,7 @@ class ControlPipe:
     def __init__(self, directory: Path | None = None) -> None:
         self._owns = directory is None
         self._writer: int | None = None
+        self._said_bye = False
         self.directory = Path(directory or tempfile.mkdtemp(prefix="bench-control-"))
         self.to_harness = self.directory / "to-harness"
         self.to_driver = self.directory / "to-driver"
@@ -400,13 +401,17 @@ class ControlPipe:
     ) -> PipeLog:
         """Serve the driver until it exits. Raises `TimeoutError` after `timeout_s` seconds.
 
-        `on_ready(k)` runs before `go k` is written (the driver waits for it); `on_done(n)` runs
-        when `done n` arrives (the driver does not wait: it writes `clock.json` and
-        `engine/driver.json`, then exits)."""
+        `on_ready(k)` runs before `go k` is written and `on_done(n)` before `bye` is written: the
+        driver waits for both, so it is alive while they run (`done n` comes after the last
+        request, `bye` lets the driver tear down; ADR-034 amendment). `to-driver` is closed right
+        after `bye`, and also when this method raises (a timeout, a failing callback): end of file
+        ends the driver's wait for `bye` as well, so the driver never waits for a harness that has
+        given up."""
         log = PipeLog()
         deadline = None if timeout_s is None else time.monotonic() + timeout_s
         reader = os.open(self.to_harness, os.O_RDONLY | os.O_NONBLOCK)
         self._writer = None
+        self._said_bye = False
         pending = b""
         try:
             while True:
@@ -423,21 +428,22 @@ class ControlPipe:
                 pending += chunk
                 while b"\n" in pending:
                     raw, pending = pending.split(b"\n", 1)
-                    self._handle(raw.decode("ascii", "replace"), log, on_ready, on_done)
+                    self._handle(
+                        raw.decode("ascii", "replace"), log, on_ready, on_done, deadline, timeout_s
+                    )
                 if exited and not chunk:
                     break
                 if not chunk:
                     time.sleep(0.002)
         finally:
             os.close(reader)
-            if self._writer is not None:
-                os.close(self._writer)
-                self._writer = None
+            self._close_writer()
         return log
 
     def _try_open_writer(self) -> int | None:
-        """Open the write end of `to-driver` once the driver has its read end open (else ENXIO)."""
-        if self._writer is None:
+        """Open the write end of `to-driver` once the driver has its read end open (else ENXIO).
+        Never again after `bye`: the driver reads end of file from then on."""
+        if self._writer is None and not self._said_bye:
             try:
                 self._writer = os.open(self.to_driver, os.O_WRONLY | os.O_NONBLOCK)
             except OSError as exc:
@@ -445,15 +451,22 @@ class ControlPipe:
                     raise
         return self._writer
 
+    def _close_writer(self) -> None:
+        if self._writer is not None:
+            os.close(self._writer)
+            self._writer = None
+
     def _handle(
         self,
         line: str,
         log: PipeLog,
         on_ready: Callable[[int], None] | None,
         on_done: Callable[[int], None] | None = None,
+        deadline: float | None = None,
+        timeout_s: float | None = None,
     ) -> None:
         parts = line.split()
-        if len(parts) == 2 and parts[0] == "ready" and parts[1].isdigit():
+        if len(parts) == 2 and parts[0] == "ready" and parts[1].isdigit() and not self._said_bye:
             index = int(parts[1])
             log.ready.append(index)
             if on_ready is not None:
@@ -463,13 +476,31 @@ class ControlPipe:
                 log.unexpected.append(f"{line} (no reader on to-driver)")
                 return
             os.write(writer, f"go {index}\n".encode("ascii"))
-        elif len(parts) == 2 and parts[0] == "done" and parts[1].isdigit():
+        elif len(parts) == 2 and parts[0] == "done" and parts[1].isdigit() and not self._said_bye:
             log.done = int(parts[1])
             if on_done is not None:
-                on_done(log.done)
+                on_done(log.done)  # the driver waits for `bye`: it is alive while this runs
+            if deadline is not None and time.monotonic() > deadline:
+                # no `bye` from a harness that has given up: serve() closes to-driver (end of file)
+                raise TimeoutError(f"driver did not finish within {timeout_s} s")
+            self._say_bye(line, log)
         else:
             log.unexpected.append(line)
             logger.warning("unexpected line on the control pipe: %r", line)
+
+    def _say_bye(self, line: str, log: PipeLog) -> None:
+        """Write `bye` and close `to-driver` (drivers/README.md §2 step 6)."""
+        writer = self._try_open_writer()
+        self._said_bye = True
+        if writer is None:  # a driver that wrote `done` has its read end open
+            log.unexpected.append(f"{line} (no reader on to-driver)")
+            return
+        try:
+            os.write(writer, b"bye\n")
+        except BrokenPipeError:  # the driver is gone already: nothing waits for `bye`
+            log.unexpected.append(f"{line} (to-driver closed before bye)")
+        finally:
+            self._close_writer()
 
     def close(self) -> None:
         for path in (self.to_harness, self.to_driver):

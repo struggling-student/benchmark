@@ -1159,34 +1159,69 @@ static int pipe_send(Pipe *channel, const char *line, char *error, size_t size) 
   return 0;
 }
 
-static int pipe_wait_for_go(Pipe *channel, long index, char *error, size_t size) {
-  char line[64], expected[64];
-  snprintf(line, sizeof(line), "ready %ld\n", index);
-  if (pipe_send(channel, line, error, size))
-    return -1;
+/* Read one line from to-driver into `line` (without the '\n'). Returns 1 for a line, 0 for end of file (the harness
+ * closed its end), -1 for a read error or an over-long line. */
+static int pipe_read_line(Pipe *channel, char *line, size_t capacity) {
   size_t n = 0;
   for (;;) {
     char c;
     ssize_t got = read(channel->to_driver, &c, 1);
     if (got < 0 && errno == EINTR)
       continue;
-    if (got <= 0) {
-      snprintf(error, size, "expected 'go %ld', got end of file", index);
+    if (got < 0)
       return -1;
-    }
+    if (got == 0)
+      return 0;
     if (c == '\n')
       break;
-    if (n + 1 < sizeof(line))
+    if (n + 1 < capacity)
       line[n++] = c;
-    else {
-      snprintf(error, size, "expected 'go %ld', got an over-long line", index);
+    else
       return -1;
-    }
   }
   line[n] = 0;
+  return 1;
+}
+
+static int pipe_wait_for_go(Pipe *channel, long index, char *error, size_t size) {
+  char line[64], expected[64];
+  snprintf(line, sizeof(line), "ready %ld\n", index);
+  if (pipe_send(channel, line, error, size))
+    return -1;
+  int got = pipe_read_line(channel, line, sizeof(line));
+  if (got <= 0) {
+    snprintf(error, size, "expected 'go %ld', got %s", index,
+             got ? "a read error or an over-long line" : "end of file");
+    return -1;
+  }
   snprintf(expected, sizeof(expected), "go %ld", index);
   if (strcmp(line, expected)) {
     snprintf(error, size, "expected 'go %ld', got '%s'", index, line);
+    return -1;
+  }
+  return 0;
+}
+
+/* drivers/README.md §2 step 6 (contract 1.1): after `done n`, wait for `bye` or end of file before tearing down, so
+ * the harness can read the process (numa_maps, ADR-034) while it is alive. The wait lies after t_done of the last
+ * request, outside every timed window. End of file is not an error (the harness closed its end, e.g. after a timeout):
+ * it is noted in driver.json. Any other line is a protocol error (exit 5). */
+static int pipe_finish(Pipe *channel, long total, char *error, size_t size) {
+  char line[64];
+  snprintf(line, sizeof(line), "done %ld\n", total);
+  if (pipe_send(channel, line, error, size))
+    return -1;
+  int got = pipe_read_line(channel, line, sizeof(line));
+  if (got == 0) {
+    bench_note("control pipe: end of file instead of 'bye' after 'done %ld' (the harness closed its end)", total);
+    return 0;
+  }
+  if (got < 0) {
+    snprintf(error, size, "expected 'bye', got a read error or an over-long line");
+    return -1;
+  }
+  if (strcmp(line, "bye")) {
+    snprintf(error, size, "expected 'bye', got '%s'", line);
     return -1;
   }
   return 0;
@@ -1419,13 +1454,9 @@ int bench_main(int argc, char **argv, BenchEngine *engine) {
   if (engine->after_requests && positions > 0 &&
       (code = engine->after_requests(engine->context, (int)positions, error, sizeof(error))))
     goto end;
-  if (o->control_pipe) {
-    char line[64];
-    snprintf(line, sizeof(line), "done %ld\n", total);
-    if (pipe_send(&control, line, error, sizeof(error))) {
-      code = BENCH_EXIT_PIPE;
-      goto end;
-    }
+  if (o->control_pipe && pipe_finish(&control, total, error, sizeof(error))) {
+    code = BENCH_EXIT_PIPE;
+    goto end;
   }
   if (mismatched) {
     code = BENCH_EXIT_COUNT;
@@ -1433,7 +1464,8 @@ int bench_main(int argc, char **argv, BenchEngine *engine) {
   }
 
 end:
-  /* 6. End: end anchor, clock.json, driver.json; then the engine's own reports and teardown. */
+  /* 6. End (after `done n` and the wait for `bye`): end anchor, clock.json, driver.json; then the engine's own reports
+   * and teardown. */
   if (code && error[0]) {
     say(engine, error);
     bench_note("%s", error);

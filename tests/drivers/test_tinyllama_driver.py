@@ -166,6 +166,8 @@ class Run:
     out: Path
     stderr: str
     pipe: PipeLog | None
+    # contract 1.1, at `done n`: (driver still running, clock.json end) -- it waits for `bye`
+    at_done: tuple[bool, Any] | None = None
 
     @property
     def driver(self) -> dict[str, Any]:
@@ -217,6 +219,7 @@ def _run(argv: list[str], out: Path, env: Mapping[str, str], *, control_pipe: bo
                 argv, env=dict(env), stdout=stdout, stderr=stderr, timeout=300
             ).returncode
             log = None
+            at_done = None
         else:
             pipe = ControlPipe()
             try:
@@ -226,11 +229,21 @@ def _run(argv: list[str], out: Path, env: Mapping[str, str], *, control_pipe: bo
                     stdout=stdout,
                     stderr=stderr,
                 )
-                log = pipe.serve(process, timeout_s=300)
+                at_done = None
+
+                def on_done(count: int) -> None:
+                    nonlocal at_done
+                    del count
+                    clock = json.loads((out / "clock.json").read_text())
+                    flags = os.WEXITED | os.WNOHANG | os.WNOWAIT
+                    at_done = (os.waitid(os.P_PID, process.pid, flags) is None, clock["end"])
+
+                log = pipe.serve(process, on_done=on_done, timeout_s=300)
                 code = process.wait(timeout=60)
             finally:
                 pipe.close()
-    return Run(code=code, out=out, stderr=(log_dir / "stderr.log").read_text(), pipe=log)
+    stderr_text = (log_dir / "stderr.log").read_text()
+    return Run(code=code, out=out, stderr=stderr_text, pipe=log, at_done=at_done)
 
 
 def _driver(
@@ -326,6 +339,8 @@ def test_driver_output_validates_through_the_control_pipe(
     assert _validate(run) == []
     assert run.pipe is not None and run.pipe.ready == [0, 1, 2, 3] and run.pipe.done == 4
     assert not run.pipe.unexpected
+    assert run.at_done == (True, None)  # alive and not torn down until `bye`
+    assert not any("instead of 'bye'" in note for note in run.driver["notes"])
     requests = run.requests()
     assert [r["kind"] for r in requests] == ["warmup", "measured", "measured", "measured"]
     assert [r["perf_group"] for r in requests] == [None, "mem", "compute", "none"]
@@ -340,7 +355,7 @@ def test_driver_output_validates_through_the_control_pipe(
         "name": PROGRAMS[checkpoint],
         "version": "1.0",
         "source": "drivers/tinyllama_driver.c",
-        "contract": "1.0",
+        "contract": "1.1",
     }
     resolved = driver["resolved"]
     assert (
@@ -641,6 +656,72 @@ def test_control_pipe_errors_exit_5(tl_build: Build, tmp_path: Path, answer: byt
     out = Path(values["--output-dir"])
     assert json.loads((out / "clock.json").read_text())["end"] is not None
     assert not (out / "requests.jsonl").exists()
+
+
+@pytest.mark.parametrize(
+    ("answer", "code"),
+    [(None, 0), (b"nonsense\n", 5), (b"go 4\n", 5)],
+    ids=["eof", "wrong-line", "go"],
+)
+def test_control_pipe_answer_after_done(
+    tl_build: Build, tmp_path: Path, answer: bytes | None, code: int
+) -> None:
+    """Contract 1.1 (drivers/common/bench.c): after `done 4` the driver waits; end of file ends
+    the wait normally (noted in driver.json), any line but `bye` is exit 5."""
+    import errno
+    import time
+
+    argv, values = _args(tl_build, tmp_path)
+    pipe = ControlPipe()
+    try:
+        process = subprocess.Popen(
+            argv + ["--control-pipe", str(pipe.directory)],
+            env=_engine_env(),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        reader = os.open(pipe.to_harness, os.O_RDONLY | os.O_NONBLOCK)
+        deadline = time.monotonic() + 120
+        while True:
+            try:
+                writer = os.open(pipe.to_driver, os.O_WRONLY | os.O_NONBLOCK)
+                break
+            except OSError as exc:
+                assert exc.errno == errno.ENXIO and time.monotonic() < deadline
+                time.sleep(0.005)
+
+        def line() -> bytes:
+            data = b""
+            while b"\n" not in data:
+                try:
+                    data += os.read(reader, 64)
+                except BlockingIOError:
+                    time.sleep(0.002)
+                assert time.monotonic() < deadline
+            return data
+
+        for index in range(4):
+            assert line() == f"ready {index}\n".encode()
+            os.write(writer, f"go {index}\n".encode())
+        assert line() == b"done 4\n"
+        time.sleep(0.2)
+        assert process.poll() is None  # waiting for `bye`
+        if answer is None:
+            os.close(writer)
+        else:
+            os.write(writer, answer)
+        assert process.wait(timeout=60) == code
+        os.close(reader)
+        if answer is not None:
+            os.close(writer)
+    finally:
+        pipe.close()
+    out = Path(values["--output-dir"])
+    notes = json.loads((out / "engine" / "driver.json").read_text())["notes"]
+    assert any("instead of 'bye'" in note for note in notes) == (answer is None)
+    assert any("expected 'bye'" in note for note in notes) == (code == 5)
+    assert json.loads((out / "clock.json").read_text())["end"] is not None
+    assert len(read_jsonl(out / "requests.jsonl")) == 4
 
 
 # --------------------------------------------------------------------------------------------------

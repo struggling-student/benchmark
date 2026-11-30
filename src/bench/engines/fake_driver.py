@@ -42,10 +42,11 @@ from ..trace import (
     write_json,
 )
 
-__all__ = ["DRIVER_NAME", "DRIVER_VERSION", "FAIL_MODES", "main", "token_id"]
+__all__ = ["CONTRACT_VERSION", "DRIVER_NAME", "DRIVER_VERSION", "FAIL_MODES", "main", "token_id"]
 
 DRIVER_NAME = "fake_driver"
 DRIVER_VERSION = "1.0"
+CONTRACT_VERSION = "1.1"  # drivers/README.md
 FAIL_MODES = ("none", "token_count", "merged_item", "non_monotonic", "crash", "error")
 
 EXIT_OK = 0
@@ -159,8 +160,21 @@ class _Pipe:
             shown = "end of file" if not line else repr(line)
             raise DriverExit(EXIT_PIPE, f"expected 'go {index}', got {shown}")
 
-    def done(self, count: int) -> None:
+    def finish(self, count: int) -> str | None:
+        """Write `done n`, then wait for `bye` or end of file before tearing down (contract 1.1,
+        `drivers/README.md` §2 step 6): the harness reads the process while it is alive. Returns a
+        note for `engine/driver.json` on end of file; any other line exits 5."""
         self._send(f"done {count}")
+        assert self._in is not None
+        line = self._in.readline()
+        if not line:
+            return (
+                f"control pipe: end of file instead of 'bye' after 'done {count}' "
+                "(the harness closed its end)"
+            )
+        if line.rstrip("\n") != "bye":
+            raise DriverExit(EXIT_PIPE, f"expected 'bye', got {line!r}")
+        return None
 
     def close(self) -> None:
         for handle in (self._out, self._in):
@@ -300,6 +314,7 @@ def _finish(
                 "name": DRIVER_NAME,
                 "version": DRIVER_VERSION,
                 "source": "src/bench/engines/fake_driver.py",
+                "contract": CONTRACT_VERSION,
             },
             "engine": None,
             "argv": [sys.argv[0], *argv],  # contract: argv[0] included
@@ -376,8 +391,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             pending.extend(markers)
             append_jsonl(requests_path, request)
             _flush_markers(markers_path, pending)
-        if pipe is not None:
-            pipe.done(total)
+        if pipe is not None and (note := pipe.finish(total)) is not None:
+            notes.append(note)
         if mismatched:
             code = EXIT_COUNT
             notes.append("at least one request produced a different number of tokens")

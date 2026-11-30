@@ -1,4 +1,4 @@
-/* The shared timing core of the native drivers (drivers/README.md, contract 1.0).
+/* The shared timing core of the native drivers (drivers/README.md, contract 1.1).
  *
  * One engine-neutral loop for every native driver: command line, token-ID manifest and its sha256, load and prewarm
  * markers (ADR-013), the W + R request loop with one CLOCK_MONOTONIC stamp per generated token (ADR-003), the control
@@ -20,7 +20,7 @@
 extern "C" {
 #endif
 
-#define BENCH_CONTRACT_VERSION "1.0"     /* drivers/README.md */
+#define BENCH_CONTRACT_VERSION "1.1"     /* drivers/README.md */
 #define BENCH_TRACE_SCHEMA_VERSION "1.0" /* bench.trace.TRACE_SCHEMA_VERSION */
 #define BENCH_CLOCK "CLOCK_MONOTONIC"
 
