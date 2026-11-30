@@ -114,7 +114,64 @@ def test_plan_pilot_prints_24_cells(capsys: pytest.CaptureFixture[str]) -> None:
         assert field in first
     assert any("amx_expected=prefill" in line for line in cells)
     assert any("amx_expected=none" in line for line in cells)
-    assert any("WP-2.2" in line for line in out)  # capacity skips and the estimate come later
+    assert all("status=run" in line and "est_s=" in line for line in cells)
+    text = "\n".join(out)
+    assert "cells to run: 24; skipped (capacity): 0" in text
+    assert "estimate (±35%)" in text and "node-hours" in text
+
+
+@pytest.mark.parametrize(("campaign", "cells", "skipped"), [("core", 288, 0), ("full", 1404, 9)])
+def test_plan_core_and_full_print_cells_skips_and_totals(
+    campaign: str, cells: int, skipped: int, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["plan", campaign]) == 0
+    out = capsys.readouterr().out
+    assert f"{cells} cells in campaign {campaign!r}" in out
+    assert f"cells to run: {cells - skipped}; skipped (capacity): {skipped}" in out
+    assert out.count("status=skip") == skipped
+    if skipped:
+        assert "skipped cells (9):" in out
+        assert "skip: capacity: needs" in out and "HBM budget 56.0 GiB per socket" in out
+    assert "estimate (±35%)" in out
+
+
+def test_plan_json_is_machine_readable(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["plan", "pilot", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["totals"]["cells"] == 24 and data["totals"]["label"] == "estimate (±35%)"
+    assert data["cells"][0]["status"] == "run" and data["cells"][0]["time"]["total_s"] > 0
+    assert data["rate_sources"]["load"].startswith("assumption")
+
+
+def test_plan_rejects_a_campaign_with_the_fake_engine(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    raw = yaml.safe_load((Path(__file__).parents[1] / "configs/campaigns/pilot.yaml").read_text())
+    raw["key"] = "fake-campaign"
+    raw["matrix"] = [
+        {
+            "engines": ["fake"],
+            "models": ["llama-3.2-1b"],
+            "checkpoints": ["fp32"],
+            "placements": ["ddr-1s"],
+            "suites": [{"suite": "smoke"}],
+        }
+    ]
+    path = tmp_path / "fake-campaign.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    assert main(["plan", str(path)]) == 2
+    assert "ADR-022" in capsys.readouterr().err
+
+
+def test_plan_with_topology_uses_the_machine_budget(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("bench.topology.discover", lambda: virtual(1, 4))
+    assert main(["plan", "pilot", "--topology"]) == 0
+    captured = capsys.readouterr()
+    assert "capacity from topology (virtual) MemTotal" in captured.out
+    assert "status=unverified" in captured.out and "cells to run: 24" in captured.out
+    assert "capacity not verified" in captured.err
 
 
 def test_plan_accepts_a_path_and_rejects_an_unknown_campaign(

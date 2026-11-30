@@ -86,20 +86,57 @@ def _amx_text(cell: Cell) -> str:
 
 
 def _cmd_plan(args: argparse.Namespace) -> int:
+    from . import estimate  # local import: keeps this subcommand's edit self-contained
+
     campaign = load_campaign(args.campaign)
-    cells = expand_campaign(campaign)
-    for cell in cells:
+    try:
+        profile = estimate.load_node_profile(args.node)
+        budget = estimate.budget_from_profile(profile)
+        if args.topology:
+            from .topology import discover
+
+            budget = estimate.budget_from_topology(discover())
+        plan = estimate.plan_campaign(campaign, profile=profile, budget=budget)
+    except estimate.EstimateError as exc:
+        raise CliError(str(exc)) from exc
+    if args.json:
+        print(json.dumps(plan.to_dict(), indent=2))
+        return EXIT_OK
+    protocol = plan.protocol
+    print(
+        f"campaign {plan.campaign!r} (tier {plan.tier}): W={protocol.warmup_requests} "
+        f"R={protocol.measured_requests} prewarm={protocol.prewarm_seconds} s; capacity from "
+        f"{plan.budget_source}; KV dtype per ADR-009"
+    )
+    for item in plan.cells:
+        cell, cap = item.cell, item.capacity
+        resident = "?" if cap.weights_gib is None else f"{cap.weights_gib:.1f}"
+        needed = "?" if cap.needed_gib_per_socket is None else f"{cap.needed_gib_per_socket:.1f}"
+        status = "skip" if item.skipped else ("run" if cap.fits else "unverified")
+        seconds = "?" if item.time is None else f"{item.time.total_s:.0f}"
         print(
             f"{cell.cell_id}  engine={cell.engine} model={cell.model} checkpoint={cell.checkpoint}"
             f" placement={cell.placement} shape={cell.input_tokens}x{cell.output_tokens}"
             f" context_cap={cell.context_cap} amx_expected={_amx_text(cell)}"
+            f" resident_gib={resident} need_gib_per_socket={needed} status={status} est_s={seconds}"
         )
-    print(f"{len(cells)} cells in campaign {campaign.key!r} (tier {campaign.tier})")
+    if plan.skipped:
+        print(f"skipped cells ({len(plan.skipped)}):")
+        for item in plan.skipped:
+            print(f"  {item.cell.cell_id}: skip: {item.skip_reason}")
+    totals = plan.totals()
+    print(f"{totals['cells']} cells in campaign {plan.campaign!r} (tier {plan.tier})")
     print(
-        "capacity skips and the cost estimate are computed by the planner in WP-2.2; "
-        "this list is the full matrix"
+        f"cells to run: {totals['to_run']}; skipped (capacity): {totals['skipped']}; "
+        f"time unknown: {totals['unknown_time']}"
     )
-    for text in campaign.warnings:
+    print(
+        f"{estimate.ESTIMATE_LABEL}: {totals['estimated_seconds']:.0f} s = "
+        f"{totals['estimated_node_hours']:.1f} node-hours (one node, cells in sequence, one "
+        "process per cell; rates from prior art, load time an assumption; measured values "
+        "replace them)"
+    )
+    for text in (*plan.warnings, *campaign.warnings):
         print(f"warning: {campaign.source_path}: {text}", file=sys.stderr)
     return EXIT_OK
 
@@ -379,6 +416,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     plan = commands.add_parser("plan", help="expand a campaign into its cells")
     plan.add_argument("campaign", help="campaign key (configs/campaigns/<key>.yaml) or a path")
+    plan.add_argument("--json", action="store_true", help="print the plan as JSON")
+    plan.add_argument(
+        "--node",
+        default="xeon-max-9480-2s",
+        metavar="KEY",
+        help="node profile for capacity and rates (configs/nodes/<key>.yaml; planning only)",
+    )
+    plan.add_argument(
+        "--topology",
+        action="store_true",
+        help="take the memory budgets from this machine's topology instead of the node profile",
+    )
     plan.set_defaults(handler=_cmd_plan)
 
     run = commands.add_parser("run", help="run one cell per shape through an engine")
