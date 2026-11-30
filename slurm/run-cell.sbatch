@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One campaign cell on one exclusive node:  bench campaign NAME --only CELL_ID
 #
-#   sbatch ... slurm/run-cell.sbatch CAMPAIGN CELL_ID        (use slurm/submit-campaign.sh, which sets the options)
+#   sbatch ... slurm/run-cell.sbatch CAMPAIGN CELL_ID [CAMPAIGN_ID]   (use slurm/submit-campaign.sh, which sets the options)
 #
 # Required environment (submit-campaign.sh exports it): BENCH_CONFIG (your cluster env file) and BENCH_REPO_ROOT (this
 # checkout; Slurm copies the script to a spool directory, so it cannot be derived from BASH_SOURCE).
@@ -18,7 +18,9 @@
 set -euo pipefail
 
 campaign="${1:?usage: run-cell.sbatch CAMPAIGN CELL_ID}"
-cell="${2:?usage: run-cell.sbatch CAMPAIGN CELL_ID}"
+cell="${2:?usage: run-cell.sbatch CAMPAIGN CELL_ID [CAMPAIGN_ID]}"
+id_args=()
+[[ -z "${3:-}" ]] || id_args=(--campaign-id "$3")
 : "${BENCH_REPO_ROOT:?BENCH_REPO_ROOT must name the benchmark checkout (exported by submit-campaign.sh)}"
 
 # shellcheck disable=SC1091
@@ -28,4 +30,4 @@ source "${BENCH_REPO_ROOT}/slurm/_preflight.sh"
 
 bench_preflight "${campaign}" "${cell}"
 printf '== bench campaign %s --only %s ==\n' "${campaign}" "${cell}"
-exec bench campaign "${campaign}" --only "${cell}" --results-root "${BENCH_RESULTS_ROOT}"
+exec bench campaign "${campaign}" --only "${cell}" --results-root "${BENCH_RESULTS_ROOT}" ${id_args[@]+"${id_args[@]}"}

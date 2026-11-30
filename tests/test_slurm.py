@@ -47,6 +47,9 @@ if a[:1] == ["campaign"] and "--list-cells" in a:
         f.write("bench " + " ".join(a) + "\n")
     for cell, sec in json.loads(os.environ["STUB_CELLS"]):
         print(f"{cell}\t{sec}")
+elif a[:1] == ["campaign"] and "--record-skips" in a:
+    with open(os.environ["STUB_LOG"], "a") as f:
+        f.write("bench " + " ".join(a) + "\n")
 elif a[:1] == ["campaign"]:
     print("RUN", a)
 elif a[:1] == ["plan"]:
@@ -251,6 +254,32 @@ def test_submit_dry_run_prints_one_sbatch_per_cell_shortest_first(env: dict[str,
     assert "sbatch" not in log  # the stub sbatch was never called
     assert "--results-root /t/results" in log
     assert "--topology quadrant" in log
+    assert "--list-cells --pending" in log  # resubmitting continues a campaign
+    assert "--record-skips" not in log  # a dry run records nothing
+    assert "would first record the skipped cells" in done.stdout
+
+
+def test_submit_records_skips_once_before_the_jobs(env: dict[str, str]) -> None:
+    done = submit(env, "pilot")
+    assert done.returncode == 0, done.stderr
+    calls = Path(env["STUB_LOG"]).read_text().splitlines()
+    skips = [i for i, c in enumerate(calls) if "--record-skips" in c]
+    first_sbatch = next(i for i, c in enumerate(calls) if c.startswith("sbatch"))
+    assert len(skips) == 1 and skips[0] < first_sbatch
+
+
+def test_submit_forwards_the_campaign_id(env: dict[str, str]) -> None:
+    done = submit(env, "--dry-run", "--campaign-id", "dated-pilot", "pilot")
+    assert done.returncode == 0, done.stderr
+    assert "--campaign-id dated-pilot" in Path(env["STUB_LOG"]).read_text()
+    for line in sbatch_lines(done):
+        assert line.split("#")[0].split()[-3::2] == ["pilot", "dated-pilot"]
+    assert submit(env, "--dry-run", "--campaign-id", "a;b", "pilot").returncode == 2
+    run_cell = run(
+        ["bash", REPO / "slurm" / "run-cell.sbatch", "pilot", "cell-a_hbm-1s", "x"],
+        {**env, "BENCH_REPO_ROOT": str(REPO)},
+    )
+    assert "'--campaign-id', 'x'" in run_cell.stdout, run_cell.stderr
 
 
 def test_submit_optional_values_and_max_concurrent(env: dict[str, str]) -> None:

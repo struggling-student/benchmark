@@ -1,29 +1,33 @@
 #!/usr/bin/env bash
 # Submit one Slurm job per runnable cell of a campaign, shortest first.
 #
-#   slurm/submit-campaign.sh [--dry-run] [--max-concurrent N] [--topology FIXTURE_OR_PATH] CAMPAIGN
+#   slurm/submit-campaign.sh [--dry-run] [--max-concurrent N] [--campaign-id ID] [--topology FIXTURE_OR_PATH] CAMPAIGN
 #
 # BENCH_CONFIG must name your cluster env file (see configs/cluster/cresco8.example.env); the Slurm resources come
-# only from it. The cells and their order come from `bench campaign CAMPAIGN --list-cells` (shortest estimated time
-# first). Why the order matters (prior observation 2026-09, not verified again): the user's QOS capped how many nodes
+# only from it. The cells and their order come from `bench campaign CAMPAIGN --list-cells --pending` (shortest
+# estimated time first; cells already valid are left out, so resubmitting continues a campaign). Cells the planner
+# skips get no job: their `skipped` rows are written once, before submitting, by `--record-skips`. Why the order matters (prior observation 2026-09, not verified again): the user's QOS capped how many nodes
 # ran at once, so the submission order decided what ran.
 #
 # --dry-run            print the exact sbatch command lines, one per cell, and submit nothing.
 # --max-concurrent N   at most N cells at once: cell K depends (--dependency=afterany) on cell K-N, so the order is
 #                      kept and a failed cell does not block the others. Default: BENCH_SLURM_MAX_CONCURRENT from the
 #                      env file; unset means no limit.
+# --campaign-id ID     the campaign id and results directory (results-format §2, e.g. a dated name); default CAMPAIGN.
+#                      Forwarded to every `bench campaign` call and to each job.
 # --topology X         forwarded to `bench campaign --list-cells` (a topology fixture for a laptop dry run).
 set -euo pipefail
 
-usage() { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 fail() { printf 'submit-campaign: %s\n' "$1" >&2; exit 2; }
 
-dry_run=0 max_concurrent="" topology="" campaign=""
+dry_run=0 max_concurrent="" topology="" campaign="" campaign_id=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --dry-run) dry_run=1; shift ;;
         --max-concurrent) max_concurrent="${2:-}"; shift 2 ;;
         --topology) topology="${2:-}"; shift 2 ;;
+        --campaign-id) campaign_id="${2:-}"; shift 2 ;;
         -h | --help) usage ;;
         -*) fail "unknown option $1" ;;
         *) [[ -z "${campaign}" ]] || fail "one campaign only"; campaign="$1"; shift ;;
@@ -31,6 +35,7 @@ while [[ $# -gt 0 ]]; do
 done
 [[ -n "${campaign}" ]] || usage
 [[ "${campaign}" =~ ^[A-Za-z0-9._-]+$ ]] || fail "campaign name must be a plain key"
+[[ -z "${campaign_id}" || "${campaign_id}" =~ ^[A-Za-z0-9._-]+$ ]] || fail "campaign id must be a plain name"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck disable=SC1091
@@ -47,13 +52,19 @@ for value in "${BENCH_CONFIG}" "${REPO_ROOT}"; do
     [[ "${value}" != *,* ]] || fail "paths passed through --export must not contain commas"
 done
 
-list_args=(campaign "${campaign}" --list-cells --results-root "${BENCH_RESULTS_ROOT}")
-[[ -z "${topology}" ]] || list_args+=(--topology "${topology}")
-listing="$(bench "${list_args[@]}")" || fail "bench campaign --list-cells failed"
+common_args=(campaign "${campaign}" --results-root "${BENCH_RESULTS_ROOT}")
+[[ -z "${campaign_id}" ]] || common_args+=(--campaign-id "${campaign_id}")
+[[ -z "${topology}" ]] || common_args+=(--topology "${topology}")
+listing="$(bench "${common_args[@]}" --list-cells --pending)" || fail "bench campaign --list-cells failed"
 
 if [[ "${dry_run}" -eq 0 ]]; then
     command -v sbatch >/dev/null 2>&1 || fail "sbatch not found (run this on the cluster login node)"
+    bench "${common_args[@]}" --record-skips || fail "bench campaign --record-skips failed"
+else
+    printf '# would first record the skipped cells: bench %s--record-skips\n' "$(printf '%q ' "${common_args[@]}")"
 fi
+job_args=("${campaign}")
+[[ -z "${campaign_id}" ]] || job_args+=("${campaign_id}")
 
 job_ids=()
 index=0
@@ -73,7 +84,7 @@ while IFS=$'\t' read -r cell_id seconds _rest; do
         dep="${job_ids[$((index - max_concurrent))]}"
         cmd+=("--dependency=afterany:${dep}")
     fi
-    cmd+=("${REPO_ROOT}/slurm/run-cell.sbatch" "${campaign}" "${cell_id}")
+    cmd+=("${REPO_ROOT}/slurm/run-cell.sbatch" "${job_args[0]}" "${cell_id}" "${job_args[@]:1}")
     if [[ "${dry_run}" -eq 1 ]]; then
         quoted="$(printf '%q ' "${cmd[@]}")"
         printf '%s# est %ss\n' "${quoted//\\,/,}" "${seconds:-?}"
