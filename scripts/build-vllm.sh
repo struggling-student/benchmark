@@ -96,6 +96,7 @@ facts = {
     "flags": None,
     "isa": None,
     "openmp": None,
+    "programs": {"image": "vllm.sif"},
     "options": {
         "image_ref": ref,
         "image_digest": digest,
