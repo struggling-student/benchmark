@@ -5,11 +5,11 @@ Last update: 2026-11-30.
 
 ## Phase
 
-**Phase 2: workloads — running (started 2026-11-30, Lucian's "Start Phase 2").** WP-2.1 and WP-2.2 merged; WP-2.3
-running. The `natural-v1` manifests are **not built**: the corpus host (Project Gutenberg, including its
-`gutenberg.pglaf.org` mirror) resolves to 127.0.0.1 on this machine, so the corpus is unpinned and every suite warns
-"stream not built". Real-engine runs need it; the fake engine falls back to synthetic ids. Needs Lucian (see Blockers). Still waiting for Lucian's review of `docs/results-format.md` (Q-10) before any
-Phase 3 package that writes results is merged.
+**Phase 2: workloads — done in code (2026-11-30); one data item blocked.** WP-2.1, WP-2.2 and WP-2.3 are merged.
+`long-prompt-v1` (RULER `niah_single_1`, 16k/32k/64k + optional 130944) is built and verifies. The `natural-v1`
+manifests (every other suite) are **not built**: the corpus host is blocked on this machine (see Blockers), so
+real-engine runs of those suites cannot start until Lucian decides how to get the corpus. Still waiting for Lucian's
+review of `docs/results-format.md` (Q-10) before any Phase 3 package that writes results is merged.
 
 Deviation from `PLAN.md`: the plan lists WP-2.2 as depending on WP-2.1. The estimator needs only the suite shapes
 (already in `configs/workloads/*.yaml` and parsed by `config.py`), not the manifests, so the two run in parallel. If
@@ -47,7 +47,7 @@ Integration branch: `refactor/three-engine` (from `develop` at `0ed09ae`). Nothi
 | WP-1.3 | Topology and placement | Opus | merged | done | 2026-11-30 |
 | WP-2.1 | Token-ID manifests and suites | Sonnet | merged (`3011afe`) | done in code; manifests not built (corpus blocked) | 2026-11-30 |
 | WP-2.2 | Capacity and cost estimator, `bench plan` | Sonnet | merged (`424dde4`) | done | 2026-11-30 |
-| WP-2.3 | Long-prompt importer (RULER at `db43f92`) | Sonnet | `refactor/wp-2.3-long-prompt`, `../benchmark-wt/wp-2.3` | running | 2026-11-30 |
+| WP-2.3 | Long-prompt importer (RULER at `db43f92`) | Sonnet | merged (`5286713`) | done | 2026-11-30 |
 | WP-3.1 … WP-7.3 | see `PLAN.md` | — | — | not started | 2026-11-30 |
 
 ## Blockers
@@ -63,7 +63,7 @@ Integration branch: `refactor/three-engine` (from `develop` at `0ed09ae`). Nothi
 
 ## Local environment notes
 
-- `scripts/setup-venv.sh` creates `.venv` (Python 3.14.2 locally); `.venv/bin/python -m pytest -q` → 353 passed, 1 skipped (committed manifests absent).
+- `scripts/setup-venv.sh` creates `.venv` (Python 3.14.2 locally); `.venv/bin/python -m pytest -q` → 378 passed, 1 skipped (`natural-v1` manifests absent).
 - Still on old code, replaced later: `legacy_config.py` + `preparation.py` (WP-3.5), `telemetry.py` (WP-4.2), `slurm/benchmark.sbatch` + `scripts/_common.sh` (WP-6.2, currently broken: they call
   removed scripts).
 - Local machine: macOS arm64. Engine runs here prove function only (brief §6.2, §12).
