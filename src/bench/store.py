@@ -1550,45 +1550,10 @@ def _attach_request_metrics(
     ]
 
 
-def _amx_busy_cycles(metrics: MetricsResult | None) -> dict[str, float | None] | None:
+def _amx_busy_cycles(metrics: MetricsResult | None) -> dict[str, int | float | None] | None:
     """`{prefill, decode}` total `amx_busy_cycles` over the measured requests, for
-    `evaluate_run`. The phase Stat holds no sum, so the total is `mean × n` (the sum of the
-    per-request values); `None` where the Stat has no value (not measured)."""
-    if metrics is None:
-        return None
-    out: dict[str, float | None] = {}
-    for phase in ("prefill", "decode"):
-        block = metrics.phases.get(phase) if isinstance(metrics.phases, Mapping) else None
-        total = block.get("total") if isinstance(block, Mapping) else None
-        value = total.get("amx_busy_cycles") if isinstance(total, Mapping) else None
-        n = value.get("n") if isinstance(value, Mapping) else None
-        mean = value.get("mean") if isinstance(value, Mapping) else None
-        out[phase] = float(mean) * n if n and mean is not None else None
-    return out
-
-
-def _by_group_null_notes(
-    by_group: Any, warnings: Sequence[Mapping[str, Any]]
-) -> list[dict[str, Any]]:
-    """results-format §7.5: every null is named. `bench.metrics` names the empty pooled Stats
-    (`metrics.<name>`) but not the same Stats per perf group; name those not yet covered."""
-    named = {f for w in warnings for f in w.get("fields", ())}
-    missing: list[str] = []
-    for group, block in (by_group or {}).items() if isinstance(by_group, Mapping) else ():
-        for name, value in block.items() if isinstance(block, Mapping) else ():
-            path = f"metrics_by_perf_group.{group}.{name}"
-            if isinstance(value, Mapping) and value.get("n") == 0 and path not in named:
-                missing.append(path)
-    if not missing:
-        return []
-    return [
-        warning(
-            "no_values",
-            "no measured request of this perf group has a value (see the request warnings and "
-            "the pooled metrics.<name> warning)",
-            missing,
-        )
-    ]
+    `evaluate_run`: the exact sums `bench.metrics` keeps (`None` where nothing was measured)."""
+    return None if metrics is None else dict(metrics.amx_busy_cycles)
 
 
 def _compute_metrics(
@@ -1745,7 +1710,6 @@ def _finalize(
     if metrics is not None:
         summary.update(metrics.to_summary())
         warnings.extend(metrics.warnings)
-        warnings.extend(_by_group_null_notes(metrics.metrics_by_perf_group, warnings))
         try:
             warnings.extend(_attach_request_metrics(run_dir, metrics.requests_metrics))
         except Exception as exc:
