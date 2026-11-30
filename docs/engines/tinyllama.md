@@ -1,13 +1,14 @@
 # TinyLlama.c
 
-First version (WP-3.6). It describes how the benchmark runs TinyLlama.c: settings, environment, placement, AMX, KV
-dtype and what is verified. **Nothing here is cluster-validated** (CRESCO8 is down; `docs/refactor/VALIDATION.md`,
+How the benchmark runs TinyLlama.c: the driver, settings, environment, placement, AMX, the Q8 repack, KV dtype, requests to
+the engine and what is verified. Build and model files: [setup.md](../setup.md); the driver contract (version 1.1, with
+`bye` after `done n`): `drivers/README.md`. **Nothing here is cluster-validated** (CRESCO8 is down; `docs/refactor/VALIDATION.md`,
 V-TL-1 to V-TL-3). Local tests prove that the command and environment are built as described, never performance.
 
 Sources: **brief** = `docs/refactor/BRIEF.md`; **ADR-n**, **C-n** = `docs/refactor/DECISIONS.md`; **TL-config:n** =
 `TinyLlama.c@c5c73e3:docs/configuration.md` line n; **TL-arch:n** = `TinyLlama.c@c5c73e3:docs/architecture.md` line n
 (both read with `git show`, never checked out); **prior art** = `docs/refactor/phase0/tinyllama-prior-art.md`;
-**driver** = `drivers/README.md`, `drivers/tinyllama_driver.c` (WP-3.1, not written yet).
+**driver** = `drivers/README.md`, `drivers/tinyllama_driver.c` (WP-3.1, ADR-027).
 
 ## 1. What runs
 
@@ -46,8 +47,10 @@ above: the adapter refuses that, so a value has exactly one source.
 
 - `LLAMA_BENCH_PREWARM_SECONDS`: it exists only with the CLI's `--benchmark` (TL-config:110), which the driver does not
   use (C10). The driver prewarms itself from `--prewarm-seconds`, ADR-013.
-- `LLAMA_THREADS`: the driver receives `--threads` (the number of CPUs in the list) and decides what to do with it. Whether
-  the driver exports `LLAMA_THREADS` is WP-3.1's; it must record the team size it used in `engine/driver.json`.
+- `LLAMA_THREADS`: the driver receives `--threads` (the number of CPUs in the list) and sets `LLAMA_THREADS` itself
+  (ADR-027). A different value already in the environment is refused with exit 2; every `LLAMA_*` value is recorded in
+  `engine/driver.json` `resolved.llama_env`. `LLAMA_PROFILE` other than `0` is refused too (it times inside the measured
+  windows, R-8).
 - `LLAMA_TOPOLOGY` (auto), `LLAMA_PRECISION` (FP32 stays FP32; `bf16` would add AMX-BF16 to FP32 prefill, which ADR-012
   forbids for this matrix), `LLAMA_THP`, `LLAMA_PROFILE` and the other diagnostics.
 - On a development machine without NUMA the engine runs only with `LLAMA_TOPOLOGY=virtual:SxT` and scalar or AVX-512
@@ -77,8 +80,8 @@ for it to be stored.
 `hidden_dim` are multiples of 128 (TL-arch:67; for the 1B model `dim` 2048 and `hidden_dim` 8192 would qualify, **not
 verified on the node**). Decode runs AVX-512 and FP32 never gets AMX unless `LLAMA_PRECISION=bf16` (not set)
 (TL-config:57-58). `amx_expected(cell)` is `{prefill: true for q8, decode: false}`, and `prefill: false` for `kernels`
-`scalar` or `avx512`, or `prefill_batch` 1 (no batched GEMM; TL-config:73). `bench.store` currently takes `amx_expected`
-from `Cell.amx_expected` and does not call the adapter.
+`scalar` or `avx512`, or `prefill_batch` 1 (no batched GEMM; TL-config:73). `bench.store` writes this adapter value into
+`run.yaml` `amx_expected`, and `bench.checks` uses it (ADR-038).
 
 ## 5. KV dtype, Q8 treatment
 
@@ -106,5 +109,28 @@ blocks (ADR-010); TinyLlama.c's own gs64 export and the W8A8 import (recorded as
 | `hbm-only` with strict placement works on a Flat-Quadrant node under `numactl --physcpubind` and lands on the socket's own HBM | not verified (V-TL-3) |
 | `LLAMA_SOCKETS=1` with `--physcpubind` on socket 1 runs on socket 1's HBM | not verified (V-TL-3) |
 | SNC4 behaviour of `LLAMA_PLACEMENT` | not verified |
-| The driver honours `--threads` and `--prefill-batch` alongside the environment above | not verified (WP-3.1, V-TL-1) |
+| The driver honours `--threads` and `--prefill-batch` alongside the environment above | local test (`tests/drivers`, V-TL-4); not cluster-validated |
 | AMX-INT8 prefill is used for the gs32 repack of the 1B and 8B models | not verified (V-AMX-1) |
+
+## 8. The driver, the Q8 repack and requests to the engine
+
+**Driver (ADR-006, ADR-027).** `drivers/tinyllama_driver.c` is compiled with `drivers/common/` against the pinned tree
+(`scripts/build-tinyllama.sh`, `docs/setup.md` section 5.3). Every contract rule (request loop, own argmax, exactly
+`output_tokens` tokens, markers, control pipe, files) lives in the shared core; the driver supplies only the engine
+callbacks. Prefill uses `engine_forward_batch` in chunks of `engine_max_batch` (last-row logits), decode uses
+`engine_forward`. Prewarm repeats the same chunks over the first `min(input_tokens, 1024)` tokens without logits, as the
+engine's own `--benchmark` does (ADR-013). There is no KV reset call: each request restarts at position 0, which rewrites
+the cache (R-7). The vocabulary is checked after load and before prewarm (R-6). If the engine calls `exit()` the driver
+writes the remaining markers and files and exits 4 (R-5). It compiles the engine's `src/app/report.c` unchanged and writes
+the engine's placement report to `engine/placement_report.json`, plus page-verified KV statistics after the last request
+(R-3). After `done n` it waits for `bye` or end of file from the harness (contract 1.1, ADR-034 amendment), so the harness
+can take the after-run placement snapshot of the live process.
+
+**Q8 repack.** The Q8 cell reads the gs32 repack of the llama.cpp Q8_0 GGUF, so llama.cpp and TinyLlama.c use numerically
+identical weights (ADR-010); how it is made and what it needs first is in `docs/setup.md` section 6.1. The scales are the
+GGUF's FP16 values stored as FP32 (`scale_storage_dtype: f32`), recorded in the checkpoint fields.
+
+**Requests.** What the benchmark needs from the engine is in `docs/requests/tinyllama.md` (R-1 to R-10): an installable
+library and header, a prewarm call, a driver-callable JSON report, `--prompt-ids` with an exact output length, errors that
+return, a header-only read, a KV reset guarantee, a per-request profile, clock documentation and one resolved-configuration
+call. The engine is not edited (CLAUDE.md rule 6); each request names its workaround.

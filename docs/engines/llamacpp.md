@@ -1,7 +1,8 @@
 # llama.cpp
 
-First version (WP-3.6). It describes how the benchmark runs llama.cpp: settings, placement, AMX, KV dtype, quirks and
-what is verified. **Nothing here is cluster-validated** (CRESCO8 is down; `docs/refactor/VALIDATION.md`, V-LC-1 to
+How the benchmark runs llama.cpp: settings, placement, AMX, KV dtype, quirks, fairness notes and what is verified. The
+build and the model files are in [setup.md](../setup.md); the driver contract (version 1.1, including `bye` after `done n`)
+is `drivers/README.md`. **Nothing here is cluster-validated** (CRESCO8 is down; `docs/refactor/VALIDATION.md`, V-LC-1 to
 V-LC-4). Local tests prove that the command is built as described, never how fast anything runs.
 
 Sources: **brief** = `docs/refactor/BRIEF.md`; **ADR-n**, **C-n** = `docs/refactor/DECISIONS.md` (decisions,
@@ -48,11 +49,9 @@ follow them, always in this order:
 default (`n_batch` 2048 and `n_ubatch` 512 in libllama, facts §4), and the driver records what it used in
 `engine/driver.json` `resolved`.
 
-**The option names are fixed here and are a request to WP-3.2.** They follow llama.cpp's own short options (`-fa`,
-`-ctk`, `-ctv`, `-lm`, `--repack`, `-ub`, facts §3), spelled long. The driver must accept exactly these and echo the
-values it used (`flash_attention`, `kv_type_k`/`kv_type_v` or the `kv_dtype` field of `drivers/README.md` §4,
-`load_mode`, `repack`, `prefill_ubatch`, `prefill_batch`, `threads`). If the driver needs other names, change the
-adapter and its golden files together.
+The option names follow llama.cpp's own short options (`-fa`, `-ctk`, `-ctv`, `-lm`, `--repack`, `-ub`, facts §3), spelled
+long. The driver accepts exactly these and echoes the values it used in `engine/driver.json` `resolved`
+(`drivers/README.md` §8). If the names change, change the adapter and its golden files together.
 
 Environment: the engine config's `env` (empty). There is no `OMP_*`, `GGML_*` or `LLAMA_*` variable: the build has
 `GGML_OPENMP=OFF` (C21), and llama.cpp reads no placement variable.
@@ -95,8 +94,8 @@ are in `tests/fixtures/engines/llamacpp/`; regenerate them after an intended cha
   AVX-512, Q8_0 cells use AMX in prefill only**: decode is 1 row and runs a VNNI kernel.
 - `amx_expected` per phase is therefore `{prefill: true for q8, decode: false}`; the adapter's `amx_expected(cell)`
   returns `prefill: false` when `settings.repack` is false, because without the extra buffer there is no AMX path.
-  `bench.store` currently takes `amx_expected` from `Cell.amx_expected` and does not call the adapter; the check run
-  (`EXE.AMX_BUSY`, V-AMX-1) is not wired yet.
+  `bench.store` writes the adapter's value into `run.yaml` `amx_expected`, and `bench.checks` requires `EXE.AMX_BUSY > 0`
+  in the prefill window only where it is true (ADR-038). Not cluster-validated (V-AMX-1).
 - Whether the tied `token_embd` of the 1B model, used as the LM head, runs its output matmul through the AMX buffer is
   **not verified** (facts §5).
 
@@ -144,17 +143,17 @@ engines is a campaign decision (the 70B prior art limited it to 256, `xengine-70
 
 `drivers/llamacpp_driver.cpp` is the engine part of the contract (`drivers/README.md`); prompt hashing, request loop,
 greedy argmax, clocks, control pipe, prewarm and output files are the shared core (`drivers/common`). One program serves
-FP32 and Q8 cells. Engine options: `drivers/README.md` §8. Decisions: ADR-036 (proposed).
+FP32 and Q8 cells. Engine options: `drivers/README.md` §8. Decisions: ADR-036 (accepted).
 
 | Step | What the driver does | Source |
 | --- | --- | --- |
-| Load | `llama_backend_init` (no `llama_numa_init`), `llama_model_load_from_file` with `n_gpu_layers = 0`, `load_mode`, `use_extra_bufts`; `llama_init_from_model` with `n_ctx = --context-cap`, `n_seq_max = 1`, `n_threads = n_threads_batch = --threads`, flash attention and KV types from the options; `n_batch` only when `--prefill-batch` is given | `include/llama.h:540, 564` |
-| Threads | `ggml_threadpool_params_default(threads)`; on Linux `cpumask` = the process's allowed CPUs (`sched_getaffinity`), `strict_cpu = true` (ggml then pins thread *i* to the *i*-th CPU of the mask, `ggml/src/ggml-cpu/ggml-cpu.c:2875-2895`); one pool attached for both single-token and batch work with `llama_attach_threadpool(ctx, pool, NULL)`. More threads than allowed CPUs exits 2 | `include/llama.h:519`, `src/llama-context.cpp:1381` |
-| Context | llama.cpp rounds `n_ctx` up to a multiple of 256 (`src/llama-context.cpp:425`). The driver reports `context = --context-cap` to the core when the allocated `n_ctx` is the cap or exactly the cap rounded up to 256, and records `n_ctx_allocated` and `n_ctx_padded`; no position beyond the cap is used. Any other value exits 4 | ADR-036 |
-| Batches | Prompt batches are built once at load with `llama_batch_ext_*` (chunks of `n_batch`, logits on the last row of the last chunk); the decode batch is reused. `n_batch` is `min(n_ctx before padding, requested)`, `n_ubatch` is `min(n_batch, requested)` | `src/llama-context.cpp:349-351` |
-| Forward | `llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch)`, `llama_synchronize`, `llama_get_logits_ith(ctx, -1)`. `llama_decode` is deprecated at the pin (C4) | `include/llama.h:969-1017, 1031-1113, 1157` |
-| KV reset | `llama_memory_clear(memory, false)` before each request; also before each prewarm pass, outside every timed window | `include/llama.h:782` |
-| Log | `llama_log_set` sends llama.cpp's log to a buffer allocated before load (8 MiB; overflow counted in `engine.log_bytes_dropped`) and, during load only, also to stderr (INFO and above). Written to `engine/llama.log` after the last request | `src/llama-impl.cpp:54` |
+| Load | `llama_backend_init` (no `llama_numa_init`), `llama_model_load_from_file` with `n_gpu_layers = 0`, `load_mode`, `use_extra_bufts`; `llama_init_from_model` with `n_ctx = --context-cap`, `n_seq_max = 1`, `n_threads = n_threads_batch = --threads`, flash attention and KV types from the options; `n_batch` only when `--prefill-batch` is given | `llama.cpp/include/llama.h:540, 564` |
+| Threads | `ggml_threadpool_params_default(threads)`; on Linux `cpumask` = the process's allowed CPUs (`sched_getaffinity`), `strict_cpu = true` (ggml then pins thread *i* to the *i*-th CPU of the mask, `llama.cpp/ggml/src/ggml-cpu/ggml-cpu.c:2875-2895`); one pool attached for both single-token and batch work with `llama_attach_threadpool(ctx, pool, NULL)`. More threads than allowed CPUs exits 2 | `llama.cpp/include/llama.h:519`, `llama.cpp/src/llama-context.cpp:1381` |
+| Context | llama.cpp rounds `n_ctx` up to a multiple of 256 (`llama.cpp/src/llama-context.cpp:425`). The driver reports `context = --context-cap` to the core when the allocated `n_ctx` is the cap or exactly the cap rounded up to 256, and records `n_ctx_allocated` and `n_ctx_padded`; no position beyond the cap is used. Any other value exits 4 | ADR-036 |
+| Batches | Prompt batches are built once at load with `llama_batch_ext_*` (chunks of `n_batch`, logits on the last row of the last chunk); the decode batch is reused. `n_batch` is `min(n_ctx before padding, requested)`, `n_ubatch` is `min(n_batch, requested)` | `llama.cpp/src/llama-context.cpp:349-351` |
+| Forward | `llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch)`, `llama_synchronize`, `llama_get_logits_ith(ctx, -1)`. `llama_decode` is deprecated at the pin (C4) | `llama.cpp/include/llama.h:969-1017, 1031-1113, 1157` |
+| KV reset | `llama_memory_clear(memory, false)` before each request; also before each prewarm pass, outside every timed window | `llama.cpp/include/llama.h:782` |
+| Log | `llama_log_set` sends llama.cpp's log to a buffer allocated before load (8 MiB; overflow counted in `engine.log_bytes_dropped`) and, during load only, also to stderr (INFO and above). Written to `engine/llama.log` after the last request | `llama.cpp/src/llama-impl.cpp:54` |
 
 `engine/driver.json` `engine`: `name`, `commit` (the commit the build script passed, `null` when unknown), `compiler`, `system_info`
 (`llama_print_system_info`), `devices`, `model` (`desc`, `size_bytes`, `n_params`, `n_ctx_train`, `n_layer`, `n_vocab`),
@@ -165,15 +164,15 @@ FP32 and Q8 cells. Engine options: `drivers/README.md` §8. Decisions: ADR-036 (
 `cpumask_source`, `allowed_cpus`, `cpumask`), `model_buffers_mib`, `kv_buffers_mib`, `compute_buffers_mib`,
 `output_buffers_mib` (parsed from llama.cpp's buffer lines; `[]` when absent), `batch_api`, `prompt_batches_prebuilt`,
 `kv_reset`, `perf_timings`. The resolved flash attention and load mode are read from llama.cpp's log lines
-(`src/llama-context.cpp:707-726`, `src/llama-model.cpp:1869-1874`); if a line is missing the field is `null` and a note
+(`llama.cpp/src/llama-context.cpp:707-726`, `llama.cpp/src/llama-model.cpp:1869-1874`); if a line is missing the field is `null` and a note
 says so. Other engine files: `engine/llama.log`, `engine/llama_buffers.txt`, `engine/system_info.txt`.
 
 Exit codes beyond the core's: 4 when the model or context cannot be created, for example a quantized V cache with flash
-attention off (`src/llama-context.cpp:4535-4544`); 2 for the option errors of `drivers/README.md` §8.
+attention off (`llama.cpp/src/llama-context.cpp:4535-4544`); 2 for the option errors of `drivers/README.md` §8.
 
 **Allocation inside the timed window.** The driver's own code does no I/O and no allocation between `t_submit` and
-`t_done`. libllama allocates inside `llama_process` (its batch allocator, `src/llama-batch.cpp:28`) and in
-`llama_batch_ext_add_token` (one set per entry, `src/llama-batch.h:127`); that is engine cost and is measured.
+`t_done`. libllama allocates inside `llama_process` (its batch allocator, `llama.cpp/src/llama-batch.cpp:28`) and in
+`llama_batch_ext_add_token` (one set per entry, `llama.cpp/src/llama-batch.h:127`); that is engine cost and is measured.
 
 **Cross-checks.** The build also produces `llama-bench` (ADR-005: `-o jsonl`, never the measurement path) and
 `llama-simple` (greedy generation; the tests compare its tokens with the driver's). A real-model agreement check needs a
@@ -199,7 +198,7 @@ scripts/build-llamacpp.sh --source DIR --out DIR [--commit HEX] [--build-dir DIR
 - **`--mode local`** (default on macOS): CPU only, `GGML_METAL=OFF`, `GGML_BLAS=OFF`, `GGML_ACCELERATE=OFF`. Function only.
 - **ISA.** The script asks the compiler for the macros of the CPU backend's own compile command (`-dM -E`) and records
   them (`options.isa_macros`). The AMX kernels are compiled only with `__AMX_INT8__` and `__AVX512VNNI__`
-  (`ggml/src/ggml-cpu/amx/amx.cpp:19`): `options.amx_compiled`. Without them: warning `amx_not_compiled`, or exit 3 with
+  (`llama.cpp/ggml/src/ggml-cpu/amx/amx.cpp:19`): `options.amx_compiled`. Without them: warning `amx_not_compiled`, or exit 3 with
   `--require-amx`. With them, `options.amx_instructions_in_driver` counts AMX instructions in the binary (objdump).
   `options.build_host_cpu_amx` reads `amx_int8` from `/proc/cpuinfo` (`null` elsewhere).
 - **`build-facts.json`**: `commit`, `compiler`, `compiler_version`, `flags` (the CPU backend's compile flags),
