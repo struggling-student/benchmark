@@ -64,7 +64,6 @@ logger = logging.getLogger("bench.cli")
 DEFAULT_RESULTS_ROOT = REPO_ROOT / "results" / "_local"
 NOT_IMPLEMENTED = {
     "prepare": ("WP-3.5", "download and convert model artifacts"),
-    "build": ("WP-3.6", "record engine builds"),
     "campaign": ("WP-6.1", "run a whole campaign"),
 }
 EXIT_OK, EXIT_INVALID, EXIT_ERROR = 0, 1, 2
@@ -388,6 +387,37 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
 
 # --------------------------------------------------------------------------------------------------
+# bench build
+# --------------------------------------------------------------------------------------------------
+
+
+def _cmd_build(args: argparse.Namespace) -> int:
+    from . import build  # local import: keeps this subcommand's edit self-contained
+
+    config = load_engine(args.engine)
+    try:
+        plan = build.plan_build(
+            config, source_repo=args.source_repo, clone=args.clone, image=args.image
+        )
+        if args.dry_run:
+            print(build.render_plan(plan))
+            return EXIT_OK
+        outcome = build.run_build(
+            config, source_repo=args.source_repo, clone=args.clone, image=args.image
+        )
+    except build.BuildError as exc:
+        raise CliError(str(exc)) from exc
+    print(f"built {config.key}: {outcome.directory}")
+    for name, entry in outcome.record["programs"].items():
+        print(f"  {name}  {entry['path']}  sha256={entry['sha256']}")
+    if outcome.moved_aside is not None:
+        print(f"previous build moved aside to {outcome.moved_aside}")
+    for item in outcome.record["warnings"]:
+        print(f"warning: {item['code']}: {item['message']}", file=sys.stderr)
+    return EXIT_OK
+
+
+# --------------------------------------------------------------------------------------------------
 # Parser and entry point
 # --------------------------------------------------------------------------------------------------
 
@@ -423,6 +453,36 @@ def build_parser() -> argparse.ArgumentParser:
     for name, (work_package, purpose) in NOT_IMPLEMENTED.items():
         stub = commands.add_parser(name, help=f"{purpose} (not implemented yet, {work_package})")
         stub.set_defaults(handler=_not_implemented(name), stub=True)
+
+    build = commands.add_parser(
+        "build",
+        help="build an engine from its pin and record the build (ADR-026)",
+        description=(
+            "Take the source at the pinned commit without modifying any engine repository, run "
+            "scripts/build-<family>.sh, hash the programs and install the build in the build store."
+        ),
+    )
+    build.add_argument("engine", help="engine key (configs/engines/<key>.yaml)")
+    build.add_argument(
+        "--source-repo",
+        type=Path,
+        metavar="PATH",
+        help="local clone to `git archive` the pinned commit from (read only)",
+    )
+    build.add_argument(
+        "--clone",
+        action="store_true",
+        help="clone the pin's repository into the cache first (the only network access)",
+    )
+    build.add_argument(
+        "--image", metavar="REF@DIGEST", help="image engines: must equal the pinned image"
+    )
+    build.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="print the plan and the script command, write nothing",
+    )
+    build.set_defaults(handler=_cmd_build)
 
     plan = commands.add_parser("plan", help="expand a campaign into its cells")
     plan.add_argument("campaign", help="campaign key (configs/campaigns/<key>.yaml) or a path")
