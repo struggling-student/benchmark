@@ -800,7 +800,7 @@ no longer holds once the module exists and is replaced by the manager (WP-3.4 re
 V-VLLM-2, V-VLLM-8, V-VLLM-9.
 *Amendment (manager, 2026-11-30).* The adapter passes `--expect-module-sha256 vllm.v1.worker.cpu_worker=<applied_file_sha256>`; before loading, the driver hashes the file Python imports for that module and exits 2 on a mismatch (WP-3.4 open question 1). A wrong bind target can no longer run stock code under the patched label; `detect_variant` stays the memory-side check.
 
-### ADR-038 — Validity checks and cross-engine agreement (WP-5.2) — **proposed** (local tests only; cluster check pending)
+### ADR-038 — Validity checks and cross-engine agreement (WP-5.2) — **accepted** (manager, 2026-11-30) (local tests only; cluster check pending)
 
 *Context.* Brief §4.6 and results-format §9 list the checks; three of them need numbers no source gives yet (the
 placement threshold, "short" FP32 agreement, how exact "no multiplexing" is). Code: `src/bench/checks.py`.
@@ -834,3 +834,4 @@ placement threshold, "short" FP32 agreement, how exact "no multiplexing" is). Co
   a divergence before that index); Q8 divergence is `diverged`.
 *Consequences.* 2026-11-30. Not wired into the store: the manager calls it (WP-5.2 report). Nothing here is
 cluster-validated: V-CHK-1 to V-CHK-4.
+*Manager review (2026-11-30).* `run.yaml` `amx_expected` must be the adapter's refined value (`engine.amx_expected(plan)`, ADR-030), fixed in I-1. `variant_detected`/`variant_check` go into `summary.json` (I-3); `placement.json` stays as the monitor wrote it (rule 4). `variant_mismatch` stays a warning: in the harmful case (labelled patched, stock memory) `placement_match` already fails on the HBM share. Agreement keeps every cross-engine pair, including `vllm` vs `vllm-hbm`, whose tokens should be identical. The store keeps adding its `harness` check.

@@ -66,7 +66,7 @@ Integration branch: `refactor/three-engine` (from `develop` at `0ed09ae`). Nothi
 | WP-4.2 | RAPL, process sampling, power | Sonnet | merged | done (ADR-033) | 2026-11-30 |
 | WP-4.3 | Placement evidence | Sonnet | merged | done (ADR-034) | 2026-11-30 |
 | WP-5.1 | Metrics | Opus | `refactor/wp-5.1-metrics`, `../benchmark-wt/wp-5.1` | running (ADR-037 reserved) | 2026-11-30 |
-| WP-5.2 | Checks, agreement | Sonnet | `refactor/wp-5.2-checks`, `../benchmark-wt/wp-5.2` | running (ADR-038 reserved) | 2026-11-30 |
+| WP-5.2 | Checks, agreement | Sonnet | merged | done (ADR-038 accepted) | 2026-11-30 |
 | WP-6.1 … WP-7.3 | see `PLAN.md` | — | — | not started | 2026-11-30 |
 
 ## Manager integration backlog
@@ -79,7 +79,8 @@ Store changes no single WP owns; done by the manager once their inputs have merg
   `VllmEngine.resolve_model_path(plan)` and `engine.patch_records` into `store._engine_block` (WP-3.3).
 - I-3 (after I-2, WP-5.1, WP-5.2): call the metrics entry point and `evaluate_run` at finalize; per-request
   `metrics` into `requests.jsonl`, `metrics`/`phases`/`checks`/`status`/`reasons` into `summary.json`, `index_status` into
-  `index.csv`; `write_agreement` at campaign level. Changes written result files: waits for Q-10.
+  `index.csv` (+ `cv_flag`); `write_agreement` at campaign level; `variant_detected`/`variant_check` into `summary.json`;
+  keep the store's `harness` check; drop the store's stub `_checks` and overlapping placeholder warnings (WP-5.2 notes). Changes written result files: waits for Q-10.
 - I-2 (after Phase 4; running in `refactor/i-2-monitor-wiring`, `../benchmark-wt/i-2`): wire the Phase 4 monitors into `execute_cell` through the ADR-031 lifecycle. Notes from the
   reports: split `"code: message"` warnings into `{code, message, fields}`; fill `summary.power.idle_baseline` from
   the campaign's `idle/` run (`measure_idle_baseline`, WP-4.2); call `PlacementMonitor.on_done(n)` at `done n` (duck-typed,
@@ -106,7 +107,7 @@ Store changes no single WP owns; done by the manager once their inputs have merg
 
 ## Local environment notes
 
-- `scripts/setup-venv.sh` creates `.venv` (Python 3.14.2 locally); `.venv/bin/python -m pytest -q` → 831 passed (TinyLlama.c driver tests need `BENCH_TINYLLAMA_REPO=<local clone>`, else they skip).
+- `scripts/setup-venv.sh` creates `.venv` (Python 3.14.2 locally); `.venv/bin/python -m pytest -q` → 892 passed (TinyLlama.c driver tests need `BENCH_TINYLLAMA_REPO=<local clone>`, else they skip).
 - Still on old code, replaced later: `slurm/benchmark.sbatch` + `scripts/_common.sh` (WP-6.2, currently broken: they call
   removed scripts).
 - Local machine: macOS arm64. Engine runs here prove function only (brief §6.2, §12).
