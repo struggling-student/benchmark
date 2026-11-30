@@ -291,3 +291,16 @@ before any engine work merges (schema contract, brief §11.6).
 
 *Decision.* One process per cell as brief §4.2 says. A per-suite process mode (saves ≈ 20% of campaign time, one
 prewarm per process) is a possible later option by ADR; not implemented in v1.
+
+### ADR-022 — Small Phase 1 rules — **accepted**
+
+*Decision (WP-1.2 review, 2026-11-30).*
+- The `fake` engine family exists for tests and local checks only; campaign configs must reject it (enforced in
+  WP-2.2/WP-6.1). Its pin is a placeholder and says so.
+- Real engines refuse a workload whose token-ID manifest is `null` (until WP-2.1 builds them); only `fake` may use a
+  synthetic manifest, recorded `synthetic: true` with its sha256.
+- An impossible placement (e.g. `hbm-*` on a node without HBM) exits before any run directory exists in `bench run`;
+  inside a campaign the runner records the cell in `index.csv` as `skipped` with the placement error reason (WP-6.1).
+- Ad-hoc runs (`bench run` without a campaign) have an empty `campaign` column in `index.csv` (`campaign: null`).
+- `bench run --engine fake` defaults to 0 s prewarm when no protocol is given; every real engine uses the protocol's
+  `prewarm_seconds` (default 30, ADR-013).

@@ -25,7 +25,8 @@ packages: `docs/refactor/PLAN.md`. Live state: `docs/refactor/STATUS.md`.
 ## Tests
 
 ```
-PYTHONPATH=src <python with pytest, PyYAML, psutil, httpx> -m pytest -q
+scripts/setup-venv.sh        # once: creates .venv with the package and dev extras
+.venv/bin/python -m pytest -q
 ```
 
-Once `scripts/setup-venv.sh` exists: `.venv/bin/python -m pytest -q`.
+In a worktree, run `scripts/setup-venv.sh` inside the worktree (each worktree has its own `.venv`).
