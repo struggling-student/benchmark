@@ -799,3 +799,38 @@ files while requests run, which can disturb timing; the `on_done` hook gives the
 no longer holds once the module exists and is replaced by the manager (WP-3.4 report). Nothing here is cluster-validated:
 V-VLLM-2, V-VLLM-8, V-VLLM-9.
 *Amendment (manager, 2026-11-30).* The adapter passes `--expect-module-sha256 vllm.v1.worker.cpu_worker=<applied_file_sha256>`; before loading, the driver hashes the file Python imports for that module and exits 2 on a mismatch (WP-3.4 open question 1). A wrong bind target can no longer run stock code under the patched label; `detect_variant` stays the memory-side check.
+
+### ADR-038 — Validity checks and cross-engine agreement (WP-5.2) — **proposed** (local tests only; cluster check pending)
+
+*Context.* Brief §4.6 and results-format §9 list the checks; three of them need numbers no source gives yet (the
+placement threshold, "short" FP32 agreement, how exact "no multiplexing" is). Code: `src/bench/checks.py`.
+*Decision.*
+- **Pure functions.** `evaluate_run(run_dir, ...) -> CheckResult(checks, status, reasons, warnings)` reads `run.yaml`,
+  `requests.jsonl`, `markers.jsonl`, `clock.json`, `placement.json`, `engine/driver.json` and takes what the store or
+  WP-5.1 already holds as arguments (driver exit, `summary.perf`, per-phase `amx_busy_cycles`, the CVs, the size). It
+  writes nothing. `index_status(result)` gives the `status` and `reasons` columns.
+- **Unknown is skipped, with a warning.** A check that cannot be decided is `skipped` and adds a Warning that names
+  it (`perf_unavailable`, `event_unavailable`, `placement_threshold_unset`, `placement_report_unavailable`,
+  `trace_unavailable`, `run_yaml_unavailable`, `metrics_not_computed`, `cv_threshold_unset`, `not_applicable`). A
+  missing `requests.jsonl`, `markers.jsonl`, `clock.json` or `run.yaml` is a `trace_valid` failure instead (a run
+  without its trace or its resolved configuration is no evidence); an unknown driver exit is a `driver_exit` failure,
+  as in the store.
+- **Placement threshold.** `placement_threshold` is a parameter, unset by default: the check is then `skipped`
+  (`placement_threshold_unset`) and the measured shares are the check's `value`. With a threshold it fails when any
+  moment (`after_load`, `after_run`) is below it. It is chosen from R-09/R-08 data and recorded in an ADR.
+- **Variant (vLLM).** `detect_variant` is reused with the same value as `min_share` (needs (0.5, 1]); without one,
+  `variant_detection_unavailable`. A detected variant that differs from the label is a warning `variant_mismatch`
+  (`variant_undetermined` when neither signature matches), not a failure. `CheckResult.variant_detected` carries it;
+  writing it into `placement.json` would rewrite a file the monitor wrote, so the store decides where it goes.
+- **AMX.** `amx_prefill` requires `amx_busy_cycles.prefill > 0` only where `run.yaml` `amx_expected.prefill` is true;
+  `amx_unexpected` warns for any phase where it is false and the cycles are above 0. Both are `skipped` when perf or the
+  event is unavailable.
+- **Multiplexing.** Fails when `perf.min_running_pct < allowed_running_pct` (100, the spec's wording); the exactness
+  is V-CHK-3.
+- **Agreement.** `write_agreement` pairs every two `valid` runs (by `summary.json`) of different engine keys with the
+  same model, checkpoint class, suite and shape, on the first measured request of each. A pair is identified by its
+  two run ids in either order; existing pairs are never rewritten or duplicated; the header is written once; a file with
+  another header is refused. FP32 divergence is `short_fp32_agreement` unless `short_fp32_before` is given (then only
+  a divergence before that index); Q8 divergence is `diverged`.
+*Consequences.* 2026-11-30. Not wired into the store: the manager calls it (WP-5.2 report). Nothing here is
+cluster-validated: V-CHK-1 to V-CHK-4.
