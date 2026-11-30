@@ -1,0 +1,206 @@
+# vllm-cpu-worker-hbm.patch: the benchmark's patched vLLM CPU worker (ADR-007, ADR-035).
+# Against vllm-project/vllm v0.34.0 = 62d4bc3c7e33b1b6c906e233e6af2d3506c482ca, file
+# vllm/v1/worker/cpu_worker.py (Apache-2.0; vendored copy and LICENSE in patches/vendor/v0.34.0/).
+# BENCH_VLLM_MEMORY_NODES = one comma list of NUMA node ids per rank, "|" between ranks. Unset = stock.
+# Labelled variant `vllm-hbm` (hbm-patched); never presented as stock. See patches/README.md.
+--- a/vllm/v1/worker/cpu_worker.py
++++ b/vllm/v1/worker/cpu_worker.py
+@@ -16,7 +16,10 @@
+ from vllm.logger import init_logger
+ from vllm.platforms import CpuArchEnum, current_platform
+ from vllm.utils.cpu_resource_utils import (
++    MemoryNodeInfo,
+     get_allowed_cpu_list,
++    get_cgroup_memory_limit,
++    get_cgroup_memory_usage,
+     get_memory_node_info,
+     get_visible_memory_node,
+ )
+@@ -27,6 +30,90 @@
+ from vllm.v1.worker.worker_base import CompilationTimes
+ 
+ logger = init_logger(__name__)
++
++# Benchmark patch (patches/vllm-cpu-worker-hbm.patch in the benchmark
++# repository; not part of vLLM). BENCH_VLLM_MEMORY_NODES gives the NUMA
++# memory node(s) of every rank: one comma list per rank, ranks separated by
++# "|" (the layout of VLLM_CPU_OMP_THREADS_BIND). A list of several nodes
++# interleaves. Unset: stock behaviour. A malformed value, a rank without a
++# list or a node that is not visible raises; there is no silent fallback.
++BENCH_MEMORY_NODES_ENV = "BENCH_VLLM_MEMORY_NODES"
++
++
++def _bench_parse_memory_nodes(value: str) -> list[list[int]]:
++    """Parse BENCH_VLLM_MEMORY_NODES into one node list per rank."""
++    if not value:
++        raise ValueError(f"{BENCH_MEMORY_NODES_ENV} is set but empty")
++    ranks = []
++    for index, part in enumerate(value.split("|")):
++        items = part.split(",")
++        if not all(item.isascii() and item.isdigit() for item in items):
++            raise ValueError(
++                f"{BENCH_MEMORY_NODES_ENV}={value!r}: the list of rank {index} "
++                f"({part!r}) is not a comma list of NUMA node ids"
++            )
++        nodes = [int(item) for item in items]
++        if len(set(nodes)) != len(nodes):
++            raise ValueError(
++                f"{BENCH_MEMORY_NODES_ENV}={value!r}: the list of rank {index} "
++                f"({part!r}) repeats a node"
++            )
++        ranks.append(nodes)
++    return ranks
++
++
++def _bench_select_memory_nodes(
++    value: str,
++    local_rank: int,
++    local_world_size: int,
++    data_parallel_size: int,
++    visible_nodes: list[int],
++) -> list[int]:
++    """The memory node list of one local rank, validated."""
++    ranks = _bench_parse_memory_nodes(value)
++    if data_parallel_size != 1:
++        raise ValueError(
++            f"{BENCH_MEMORY_NODES_ENV} supports data_parallel_size 1 only, "
++            f"got {data_parallel_size}"
++        )
++    if len(ranks) != local_world_size:
++        raise ValueError(
++            f"{BENCH_MEMORY_NODES_ENV}={value!r} has {len(ranks)} rank list(s); "
++            f"the local world size is {local_world_size}"
++        )
++    if not 0 <= local_rank < len(ranks):
++        raise ValueError(
++            f"{BENCH_MEMORY_NODES_ENV}={value!r} has no list for local rank "
++            f"{local_rank}"
++        )
++    nodes = ranks[local_rank]
++    hidden = [node for node in nodes if node not in visible_nodes]
++    if hidden:
++        raise ValueError(
++            f"{BENCH_MEMORY_NODES_ENV}: node(s) {hidden} of local rank "
++            f"{local_rank} are not visible memory nodes {visible_nodes}"
++        )
++    return nodes
++
++
++def _bench_memory_node_info(nodes: list[int]) -> MemoryNodeInfo:
++    """get_memory_node_info over a node set: one node is the stock call;
++    several nodes are summed, then clamped once by the cgroup limit as
++    get_memory_node_info clamps one node."""
++    if len(nodes) == 1:
++        return get_memory_node_info(nodes[0])
++    infos = [get_memory_node_info(node) for node in nodes]
++    total_memory = sum(info.total_memory for info in infos)
++    available_memory = sum(info.available_memory for info in infos)
++    cgroup_limit = get_cgroup_memory_limit()
++    if cgroup_limit is not None and cgroup_limit < total_memory:
++        total_memory = cgroup_limit
++        cgroup_available = cgroup_limit - (get_cgroup_memory_usage() or 0)
++        available_memory = max(0, min(available_memory, cgroup_available))
++    return MemoryNodeInfo(
++        total_memory=total_memory,
++        available_memory=available_memory,
++    )
+ 
+ 
+ class CPUWorker(Worker):
+@@ -69,9 +156,34 @@
+             )
+             memory_node = allowed_memory_nodes[0]
+ 
+-        torch.ops._C.init_cpu_memory_env([memory_node])
++        # Benchmark patch: this rank's node list from BENCH_VLLM_MEMORY_NODES
++        # replaces the node of the first core; unset keeps [memory_node].
++        self.bench_memory_nodes = None
++        bench_value = os.environ.get(BENCH_MEMORY_NODES_ENV)
++        if bench_value is not None:
++            self.bench_memory_nodes = _bench_select_memory_nodes(
++                bench_value,
++                local_rank,
++                vllm_config.parallel_config.local_world_size,
++                vllm_config.parallel_config.data_parallel_size,
++                allowed_memory_nodes,
++            )
++            logger.info(
++                "Benchmark patch: %s=%r, local rank %d binds memory to node(s) %s.",
++                BENCH_MEMORY_NODES_ENV,
++                bench_value,
++                local_rank,
++                self.bench_memory_nodes,
++            )
++        memory_nodes = (
++            [memory_node]
++            if self.bench_memory_nodes is None
++            else list(self.bench_memory_nodes)
++        )
+ 
+-        memory_status = get_memory_node_info(memory_node)
++        torch.ops._C.init_cpu_memory_env(memory_nodes)
++
++        memory_status = _bench_memory_node_info(memory_nodes)
+         memory_fraction = vllm_config.cache_config.resolved_gpu_memory_utilization
+         self.requested_cpu_memory = math.ceil(
+             memory_status.total_memory * memory_fraction
+@@ -189,7 +301,13 @@
+         allowed_cpu_list = get_allowed_cpu_list()
+         cpu_core = allowed_cpu_list[0]
+ 
+-        memory_status = get_memory_node_info(cpu_core.numa_node)
++        # Benchmark patch: the same node set as init_cpu_memory_env.
++        if self.bench_memory_nodes is None:
++            memory_label = cpu_core.numa_node
++            memory_status = get_memory_node_info(cpu_core.numa_node)
++        else:
++            memory_label = ",".join(str(node) for node in self.bench_memory_nodes)
++            memory_status = _bench_memory_node_info(self.bench_memory_nodes)
+         available_memory = memory_status.available_memory
+         explicit_kv_cache_size = self.cache_config.kv_cache_memory_bytes
+ 
+@@ -198,7 +316,7 @@
+         if explicit_kv_cache_size is not None:
+             if explicit_kv_cache_size > available_memory:
+                 raise ValueError(
+-                    f"Available memory on node {cpu_core.numa_node} "
++                    f"Available memory on node {memory_label} "
+                     f"({format_gib(available_memory)}/"
+                     f"{format_gib(memory_status.total_memory)} GiB) on kv cache"
+                     f" allocation is less than requested memory for kv "
+@@ -210,7 +328,7 @@
+             msg = (
+                 f"Explicitly set ({format_gib(kv_cache_size)}/"
+                 f"{format_gib(memory_status.total_memory)}) GiB for KV cache "
+-                f"on node {cpu_core.numa_node}."
++                f"on node {memory_label}."
+             )
+         else:
+             consumed_memory = psutil.Process(os.getpid()).memory_info().rss
+@@ -224,7 +342,7 @@
+                     f"The worker already uses {format_gib(consumed_memory)} GiB "
+                     "(model weights and runtime), more than the "
+                     f"{format_gib(self.requested_cpu_memory)} GiB of CPU memory "
+-                    f"reserved for it on node {cpu_core.numa_node}, leaving none "
++                    f"reserved for it on node {memory_label}, leaving none "
+                     "for the KV cache. On the CPU backend, the "
+                     "`--gpu-memory-utilization` flag controls the fraction of CPU "
+                     "memory reserved (despite its name). To resolve: increase "
+@@ -234,7 +352,7 @@
+                 )
+             if requested_memory_for_kv > available_memory:
+                 raise ValueError(
+-                    f"Available memory on node {cpu_core.numa_node} "
++                    f"Available memory on node {memory_label} "
+                     f"({format_gib(available_memory)}/"
+                     f"{format_gib(memory_status.total_memory)} GiB) on kv cache"
+                     f" allocation is less than requested memory for kv "
+@@ -246,7 +364,7 @@
+             msg = (
+                 f"Auto set ({format_gib(kv_cache_size)}/"
+                 f"{format_gib(memory_status.total_memory)}) GiB for KV cache "
+-                f"on node {cpu_core.numa_node}, with "
++                f"on node {memory_label}, with "
+                 f"{format_gib(self.requested_cpu_memory)} GiB requested memory"
+                 f" for the worker. {format_gib(consumed_memory)} GiB"
+                 f" memory was consumed by non-kv usages."

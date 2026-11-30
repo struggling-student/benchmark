@@ -761,7 +761,10 @@ def test_patched_variant_is_labelled_and_shows_where_the_patch_mounts(
         )
 
 
-def test_real_launch_of_the_patched_variant_fails_until_wp_3_4(tmp_path: Path) -> None:
+def test_real_launch_of_the_patched_variant_without_the_patch_module_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, vllm_adapter.PATCH_MODULE, None)  # the module is missing
     plan = _plan("vllm-hbm")
     engine = ENGINE(plan.engine)
     paths = _real_paths(tmp_path)
