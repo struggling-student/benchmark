@@ -312,3 +312,28 @@ def test_idle_baseline_needs_ten_seconds_and_reports_watts(tmp_path: Path) -> No
     assert base.duration_s == pytest.approx(10)
     assert (out / "power.csv.gz").exists()
     assert any("HBM" in n for n in base.summary()["notes"])
+
+
+def test_monitor_without_powercap_names_the_null_fields(tmp_path: Path) -> None:
+    from bench.monitor import warning_from_text
+
+    monitor = RaplMonitor(tmp_path / "absent")
+    monitor.start(_ctx(tmp_path))
+    result = monitor.stop()
+    (parsed,) = (warning_from_text(w) for w in result.warnings)
+    assert parsed["code"] == "rapl_unavailable" and "does not exist" in parsed["message"]
+    assert parsed["fields"] == ["power", "power.domains"]
+    stopped = RaplMonitor(tmp_path / "absent").stop()  # never started
+    assert warning_from_text(stopped.warnings[0])["fields"] == ["power"]
+
+
+def test_monitor_with_power_keeps_plain_warning_text(tmp_path: Path) -> None:
+    from bench.monitor import warning_from_text
+
+    monitor = RaplMonitor(FIXTURE, clock_ns=iter(range(0, 10**12, 10**9)).__next__)
+    monitor.start(_ctx(tmp_path))
+    monitor._sampler.sample_once()  # type: ignore[union-attr]
+    monitor._sampler.sample_once()  # type: ignore[union-attr]
+    result = monitor.stop()
+    assert result.summary["power"]["available"] is True
+    assert all(warning_from_text(w)["fields"] == [] for w in result.warnings)

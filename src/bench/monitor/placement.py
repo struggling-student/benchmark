@@ -70,6 +70,26 @@ _NUMASTAT_NODE = re.compile(r"Node\s+(\d+)")
 _NUMASTAT_ROW = re.compile(r"^(\S.*?)\s{2,}(-?\d+(?:\.\d+)?(?:\s+-?\d+(?:\.\d+)?)*)\s*$")
 
 
+# Warning codes that explain a null `summary.rss_by_node_bytes` (no snapshot gave bytes per node).
+_EXPLAINS_NO_RSS = frozenset(
+    {
+        "numa_maps_unavailable",
+        "numa_maps_permission_denied",
+        "numa_maps_partial",
+        "process_vanished",
+        "placement_pid_unknown",
+        "placement_unavailable",
+    }
+)
+
+
+def _warning_text(warning: Mapping[str, Any], fields: Sequence[str]) -> str:
+    """`"code: message"`, plus `" [field, ...]"` for the summary fields the warning explains."""
+
+    text = f"{warning['code']}: {warning['message']}"
+    return f"{text} [{', '.join(fields)}]" if fields else text
+
+
 def _warning(code: str, message: str, fields: Sequence[str] = ()) -> dict[str, Any]:
     """The `Warning` object of `docs/results-format.md` §4.1."""
 
@@ -605,7 +625,13 @@ class PlacementMonitor:
                 {str(n): b for n, b in chosen["bytes_by_node"].items()} if chosen else None
             )
         }
-        warnings = tuple(f"{w['code']}: {w['message']}" for w in self._warnings)
+        # `summary.rss_by_node_bytes` is the only summary field this monitor owns: when it is null,
+        # the warnings that explain why name it (ADR-032 text form, `code: message [fields]`).
+        summary_fields = ["rss_by_node_bytes"] if summary["rss_by_node_bytes"] is None else []
+        warnings = tuple(
+            _warning_text(w, summary_fields if w["code"] in _EXPLAINS_NO_RSS else ())
+            for w in self._warnings
+        )
         files = tuple(self._rel(ctx, f) for f in self._files) + tuple(
             Path(r) for r in reports if (ctx.run_dir / r).exists()
         )

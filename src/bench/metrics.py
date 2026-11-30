@@ -499,6 +499,14 @@ def aggregate(
         by_group[group] = {
             name: stat(row.get(name) for row in group_rows) for name in AGGREGATED_METRICS
         }
+        for name, value in by_group[group].items():
+            if value["n"] == 0:
+                notes.add(
+                    "no_values",
+                    f"no measured request of perf group {group} has a value "
+                    "(see the request warnings)",
+                    [f"metrics_by_perf_group.{group}.{name}"],
+                )
     if not measured:
         notes.add("no_values", "no measured request in requests.jsonl", ["metrics"])
     flags = cv_values(metrics, cv_threshold)
@@ -1052,6 +1060,19 @@ def _sum_per(a: float | None, b: float | None, tokens: int | None) -> float | No
     return None if a is None or b is None or not tokens else (a + b) / tokens
 
 
+def exact_sum(values: Iterable[float | None]) -> int | float | None:
+    """Sum of the non-null counts, exact for integers (a `mean × n` of a Stat is not: it rounds
+    above 2**53); `None` when there is no value. Integral floats are counted as integers."""
+    total: int | float = 0
+    seen = False
+    for value in values:
+        if value is None:
+            continue
+        seen = True
+        total += int(value) if isinstance(value, float) and value.is_integer() else value
+    return total if seen else None
+
+
 def _stats_of(
     samples: list[tuple[str | None, dict[str, Any]]], phase: str, sockets: list[int]
 ) -> dict[str, Any]:
@@ -1085,8 +1106,11 @@ def phase_metrics(
     perf: Mapping[str, Any] | None = None,
     idle_dir: str | Path | None = None,
     windows: PhaseWindows | None = None,
+    amx_totals: dict[str, int | float | None] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """results-format §8.3 `phases` and its warnings. Inputs: see `compute_summary_metrics`."""
+    """results-format §8.3 `phases` and its warnings. Inputs: see `compute_summary_metrics`.
+    `amx_totals`, when given, is filled with `{"prefill": …, "decode": …}`: the exact sum of the
+    per-request `total.amx_busy_cycles` (see `exact_sum`), `None` where no request measured it."""
     root = Path(run_dir)
     notes = _Notes()
     phases_windows = windows if windows is not None else load_phase_windows(root)
@@ -1177,6 +1201,10 @@ def phase_metrics(
                 )
             )
         out[phase] = _stats_of(samples, phase, socket_list)
+        if amx_totals is not None:
+            amx_totals[phase] = exact_sum(
+                v["total"].get("amx_busy_cycles") for g, v in samples if g == "compute"
+            )
         groups = {g for g, _ in samples}
         for group in ("mem", "compute"):
             if ctx.perf_available and group not in groups:
@@ -1277,6 +1305,11 @@ class MetricsResult:
     load_s: float | None
     cv: dict[str, Any]
     warnings: list[dict[str, Any]]
+    #: Exact per-phase sum of `amx_busy_cycles` over the measured requests that measured it
+    #: (`None`: no request did). Not part of `summary.json`; the input of WP-5.2's AMX check.
+    amx_busy_cycles: dict[str, int | float | None] = field(
+        default_factory=lambda: {"prefill": None, "decode": None}
+    )
 
     def to_summary(self) -> dict[str, Any]:
         """The `summary.json` fields this module owns (results-format §7.5). `warnings` are to be
@@ -1331,6 +1364,7 @@ def compute_summary_metrics(
     threshold = _cv_threshold(protocol)
     metrics, by_group, aggregate_notes = aggregate(records, per_request, threshold)
     windows = load_phase_windows(root)
+    amx_totals: dict[str, int | float | None] = {}
     phases, phase_notes = phase_metrics(
         root,
         records,
@@ -1343,6 +1377,7 @@ def compute_summary_metrics(
         perf=perf,
         idle_dir=idle_dir,
         windows=windows,
+        amx_totals=amx_totals,
     )
     load = windows.load
     return MetricsResult(
@@ -1354,6 +1389,7 @@ def compute_summary_metrics(
         load_s=load.duration_s if load is not None else None,
         cv=cv_values(metrics, threshold),
         warnings=[*request_notes, *aggregate_notes, *phase_notes],
+        amx_busy_cycles={p: amx_totals.get(p) for p in ("prefill", "decode")},
     )
 
 

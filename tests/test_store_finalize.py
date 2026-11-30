@@ -302,25 +302,21 @@ def test_store_inputs_reach_metrics_and_checks(
     assert seen["metrics"][1]["idle_dir"] is None
 
 
-def test_amx_busy_cycles_are_the_phase_totals() -> None:
-    def stat(n: int, mean: float | None) -> dict[str, Any]:
-        return {"n": n, "mean": mean}
-
+def test_amx_busy_cycles_are_the_exact_phase_sums() -> None:
+    big = 2**60 + 1  # mean x n would round here
     result = MetricsResult(
         requests_metrics={},
         metrics={},
         metrics_by_perf_group={},
-        phases={
-            "load": None,
-            "prefill": {"total": {"amx_busy_cycles": stat(3, 10.0)}},
-            "decode": {"total": {"amx_busy_cycles": stat(0, None)}},
-        },
+        phases={},
         parameters={},
         load_s=None,
         cv={},
         warnings=[],
+        amx_busy_cycles={"prefill": 3 * big, "decode": None},
     )
-    assert store._amx_busy_cycles(result) == {"prefill": 30.0, "decode": None}
+    assert store._amx_busy_cycles(result) == {"prefill": 3 * big, "decode": None}
+    assert isinstance(store._amx_busy_cycles(result)["prefill"], int)
     assert store._amx_busy_cycles(None) is None
 
 

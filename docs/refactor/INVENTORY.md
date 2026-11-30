@@ -343,6 +343,7 @@ Edits outside the owned list: `tests/test_cli.py`, `tests/test_config.py`, `test
 | WP-3.2 | — | `tests/drivers/test_llamacpp_driver.py` | driver and build tests on synthetic GGUFs; skipped without cmake, a C++ compiler, `gguf`/`numpy` or a llama.cpp tree |
 | WP-5.1 | — | `src/bench/metrics.py`, `tests/test_metrics.py`, `tests/golden/` (`make_fixtures.py`, `README.md`, `requests_r5/`, `special/`, `phases_2s/`) | metrics from the trace and the sliced series (§8; ADR-037); fixtures are hand-made, expected values computed by hand in the READMEs |
 | ADR-034 amendment | — | `tests/test_control_pipe_bye.py` | driver contract 1.1: `bye` after `done n` (`ControlPipe`, `drivers/common/bench.c`, `drivers/vllm_driver.py`, `src/bench/engines/fake_driver.py`); no file removed |
+| F-1 | `store._by_group_null_notes`, mean × n derivation in `store._amx_busy_cycles` | removed / replaced | `bench.metrics` names empty `metrics_by_perf_group` Stats and exposes `MetricsResult.amx_busy_cycles` (exact sums); placement/RAPL/process text warnings carry `[fields]` |
 
 ### Removed in I-3 (manager integration)
 

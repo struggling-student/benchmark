@@ -658,3 +658,27 @@ def test_no_node_or_socket_literals_in_source() -> None:
     assert not re.findall(r"\bnodes?\b\s*(?:==|=|in)\s*[\[(]?[0-9]", text)
     assert not re.findall(r"\bsockets?\s*(?:==|!=|<=|>=|<|>)\s*[0-9]", text)
     assert not re.findall(r"\b[Nn]ode\s*\(?\s*[0-9]\b", text.replace("Node\\s+", ""))
+
+
+def test_monitor_without_proc_names_the_null_summary_field(tmp_path: Path) -> None:
+    """Warnings that explain a null `rss_by_node_bytes` carry it as `[fields]` (ADR-032 form)."""
+    from bench.monitor import warning_from_text
+
+    ctx = context(tmp_path, tier="ddr", topology=fallback(TOPO / "laptop"))
+    mon = PlacementMonitor(proc_root=tmp_path / "no-proc", numastat=lambda pid: "never read")
+    result = run_lifecycle(mon, ctx, 1234)
+    assert result.summary == {"rss_by_node_bytes": None}
+    parsed = {w["code"]: w for w in map(warning_from_text, result.warnings)}
+    for code in ("numa_maps_unavailable", "placement_unavailable"):
+        assert parsed[code]["fields"] == ["rss_by_node_bytes"]
+    assert parsed["topology_not_provable"]["fields"] == []  # does not explain a null field
+    assert not any(w["message"].endswith("]") for w in parsed.values())
+
+
+def test_monitor_warnings_carry_no_fields_when_the_summary_has_a_value(tmp_path: Path) -> None:
+    from bench.monitor import warning_from_text
+
+    ctx = context(tmp_path)
+    result = run_lifecycle(monitor("hbm_bound"), ctx, 1000)
+    assert result.summary["rss_by_node_bytes"] is not None
+    assert all(warning_from_text(w)["fields"] == [] for w in result.warnings)

@@ -38,7 +38,7 @@ import logging
 import re
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -486,6 +486,16 @@ def _summary(sampler: RaplSampler, series: PowerSeries) -> dict[str, Any]:
     }
 
 
+def _explained(warnings: Sequence[str], power: Mapping[str, Any]) -> tuple[str, ...]:
+    """Warnings in the text form `code: message [fields]` (ADR-032). When `summary.power` has no
+    value (`available` false) every warning explains it and names `power`, and `power.domains` too
+    when no domain was found; a run with power keeps the plain text (nothing there is null)."""
+    if power.get("available"):
+        return tuple(warnings)
+    fields = ["power", *(() if power.get("domains") else ("power.domains",))]
+    return tuple(f"{text} [{', '.join(fields)}]" for text in warnings)
+
+
 class RaplMonitor:
     """Monitor (ADR-031): per-socket package and DRAM energy into `power.csv.gz`."""
 
@@ -522,7 +532,9 @@ class RaplMonitor:
     def stop(self) -> MonitorResult:
         sampler = self._sampler
         if sampler is None or self._ctx is None:
-            return MonitorResult(self.name, warnings=("rapl_unavailable: monitor was not started",))
+            return MonitorResult(
+                self.name, warnings=("rapl_unavailable: monitor was not started [power]",)
+            )
         if self._loop is not None:
             self._loop.stop()
         series = sampler.series()
@@ -536,7 +548,9 @@ class RaplMonitor:
                 if _inside(target, self._ctx.run_dir)
                 else (target,)
             )
-        return MonitorResult(self.name, files, summary, tuple(sampler.warnings))
+        return MonitorResult(
+            self.name, files, summary, _explained(sampler.warnings, summary["power"])
+        )
 
 
 def _inside(path: Path, parent: Path) -> bool:

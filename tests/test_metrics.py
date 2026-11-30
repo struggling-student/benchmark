@@ -271,6 +271,19 @@ def test_empty_stats_are_explained() -> None:
     assert "metrics.decode_tps" in fields_of(warnings, "no_values")
 
 
+def test_empty_per_group_stats_are_explained() -> None:
+    recs = [records("special")[0]]  # output_tokens = 1: no decode value in its group
+    per, _ = m.requests_metrics(recs)
+    _, by_group, warnings = m.aggregate(recs, per, 0.05)
+    empty = {
+        f"metrics_by_perf_group.{group}.{name}"
+        for group, block in by_group.items()
+        for name, value in block.items()
+        if value["n"] == 0
+    }
+    assert empty and empty <= fields_of(warnings, "no_values")
+
+
 # --------------------------------------------------------------------------------------------------
 # Nominal bytes per token
 # --------------------------------------------------------------------------------------------------
@@ -425,6 +438,25 @@ def test_phases_memory_fields_with_edge_prorating(tmp_path: Path) -> None:
     assert dt["bytes_ratio"] == approx(360_000 / 833_792)
     assert decode["total"]["bytes_ratio"]["n"] == 1
     assert d0["nominal_bytes_per_token"] is None and d0["bytes_ratio"] is None
+
+
+def test_amx_busy_cycles_totals(tmp_path: Path) -> None:
+    result = summarize(run_dir(tmp_path))
+    totals = result.amx_busy_cycles
+    assert set(totals) == {"prefill", "decode"}
+    prefill = result.phases["prefill"]["total"]["amx_busy_cycles"]
+    assert prefill["n"] == 1 and totals["prefill"] == prefill["median"]
+    decode = result.phases["decode"]["total"]["amx_busy_cycles"]
+    assert totals["decode"] == (decode["median"] if decode["n"] else None)
+
+
+def test_exact_sum_does_not_round_like_mean_times_n() -> None:
+    counts = [2**60 + 1, 2**60 + 3, 7]
+    assert m.exact_sum(counts) == sum(counts)
+    assert m.exact_sum([float(2**40), None, 5]) == 2**40 + 5
+    stat = m.stat(counts)
+    assert stat["mean"] * stat["n"] != sum(counts)  # what the store used to derive
+    assert m.exact_sum([None, None]) is None and m.exact_sum([]) is None
 
 
 def test_phases_compute_fields(tmp_path: Path) -> None:  # "Request 2 (compute)"

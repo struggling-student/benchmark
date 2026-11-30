@@ -276,7 +276,10 @@ class ProcessMonitor:
             return MonitorResult(
                 self.name,
                 summary={"peak_rss_bytes": None},
-                warnings=("process_unavailable: the driver pid was never reported (on_process)",),
+                warnings=(
+                    "process_unavailable: the driver pid was never reported (on_process)"
+                    " [peak_rss_bytes, process_tree]",
+                ),
             )
         warnings = list(sampler.warnings)
         summary = sampler.summary(self._interval_ms)
@@ -292,4 +295,6 @@ class ProcessMonitor:
                 files = (target.relative_to(self._ctx.run_dir),)
             except ValueError:
                 files = (target,)
+        if summary.get("peak_rss_bytes") is None:  # every warning explains the missing tree
+            warnings = [f"{text} [peak_rss_bytes, process_tree]" for text in warnings]
         return MonitorResult(self.name, files, summary, tuple(warnings))

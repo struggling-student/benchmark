@@ -239,3 +239,46 @@ def test_real_psutil_sees_this_process_and_a_child(tmp_path: Path) -> None:
     finally:
         child.kill()
         child.wait()
+
+
+def test_monitor_without_a_tree_names_the_null_fields(tmp_path: Path) -> None:
+    from bench.monitor import warning_from_text
+
+    monitor = ProcessMonitor()
+    monitor.start(_ctx(tmp_path))
+    (text,) = monitor.stop().warnings
+    parsed = warning_from_text(text)
+    assert parsed["code"] == "process_unavailable"
+    assert parsed["message"] == "the driver pid was never reported (on_process)"
+    assert parsed["fields"] == ["peak_rss_bytes", "process_tree"]
+
+
+def _run_monitor(tmp_path: Path, world: FakePsutil) -> Any:
+    monitor = ProcessMonitor(
+        interval_ms=20, psutil_module=world, clock_ns=Clock(), hwm_reader=lambda pid: None
+    )
+    monitor.start(_ctx(tmp_path))
+    monitor.on_process(10)
+    return monitor.stop()
+
+
+def test_unreadable_tree_names_the_null_fields_but_a_partial_one_does_not(tmp_path: Path) -> None:
+    from bench.monitor import warning_from_text
+
+    nothing = FakePsutil()
+    nothing.spawn(10, 100)
+    nothing.denied.add(10)  # no process readable: peak_rss_bytes is null
+    result = _run_monitor(tmp_path, nothing)
+    assert result.summary == {"peak_rss_bytes": None}
+    parsed = [warning_from_text(w) for w in result.warnings]
+    assert {w["code"] for w in parsed} == {"process_unavailable"}
+    assert all(w["fields"] == ["peak_rss_bytes", "process_tree"] for w in parsed)
+
+    partial = FakePsutil()
+    partial.spawn(10, 100)
+    partial.spawn(11, 300)
+    partial.denied.add(11)  # a value exists: the warning explains no null field
+    (tmp_path / "second").mkdir()
+    result = _run_monitor(tmp_path / "second", partial)
+    assert result.summary["peak_rss_bytes"] == 100
+    assert result.warnings and all(warning_from_text(w)["fields"] == [] for w in result.warnings)
