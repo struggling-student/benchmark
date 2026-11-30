@@ -17,9 +17,14 @@ dependencies = [
 [project.optional-dependencies]
 # Only `python -m bench.workloads build` imports it, lazily (WP-2.1, ADR-023).
 tokenizers = ["tokenizers>=0.23"]
+# `bench prepare` (WP-3.5): tools/repack_q8.py and the GGUF inspection. The converters themselves
+# (convert_hf_to_gguf.py, TinyLlama.c tools/export.py) bring their own requirements (torch, transformers).
+prepare = ["gguf>=0.10", "numpy>=1.26"]
 dev = [
   "pytest",
   "ruff",
+  "gguf>=0.10",   # the prepare extra: tests/test_repack_q8.py and tests/test_prepare.py need it
+  "numpy>=1.26",
 ]
 
 [project.scripts]

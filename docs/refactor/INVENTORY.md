@@ -47,11 +47,11 @@ Verdicts: **keep** = move as is. **adapt** = new path plus changes. **delete** =
 | `README.md` | badge/banner README for the old GPU+CPU project | history | `docs/history/old-README.md`; new `README.md` written in Phase 7 | Describes GPU, Docker, `sapienza.env`, `llm-bench`, "10 literature workloads". All obsolete. — done (WP-1.0) |
 | `assets/banner.svg` | 1200x320 README banner "LLM Inference Benchmark" | delete | none | Describes the old project; only referenced by README line 3. — done (WP-1.0) |
 | `configs/cluster/sapienza.example.env` | sourced-shell cluster env template (72 lines) | adapt | `configs/cluster/cresco8.example.env` | Wrong cluster name. Contains GPU/CUDA, Docker image, `SLURM_GPU_REQUEST` vars. Lacks `BF16_FLAT_*` vars that scripts need (`scripts/run_cresco8_bf16_flat_campaign.sh:19-23`). See §8, §12. |
-| `configs/models/llama32_1b.yaml` | model manifest, 1B | adapt | `configs/models/llama-3.2-1b.yaml` | `model_revision: null` (line 5); variants `bf16`, `f16`, `q8_0`, `q4_k_m`. Needs pinned revision, f32/q8_0 per §2.2, key rename. |
-| `configs/models/llama31_8b.yaml` | model manifest, 8B | adapt | `configs/models/llama-3.1-8b.yaml` | Same; has no `bf16` llamacpp GGUF entry (lines 10-14, vLLM only). |
+| `configs/models/llama32_1b.yaml` | model manifest, 1B | adapt | `configs/models/llama-3.2-1b.yaml` | `model_revision: null` (line 5); variants `bf16`, `f16`, `q8_0`, `q4_k_m`. Needs pinned revision, f32/q8_0 per §2.2, key rename. — removed (WP-3.5): replaced by `llama-3.2-1b.yaml`; revision recorded by `bench prepare --record-revision` |
+| `configs/models/llama31_8b.yaml` | model manifest, 8B | adapt | `configs/models/llama-3.1-8b.yaml` | Same; has no `bf16` llamacpp GGUF entry (lines 10-14, vLLM only). — removed (WP-3.5): replaced by `llama-3.1-8b.yaml` |
 | (missing) | none | new | `configs/models/llama-3.1-70b.yaml` | No 70B manifest exists. |
-| `configs/profiles/llamacpp_cpu_amx_hbm_flat.yaml` | llama.cpp AMX, flat HBM, 112 threads, interleave, `load_mode: none` | adapt | `configs/engines/llamacpp.yaml` + `configs/placements/{hbm,ddr}-{1s,2s}.yaml` | Split engine settings from placement. Hard-coded `thread_count: 112` (lines 17-18), `parallel_slots: 8`, `port: 8080`. |
-| `configs/profiles/vllm_cpu_amx_hbm_flat.yaml` | vLLM CPU AMX flat HBM, TP=2, `memory_binding: hbm` | adapt | `configs/engines/vllm.yaml` (+ `vllm-hbm.yaml`) | `tensor_parallel_size: 2` (line 14), `vllm_cpu_kvcache_space_gib: 8` (16), `vllm_cpu_omp_threads_bind: auto` (17), `num_reserved_cpu: 1` (18). `omp_threads_bind: auto` conflicts with brief §6.3 (explicit binding). |
+| `configs/profiles/llamacpp_cpu_amx_hbm_flat.yaml` | llama.cpp AMX, flat HBM, 112 threads, interleave, `load_mode: none` | adapt | `configs/engines/llamacpp.yaml` + `configs/placements/{hbm,ddr}-{1s,2s}.yaml` | Split engine settings from placement. Hard-coded `thread_count: 112` (lines 17-18), `parallel_slots: 8`, `port: 8080`. — removed (WP-3.5): the engine and placement configs replaced it |
+| `configs/profiles/vllm_cpu_amx_hbm_flat.yaml` | vLLM CPU AMX flat HBM, TP=2, `memory_binding: hbm` | adapt | `configs/engines/vllm.yaml` (+ `vllm-hbm.yaml`) | `tensor_parallel_size: 2` (line 14), `vllm_cpu_kvcache_space_gib: 8` (16), `vllm_cpu_omp_threads_bind: auto` (17), `num_reserved_cpu: 1` (18). `omp_threads_bind: auto` conflicts with brief §6.3 (explicit binding). — removed (WP-3.5): the engine and placement configs replaced it |
 | `configs/profiles/llamacpp_cpu_avx512_hbm_flat.yaml` | same, AVX-512 pinned | delete | none | The brief has no ISA-pinning treatment (§2.3). The mechanism is documented in §7 below. — done (WP-1.0) |
 | `configs/profiles/llamacpp_cpu_amx_hbm_cache.yaml`, `llamacpp_cpu_avx512_hbm_cache.yaml` | cache-mode llama.cpp | delete | none | Cache mode is outside the matrix (§2.4). The measurement comments (lines 22-32) are duplicated in the investigation doc. — done (WP-1.0) |
 | `configs/profiles/vllm_cpu_amx_hbm_cache.yaml`, `vllm_cpu_avx512_hbm_cache.yaml`, `vllm_cpu_avx512_hbm_flat.yaml` | vLLM CPU variants | delete | none | Same reason (cache mode, ISA pinning). — done (WP-1.0) |
@@ -87,7 +87,7 @@ Verdicts: **keep** = move as is. **adapt** = new path plus changes. **delete** =
 | `src/llm_bench/logging_config.py` | global logging, `LLM_BENCH_LOG_LEVEL` | adapt | `src/bench/logging.py` (name `bench`) | Logger namespace `llm_bench` (line 27) and env var name rename. — renamed to src/bench (WP-1.0) — done (WP-1.2: renamed to `logging.py`) |
 | `src/llm_bench/measurements.py` | per-repetition `measurements.json` (schema 1.0) | delete | none (superseded by `requests.jsonl`) | Built on `results.NUMERIC_METRICS`. — renamed to src/bench (WP-1.0) — done (WP-1.2: removed) |
 | `src/llm_bench/metadata.py` | run provenance (`metadata.json` schema 1.0): git, host, lscpu, binary/container identity, GPUs | adapt | `src/bench/store.py` (run.yaml) + `src/bench/topology.py` | GPU code (lines 93-165) and Docker go. §4. — renamed to src/bench (WP-1.0) — done (WP-1.2: removed; git/host/binary-identity helpers moved to `store.py`) |
-| `src/llm_bench/preparation.py` | HF snapshot + GGUF conversion + `artifact-manifest.json` | adapt | `src/bench/prepare.py` (not in the brief tree) + `scripts/prepare-models.sh` | §1. — renamed to src/bench (WP-1.0) |
+| `src/llm_bench/preparation.py` | HF snapshot + GGUF conversion + `artifact-manifest.json` | adapt | `src/bench/prepare.py` (not in the brief tree) + `scripts/prepare-models.sh` | §1. — renamed to src/bench (WP-1.0) — replaced by `src/bench/prepare.py` and removed (WP-3.5) |
 | `src/llm_bench/providers.py` | native/docker/apptainer command wrappers, numactl, env | adapt | `src/bench/engines/*.py` (+ small `src/bench/launch.py`) | Docker goes (lines 250-307). §3, §7. — renamed to src/bench (WP-1.0) — done (WP-1.2: reduced to `launch.py` (Apptainer + numactl prefix)) |
 | `src/llm_bench/results.py` | schema 2.0 summary, parsers, normalization, two-run compare (1507 lines) | delete | none | Replaced by `store.py`, `metrics.py`, `checks.py`. Parts to port: `_percentile` idea (`api_client.py:15`), finite-JSON writer. — renamed to src/bench (WP-1.0) — done (WP-1.2: removed) |
 | `src/llm_bench/runner.py` | lifecycle: offline and API runners, cleanup | adapt (small parts) | `src/bench/engines/base.py` (`_stop_process`, `_wait_ready`), `src/bench/campaign.py` | Process-group kill (88-101) and health wait (298-320) are reusable. The rest is replaced. — renamed to src/bench (WP-1.0) — done (WP-1.2: removed) |
@@ -243,6 +243,40 @@ no longer relies on `llamacpp` having no adapter: it hides the module with `sys.
 Edits outside the owned list: `tests/test_cli.py` (the two changes above; needed because the premises were removed on purpose).
 New: `tests/test_build.py` (21), `tests/test_native_engines.py` (35 including 12 golden-file cases).
 
+### Removed or changed in WP-3.5
+
+`bench prepare` (`src/bench/prepare.py`, `tools/repack_q8.py`, `scripts/prepare-models.sh`) replaces the legacy
+preparation. Baseline 397 tests (WP-2.x state, counted with `bench prepare` still a stub); after WP-3.5 434 passed
+(new: `test_prepare` 37, `test_repack_q8` 13; removed 13: 7 + 4 + 1 + 1, listed below). Commands:
+`.venv/bin/python -m pytest -q`, `.venv/bin/ruff check src tests tools`.
+
+Removed on purpose (rule 8), with their code:
+- `src/bench/preparation.py`, `src/bench/legacy_config.py` (nothing else imported them: `git grep` finds only comments
+  and strings in `cli.py`, `config.py` and `tests/test_config.py`'s docstring, left as they are).
+- `tests/test_legacy_config.py` (7): `test_vllm_profile_still_rejects_llamacpp_controls`,
+  `test_flat_single_tier_profile_requires_memory_binding`, `test_flat_profile_can_select_discovered_ddr_tier`,
+  `test_legacy_monolithic_experiment_is_rejected`, `test_unknown_workload_field_is_rejected`,
+  `test_serving_workload_requires_rate`, `test_profile_rejects_cpu_gpu_offload` (the v2 loader and its profiles).
+- `tests/test_modular_runtime.py` (4 of 5 items; the telemetry test stays, and so does the file): 
+  `test_model_preparation_records_revision_hashes_and_quantization`, `test_vllm_bf16_preparation_only_caches_the_source_snapshot`,
+  `test_bf16_gguf_is_converted_from_the_snapshot_not_from_the_f16_base`,
+  `test_preparing_one_variant_keeps_the_other_artifacts_provenance`, and the `_config` helper (legacy loader). Their
+  premises carry over to `tests/test_prepare.py`: revision hash and reuse (`test_second_run_verifies_and_skips`,
+  `test_tokenizer_*`, `test_artifact_json_carries_the_checkpoint_fields_of_the_model_config`), "converted from the
+  snapshot, never via the f16 base" (`test_gguf_is_converted_straight_from_the_snapshot`), untouched artifacts keep
+  their provenance (`test_a_modified_artifact_is_refused_and_untouched`, `test_move_aside_keeps_the_old_artifact...`),
+  an unproven artifact is refused (`test_a_directory_without_artifact_json_is_unproven_and_refused`).
+- `tests/test_config.py::test_legacy_model_files_are_skipped_not_loaded` (1): its premise, the v2 model files, is gone.
+- `tests/test_cli.py`: the `prepare` case of `test_unimplemented_subcommands_exit_2_and_name_the_work_package` (1; `prepare`
+  is implemented) and the `skipped (legacy v2` assertion of `test_check_configs_passes_on_the_shipped_configs`
+  (now: `0 legacy v2 files skipped`).
+- `configs/models/llama31_8b.yaml`, `llama32_1b.yaml`, `configs/profiles/*.yaml` (the last two profiles).
+
+Left as they are (not owned): the `_check_configs` legacy branch of `bench check` in `cli.py` and the comments naming
+`bench.legacy_config` (dead but harmless; WP-1.2/manager), `docs/02_ENVIRONMENT_AND_MODEL_SETUP.md` (still describes
+`llm-bench prepare-model`; superseded by `docs/setup.md` "Model preparation").
+Edits outside the owned list: `tests/test_cli.py`, `tests/test_config.py`, `tests/test_modular_runtime.py` (above).
+
 ## 5. Findings that shape the design
 
 
@@ -275,6 +309,8 @@ New: `tests/test_build.py` (21), `tests/test_native_engines.py` (35 including 12
 | --- | --- | --- | --- |
 | WP-1.1 | `src/bench/config.py` (schema 2.0 loader) | `src/bench/legacy_config.py` | the new schema 1.0 loader takes `config.py`; the legacy loader is deleted with the old runner in WP-1.2 |
 | WP-1.1 | `tests/test_config.py` (old) | `tests/test_legacy_config.py` | same |
+| WP-3.5 | `src/bench/legacy_config.py`, `tests/test_legacy_config.py`, `src/bench/preparation.py` | removed | replaced by `src/bench/prepare.py`; see §4 |
+| WP-3.5 | — | `src/bench/prepare.py`, `tools/repack_q8.py`, `scripts/prepare-models.sh`, `tests/test_prepare.py`, `tests/test_repack_q8.py` | `bench prepare`, the generalized gs32 repack (ADR-029) |
 | WP-1.1 | — | `src/bench/types.py` | shared `RankPlacement`/`ResolvedPlacement` (also used by `placement.py` since the WP-1.1 merge) |
 | WP-2.2 | — | `src/bench/estimate.py`, `tests/test_estimate.py` | capacity and cost estimator (tree amendment, Q-03) |
 | WP-2.2 | — | `configs/nodes/xeon-max-9480-2s.yaml` | planning node profile (ADR-024) |

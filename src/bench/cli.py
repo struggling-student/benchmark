@@ -63,7 +63,6 @@ logger = logging.getLogger("bench.cli")
 
 DEFAULT_RESULTS_ROOT = REPO_ROOT / "results" / "_local"
 NOT_IMPLEMENTED = {
-    "prepare": ("WP-3.5", "download and convert model artifacts"),
     "campaign": ("WP-6.1", "run a whole campaign"),
 }
 EXIT_OK, EXIT_INVALID, EXIT_ERROR = 0, 1, 2
@@ -418,6 +417,20 @@ def _cmd_build(args: argparse.Namespace) -> int:
 
 
 # --------------------------------------------------------------------------------------------------
+# bench prepare
+# --------------------------------------------------------------------------------------------------
+
+
+def _cmd_prepare(args: argparse.Namespace) -> int:
+    from . import prepare as prepare_module
+
+    try:
+        return prepare_module.run(args)
+    except prepare_module.PrepareError as exc:
+        raise CliError(str(exc)) from exc
+
+
+# --------------------------------------------------------------------------------------------------
 # Parser and entry point
 # --------------------------------------------------------------------------------------------------
 
@@ -483,6 +496,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="print the plan and the script command, write nothing",
     )
     build.set_defaults(handler=_cmd_build)
+
+    from . import prepare as prepare_module
+
+    prepare = commands.add_parser(
+        "prepare",
+        help="download a pinned model snapshot and prepare the engine artifacts (ADR-026)",
+        description=prepare_module.__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    prepare_module.add_arguments(prepare)
+    prepare.set_defaults(handler=_cmd_prepare)
 
     plan = commands.add_parser("plan", help="expand a campaign into its cells")
     plan.add_argument("campaign", help="campaign key (configs/campaigns/<key>.yaml) or a path")
