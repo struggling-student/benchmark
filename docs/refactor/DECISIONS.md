@@ -206,6 +206,11 @@ from topology (ADR-018), never literals. Threads = cores used, strict cpumask. F
 Rationale: the repo's investigation shows unpinned threads and mmap-from-Lustre cause the 20× instability; the brief's
 explicit binding plus `-lm none` addresses both causes, and the 1-socket membind is what the TL prior art used (X8,
 `xengine-common.sh:608-615`). It is not yet measured in this repository's harness → VALIDATION V-LC-2.
+*Amendment (WP-1.3, 2026-11-30):* CPU binding is rendered as `numactl --physcpubind=<explicit list>` instead of
+`--cpunodebind`. The list is one logical CPU per physical core minus reserved cores, the same set vLLM
+(`VLLM_CPU_OMP_THREADS_BIND`) and the llama.cpp strict cpumask receive. Without SMT and with no reserved cores both
+forms select the same CPUs; with SMT or reserved cores only the explicit list is correct. Memory binding is unchanged
+(`--membind` for one node, `--interleave` for several, e.g. SNC4 or 2 sockets).
 
 ### ADR-012 — AMX expectation is per phase — **accepted**
 

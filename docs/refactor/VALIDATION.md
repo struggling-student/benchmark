@@ -10,9 +10,9 @@ validated on the cluster (job id named).
 
 | ID | Feature | Impl | Local test | Cluster | Day-one check |
 | --- | --- | --- | --- | --- | --- |
-| V-TOPO-1 | Topology discovery, HBM↔socket pairing by NUMA distance (ADR-018) | — | — | — | R-03 |
-| V-TOPO-2 | SNC4 handling | — | — | — | R-03 (SNC4 node, if one is available) |
-| V-PLACE-1 | Placement treatments `hbm/ddr × 1s/2s` resolve without node literals | — | — | — | R-03 |
+| V-TOPO-1 | Topology discovery, HBM↔socket pairing by NUMA distance (ADR-018) | impl (WP-1.3) | `pytest tests/test_topology.py` (fixtures quadrant-flat, quadrant-flat-interleaved, cache, quadrant-flat-smt, laptop; tie and no-distance cases) | — | R-03 |
+| V-TOPO-2 | SNC4 handling | impl (WP-1.3) | `pytest tests/test_topology.py -k snc4` (synthetic fixture) | — | R-03 (SNC4 node, if one is available) |
+| V-PLACE-1 | Placement treatments `hbm/ddr × 1s/2s` resolve without node literals; allowed-cpuset check | impl (WP-1.3) | `pytest tests/test_placement.py`; `test_no_node_literals_in_source` | — | R-03 |
 | V-LC-1 | llama.cpp `b12864` AMX build (gcc ≥ 14, `GGML_NATIVE`, `GGML_OPENMP=OFF`) | — | — | — | R-04 |
 | V-LC-2 | llama.cpp 1-socket `--cpunodebind/--membind` + `-lm none` placement is stable (ADR-011) | — | — | — | R-08 |
 | V-LC-3 | llama.cpp native driver: exact counts, trace valid | — | — | — | R-07 |
@@ -28,6 +28,7 @@ validated on the cluster (job id named).
 | V-AMX-1 | `EXE.AMX_BUSY > 0` in Q8 prefill, 0 in decode, 0 in FP32 (ADR-012) | — | — | — | R-07 |
 | V-RAPL-1 | Per-socket package + DRAM energy readable; HBM not in DRAM domain (documented) | — | — | — | R-02 |
 | V-STALL-1 | 30 s prewarm removes the kernel-mode stall from measured windows (ADR-013) | — | — | — | R-11 |
+| V-VLLM-5 | `VLLM_CPU_OMP_THREADS_BIND` accepts comma-separated CPU lists per rank (needed with SMT or non-contiguous numbering; prior art used plain ranges) | — | — | — | R-06 |
 | V-CAP-1 | Usable HBM per socket (`MemTotal` of HBM nodes) vs the 56 GiB budget (ADR-017) | — | — | — | R-03 |
 | V-PY-1 | Cluster Python version and venv build (`scripts/setup-venv.sh`) | — | — | — | R-01 |
 
@@ -40,7 +41,7 @@ the WP that implements each step; until then the step says what to check.
 | --- | --- | --- |
 | R-01 | Python, venv, `bench check` | `bench check` runs; Python version recorded |
 | R-02 | `bench check --perf`: `sudo -n perf` available; MEM and COMPUTE groups open without multiplexing; RAPL pkg/ram per socket | every event enabled/running = 100%, or a named `null` reason |
-| R-03 | `bench check --topology` on a Flat Quadrant node (and SNC4 if available) | discovered CPU/HBM nodes, socket pairing and HBM `MemTotal` match `numactl --hardware` |
+| R-03 | With all cores allocated: `PYTHONPATH=src python -m bench.topology > topology.json; numactl --hardware; cat /sys/devices/system/node/node*/distance; lscpu -e=CPU,NODE,SOCKET,CORE`; then print `numactl_args`, `vllm_threads_bind`, `memory_nodes_per_rank` for hbm/ddr × 1/2 sockets (`bench check --topology` once WP-1.2 wires it). Repeat on an SNC4 node if available | CPU/HBM nodes, sockets and `MemTotal` match `numactl --hardware`; each `pairing[].socket` is the socket of the nearest cores, no tie warnings; `allowed_cpus` covers every core; SNC4: `snc_per_socket` = 4 with 4 paired HBM nodes per socket; Cache node: `hbm-*` raises `no_hbm_nodes` |
 | R-04 | `scripts/build-llamacpp.sh` at `b12864` | build log shows AMX enabled; provenance recorded |
 | R-05 | `scripts/build-tinyllama.sh` at `c5c73e3` | FP32 and Q8 driver targets build with AMX available |
 | R-06 | Pull the vLLM image by digest; run `bench check --engine vllm` | the image starts; AMX ISA detected by vLLM |
