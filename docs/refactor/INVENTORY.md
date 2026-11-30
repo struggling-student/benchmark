@@ -257,3 +257,6 @@ Edits outside the owned list: `tests/test_config.py` (the shipped-engine-keys as
 | WP-1.1 | `src/bench/config.py` (schema 2.0 loader) | `src/bench/legacy_config.py` | the new schema 1.0 loader takes `config.py`; the legacy loader is deleted with the old runner in WP-1.2 |
 | WP-1.1 | `tests/test_config.py` (old) | `tests/test_legacy_config.py` | same |
 | WP-1.1 | — | `src/bench/types.py` | shared `RankPlacement`/`ResolvedPlacement` (also used by `placement.py` since the WP-1.1 merge) |
+| WP-2.2 | — | `src/bench/estimate.py`, `tests/test_estimate.py` | capacity and cost estimator (tree amendment, Q-03) |
+| WP-2.2 | — | `configs/nodes/xeon-max-9480-2s.yaml` | planning node profile (ADR-024) |
+| WP-2.2 | — | `configs/campaigns/core.yaml`, `configs/campaigns/full.yaml` | campaigns of Q-08; `pilot.yaml` header recomputed |

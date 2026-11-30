@@ -124,7 +124,8 @@ telemetry_interval_ms: 1000
 
 
 def test_profile_rejects_cpu_gpu_offload(tmp_path: Path) -> None:
-    original = (ROOT / "configs/profiles/llamacpp_cpu_amx_hbm_flat.yaml").read_text(encoding="utf-8")
+    profile_path = ROOT / "configs/profiles/llamacpp_cpu_amx_hbm_flat.yaml"
+    original = profile_path.read_text(encoding="utf-8")
     profile = tmp_path / "profile.yaml"
     profile.write_text(original.replace("gpu_layers: 0", "gpu_layers: 4"), encoding="utf-8")
 
