@@ -25,7 +25,7 @@ def _topo(name: str) -> Topology:
 
 
 def _ranks(resolved: ResolvedPlacement) -> list[tuple[int, list[int], list[int], list[int]]]:
-    return [(r.socket, r.cpus, r.cpu_nodes, r.mem_nodes) for r in resolved.ranks]
+    return [(r.socket, list(r.cpus), list(r.cpu_nodes), list(r.mem_nodes)) for r in resolved.ranks]
 
 
 # (fixture, tier, sockets, socket) -> (policy, [(socket, cpus, cpu_nodes, mem_nodes), ...])
@@ -143,7 +143,7 @@ def test_reserved_cores_and_helper_cpu() -> None:
     assert helper_cpu(topo, resolved.union()) == 3
 
     one = resolve("ddr", 1, 1, topology=topo, reserve_cores_per_socket=2)
-    assert one.ranks[0].cpus == [4, 5]
+    assert one.ranks[0].cpus == (4, 5)
     assert helper_cpu(topo, one) == 6
 
 
@@ -151,7 +151,7 @@ def test_reserved_cores_follow_socket_numbering_not_cpu_numbering() -> None:
     topo = _topo("quadrant-flat-interleaved")
     resolved = resolve("hbm", 2, topology=topo, reserve_cores_per_socket=1)
 
-    assert [r.cpus for r in resolved.ranks] == [[0, 2, 4], [1, 3, 5]]
+    assert [r.cpus for r in resolved.ranks] == [(0, 2, 4), (1, 3, 5)]
     assert helper_cpu(topo, resolved) == 6
 
 
@@ -159,7 +159,7 @@ def test_reserved_cores_with_smt_use_first_siblings() -> None:
     topo = _topo("quadrant-flat-smt")
     resolved = resolve("ddr", 1, topology=topo, reserve_cores_per_socket=1)
 
-    assert resolved.ranks[0].cpus == [0, 1, 2]
+    assert resolved.ranks[0].cpus == (0, 1, 2)
     assert helper_cpu(topo, resolved) == 3
 
 
@@ -208,7 +208,7 @@ def test_cpuset_outside_allocation_is_an_error(tmp_path: Path) -> None:
     with pytest.raises(PlacementError) as error:
         resolve("hbm", 1, topology=discover(root))
     assert error.value.reason == "mems_not_allowed"
-    assert resolve("ddr", 1, topology=discover(root)).ranks[0].mem_nodes == [0]
+    assert resolve("ddr", 1, topology=discover(root)).ranks[0].mem_nodes == (0,)
 
 
 def test_hbm_without_distances_is_a_named_error(tmp_path: Path) -> None:

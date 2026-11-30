@@ -41,14 +41,20 @@ class RankPlacement:
     cpus: tuple[int, ...]
     cpu_nodes: tuple[int, ...]
     mem_nodes: tuple[int, ...]
+    socket: int | None = None
 
     def __post_init__(self) -> None:
+        if self.socket is not None and (
+            isinstance(self.socket, bool) or not isinstance(self.socket, int) or self.socket < 0
+        ):
+            raise ValueError(f"socket must be an integer >= 0 or None, got {self.socket!r}")
         object.__setattr__(self, "cpus", _ids("cpus", self.cpus))
         object.__setattr__(self, "cpu_nodes", _ids("cpu_nodes", self.cpu_nodes))
         object.__setattr__(self, "mem_nodes", _ids("mem_nodes", self.mem_nodes))
 
-    def to_dict(self) -> dict[str, list[int]]:
+    def to_dict(self) -> dict[str, Any]:
         return {
+            "socket": self.socket,
             "cpus": list(self.cpus),
             "cpu_nodes": list(self.cpu_nodes),
             "mem_nodes": list(self.mem_nodes),
@@ -100,6 +106,32 @@ class ResolvedPlacement:
     def mem_nodes(self) -> tuple[int, ...]:
         return _union(rank.mem_nodes for rank in self.ranks)
 
+    def union(self) -> ResolvedPlacement:
+        """One combined rank over every rank, for single-process engines (llama.cpp, TinyLlama.c).
+
+        The combined rank's ``socket`` is the lowest socket of the ranks; ``sockets`` keeps the
+        count. With more than one memory node the policy is ``interleave``.
+        """
+
+        if len(self.ranks) == 1:
+            return self
+        mem_nodes = tuple(sorted({n for r in self.ranks for n in r.mem_nodes}))
+        sockets_seen = [r.socket for r in self.ranks if r.socket is not None]
+        combined = RankPlacement(
+            cpus=tuple(sorted({c for r in self.ranks for c in r.cpus})),
+            cpu_nodes=tuple(sorted({n for r in self.ranks for n in r.cpu_nodes})),
+            mem_nodes=mem_nodes,
+            socket=min(sockets_seen) if sockets_seen else None,
+        )
+        return ResolvedPlacement(
+            tier=self.tier,
+            sockets=self.sockets,
+            ranks=(combined,),
+            policy="membind" if len(mem_nodes) == 1 else "interleave",
+            treatment=self.treatment,
+            notes=self.notes,
+        )
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "treatment": self.treatment,
@@ -119,7 +151,10 @@ class ResolvedPlacement:
             treatment=data.get("treatment"),
             ranks=tuple(
                 RankPlacement(
-                    cpus=rank["cpus"], cpu_nodes=rank["cpu_nodes"], mem_nodes=rank["mem_nodes"]
+                    cpus=rank["cpus"],
+                    cpu_nodes=rank["cpu_nodes"],
+                    mem_nodes=rank["mem_nodes"],
+                    socket=rank.get("socket"),
                 )
                 for rank in data["ranks"]
             ),
