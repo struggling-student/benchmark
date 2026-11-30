@@ -1,5 +1,5 @@
-# Pilot campaign (OPEN_QUESTIONS.md Q-08; phase0/workloads-capacity-cost.md §5): 24 cells, estimated 0.6 h of node
-# time (an estimate, ±35%, from prior-art rates; WP-2.2 recomputes it).
+# Pilot campaign (OPEN_QUESTIONS.md Q-08; phase0/workloads-capacity-cost.md §5): 24 cells, estimated 0.61 h (2206 s)
+# of node time by `bench plan pilot` (an estimate, ±35%, from prior-art rates with R=6; phase0 §5 gave 0.6 h).
 schema_version: "1.0"
 kind: campaign
 key: pilot
