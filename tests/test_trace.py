@@ -161,3 +161,24 @@ def test_non_object_inputs_do_not_raise() -> None:
     assert _codes(t.validate_request([1, 2])) == {"not_an_object"}
     assert _codes(t.validate_markers([1])) == {"not_an_object", "marker_missing"}
     assert _codes(t.validate_clock(None)) == {"not_an_object"}
+
+
+def test_results_format_documents_every_file_and_trace_field() -> None:
+    doc = (Path(__file__).parents[1] / "docs" / "results-format.md").read_text(encoding="utf-8")
+    for name in (
+        "campaign.yaml",
+        "index.csv",
+        "idle/",
+        "run.yaml",
+        "requests.jsonl",
+        "markers.jsonl",
+        "clock.json",
+        "summary.json",
+        "perf/<group>.csv.gz",
+        "power.csv.gz",
+        "placement.json",
+        "engine/",
+    ):
+        assert f"`{name}`" in doc, name
+    for name in t.REQUEST_FIELDS + t.OPTIONAL_REQUEST_FIELDS + t.MARKER_NAMES:
+        assert f"`{name}`" in doc, name
