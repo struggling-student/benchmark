@@ -957,7 +957,7 @@ placement threshold, "short" FP32 agreement, how exact "no multiplexing" is). Co
 cluster-validated: V-CHK-1 to V-CHK-4.
 *Manager review (2026-11-30).* `run.yaml` `amx_expected` must be the adapter's refined value (`engine.amx_expected(plan)`, ADR-030), fixed in I-1. `variant_detected`/`variant_check` go into `summary.json` (I-3); `placement.json` stays as the monitor wrote it (rule 4). `variant_mismatch` stays a warning: in the harmful case (labelled patched, stock memory) `placement_match` already fails on the HBM share. Agreement keeps every cross-engine pair, including `vllm` vs `vllm-hbm`, whose tokens should be identical. The store keeps adding its `harness` check.
 
-### ADR-039 — Campaign runner (WP-6.1) — **proposed**
+### ADR-039 — Campaign runner (WP-6.1) — **accepted** (manager, 2026-11-30) (local tests only; cluster check pending)
 
 *Context.* WP-6.2 writes the Slurm scripts against `bench campaign`; brief §4.2, §4.5, §5.4, results-format §5 and
 §6.3 and ADR-017, ADR-022, ADR-024, ADR-032, ADR-033, ADR-038 fix what a campaign writes. Code:
@@ -1030,7 +1030,19 @@ cluster-validated: V-CHK-1 to V-CHK-4.
 
 *Consequences.* 2026-11-30. Local tests only (`tests/test_campaign.py`); V-CAMP-1 to V-CAMP-4 are cluster checks.
 
-### ADR-040 — Slurm job shape, cluster env file and submission order (WP-6.2) — **proposed**
+*Manager review (2026-11-30, I-4).* No path holds the campaign lock while a cell runs, so the store's own
+`write_agreement` lock cannot deadlock against the runner (`flock` taken twice in one process blocks). The store now
+owns the idle layout: `store.idle_dir_for` / `idle_node_dir_name` (moved from `campaign.py`), `_idle_baseline` uses
+this node's directory (`idle/` or `idle/nodes/<hostname>/`) and the metrics read the same directory (V-CAMP-3). The
+`index.csv` header race is closed without the lock (the runner's skip rows already append under it, and a second
+`flock` from the store would block them): a new `index.csv` is created complete with its header by hard-linking a
+temporary file into place; `FileExistsError` means another job won. A barrier test with 8 processes wrote 4 headers
+before the fix and 1 after. Hard links on the cluster's shared file system are not verified (V-CAMP-4 covers it).
+Open for Lucian with Q-10: `skip_reason` carries only `capacity`/`placement:<reason>` (no detail column in §6.1);
+`idle/summary.json` adds `power` and `perf`, `idle.yaml` adds `requested_s`; `campaign.yaml` `nodes` lists only the
+creating node.
+
+### ADR-040 — Slurm job shape, cluster env file and submission order (WP-6.2) — **accepted** (manager, 2026-11-30) (local tests only; cluster check pending)
 
 *Context.* Cluster values (partition, account, QOS, paths, modules) must never enter the repository (rule 5), and two
 lessons from 2026-09 (prior observations, not verified now) shape the scripts: `--exclusive` alone gave the task a
@@ -1057,3 +1069,12 @@ cgroup of one CPU, and the user's QOS capped how many nodes ran at once, so subm
 *Consequences.* 2026-11-30. Local tests use a stub `bench` and a stub `sbatch`; nothing is cluster-validated
 (V-SLURM-1..5, R-12). `BENCH_TEST_ALLOWED_CPUS` exists only to test the guard and is logged loudly. If `sbatch`
 rejects a combination of options on the cluster, only `submit-campaign.sh` changes.
+
+*Manager review (2026-11-30, I-4).* Run end to end with the real `bench campaign` (WP-6.1) on the example env filled
+with test values and the `quadrant-flat` fixture: 8 runnable cells, one `sbatch` line each, shortest first, campaign id
+forwarded, nothing written to the results root. Added at integration: `--list-cells --pending` (resubmitting continues
+a campaign), `--record-skips` once before the first job (skipped cells never get a job), and `--campaign-id`
+forwarded to every `bench` call and as an optional last argument of both `.sbatch` scripts. The cpuset guard asks for
+every physical core of the placement's sockets; the resolver (`placement.py`) uses those cores minus the placement's
+`reserve`, so the guard is stricter when `reserve` > 0. It is an early, logged refusal: the resolver itself refuses
+CPUs outside `Cpus_allowed_list` (`cpus_not_allowed`), so a narrow cgroup cannot slip through either way.
