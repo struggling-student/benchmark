@@ -5,6 +5,10 @@ Last update: 2026-11-30.
 
 ## Phase
 
+**Phase 5 — running (started 2026-11-30; Lucian: "Start Phase 5").** WP-5.1 (metrics) and WP-5.2 (checks,
+agreement) run in parallel as pure functions; neither edits `store.py` (I-2 is changing it); the manager wires them
+into finalize as I-3 after I-2 merges. Phase 4 is merged; Phase 3 waits only for WP-3.2.
+
 **Phases 3 and 4 — running in parallel (started 2026-11-30).** Lucian said "Start Phase 3", then "Start Phase 4 in
 parallel" and chose to lift the parallel-WP cap from 4 to 7 (brief §11.3) for it. Phase 3 first wave: WP-3.1, WP-3.3,
 WP-3.5, WP-3.6; WP-3.2 follows WP-3.1, WP-3.4 follows WP-3.3. Phase 4: WP-4.1, WP-4.2, WP-4.3. Before each wave the
@@ -61,7 +65,9 @@ Integration branch: `refactor/three-engine` (from `develop` at `0ed09ae`). Nothi
 | WP-4.1 | perf groups and slicing | Opus | merged | done (ADR-032) | 2026-11-30 |
 | WP-4.2 | RAPL, process sampling, power | Sonnet | merged | done (ADR-033) | 2026-11-30 |
 | WP-4.3 | Placement evidence | Sonnet | merged | done (ADR-034) | 2026-11-30 |
-| WP-5.1 … WP-7.3 | see `PLAN.md` | — | — | not started | 2026-11-30 |
+| WP-5.1 | Metrics | Opus | `refactor/wp-5.1-metrics`, `../benchmark-wt/wp-5.1` | running (ADR-037 reserved) | 2026-11-30 |
+| WP-5.2 | Checks, agreement | Sonnet | `refactor/wp-5.2-checks`, `../benchmark-wt/wp-5.2` | running (ADR-038 reserved) | 2026-11-30 |
+| WP-6.1 … WP-7.3 | see `PLAN.md` | — | — | not started | 2026-11-30 |
 
 ## Manager integration backlog
 
@@ -71,6 +77,9 @@ Store changes no single WP owns; done by the manager once their inputs have merg
   `run.yaml` `engine.build` from `Engine.describe()["build"]` + `build_block(cell)` instead of `null` +
   `build_not_recorded`; the adapter's `amx_expected(cell)` (ADR-030 refines ADR-012) used by the store; vLLM:
   `VllmEngine.resolve_model_path(plan)` and `engine.patch_records` into `store._engine_block` (WP-3.3).
+- I-3 (after I-2, WP-5.1, WP-5.2): call the metrics entry point and `evaluate_run` at finalize; per-request
+  `metrics` into `requests.jsonl`, `metrics`/`phases`/`checks`/`status`/`reasons` into `summary.json`, `index_status` into
+  `index.csv`; `write_agreement` at campaign level. Changes written result files: waits for Q-10.
 - I-2 (after Phase 4; running in `refactor/i-2-monitor-wiring`, `../benchmark-wt/i-2`): wire the Phase 4 monitors into `execute_cell` through the ADR-031 lifecycle. Notes from the
   reports: split `"code: message"` warnings into `{code, message, fields}`; fill `summary.power.idle_baseline` from
   the campaign's `idle/` run (`measure_idle_baseline`, WP-4.2); call `PlacementMonitor.on_done(n)` at `done n` (duck-typed,
