@@ -14,7 +14,8 @@ never touch the store:
 Rules for every monitor (brief §4.5): missing permissions, files or events give `None` plus a
 warning that names the reason, never a zero and never an estimate. Time stamps that must line
 up with `markers.jsonl` are CLOCK_MONOTONIC nanoseconds (`time.monotonic_ns()` on Linux), the
-clock the drivers use (ADR-003). Files go under `ctx.output_dir` with the names `docs/results-format.md` gives.
+clock the drivers use (ADR-003). Files go under `ctx.output_dir` with the names that
+`docs/results-format.md` gives.
 """
 
 from __future__ import annotations
