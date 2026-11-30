@@ -179,7 +179,7 @@ Removed (rule 8):
 - `tests/test_config.py::test_vllm_gpu_profile_still_rejects_memory_binding`: loads the deleted `vllm_gpu.yaml`.
 - `tests/test_config.py::test_quantized_variants_are_llamacpp_only`: loads the deleted `llamacpp_cpu.yaml` and `vllm_gpu.yaml` and a `fixed_*` workload.
 - `tests/test_config.py::test_model_context_must_fit_workload`: loads the deleted `vllm_gpu.yaml` and a `fixed_*` workload.
-- `tests/test_modular_runtime.py::test_model_preparation_records_revision_hashes_and_quantization`: its trailing block loads the deleted `vllm_gpu.yaml` and `fixed_32_32.yaml`. Its preparation assertions (revision, artifact hashes, reuse) are lost with it until a replacement exists; re-add in WP-1.1/1.2 with a kept workload.
+- `tests/test_modular_runtime.py::test_model_preparation_records_revision_hashes_and_quantization`: repointed (manager fix during merge): its preparation assertions (revision, artifact hashes, reuse) are kept; only the trailing block that composed an experiment from the deleted `vllm_gpu.yaml` and the moved `fixed_32_32.yaml` was removed.
 
 Repointed (same test, same assertions, kept file):
 - `tests/test_config.py::test_flat_profile_can_select_discovered_ddr_tier`: `llamacpp_cpu_avx512_hbm_flat.yaml` to `llamacpp_cpu_amx_hbm_flat.yaml`.

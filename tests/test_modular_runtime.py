@@ -426,13 +426,13 @@ def test_llamacpp_native_parser_uses_combined_prompt_generation_row(tmp_path: Pa
     assert metrics["total_throughput_tokens_per_second"] == pytest.approx(6)
 
     with pytest.raises(ResultError, match="no raw metric parser registered"):
-        read_raw_metrics(raw, backend="llamacpp", measurement_method="vbench_throughput")
+        read_raw_metrics(raw, backend="llamacpp", measurement_method="vllm_bench_throughput")
 
 
 @pytest.mark.parametrize(
     ("filename", "backend", "method", "expected_requests"),
     (
-        ("raw_vllm_throughput.json", "vllm", "vbench_throughput", 4),
+        ("raw_vllm_throughput.json", "vllm", "vllm_bench_throughput", 4),
         ("raw_llamacpp_bench.json", "llamacpp", "llamacpp_bench", 2),
         ("raw_shared_harness.json", "llamacpp", "shared_openai_streaming", 2),
     ),
@@ -465,6 +465,59 @@ def test_telemetry_collectors_keep_process_docker_gpu_and_rapl_scopes_separate(
     rapl = RaplTelemetryCollector()
     assert rapl.sample(1.0)["package_power_watts"] is None
     assert rapl.sample(2.0)["package_power_watts"] == 2.0
+
+
+def test_model_preparation_records_revision_hashes_and_quantization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = load_model_manifest(ROOT / "configs/models/llama32_1b.yaml")
+    snapshot = tmp_path / "cache/models--test/snapshots" / ("c" * 40)
+    snapshot.mkdir(parents=True)
+    converter = tmp_path / "convert.py"
+    converter.write_text("# converter", encoding="utf-8")
+    monkeypatch.setenv("LLAMA_CPP_CONVERT_SCRIPT", str(converter))
+    monkeypatch.setattr("bench.preparation._snapshot", lambda *args, **kwargs: snapshot)
+
+    def fake_run(command: list[str], log: Path) -> None:
+        del log
+        if "--outfile" in command:
+            output = Path(command[command.index("--outfile") + 1])
+        else:
+            output = Path(command[-2])
+        output.write_bytes(("artifact:" + command[-1]).encode())
+
+    monkeypatch.setattr("bench.preparation._run", fake_run)
+    manifest = prepare_model(
+        model,
+        provider_name="native",
+        variants=("f16", "q8_0"),
+        artifact_root=tmp_path / "artifacts",
+        cache_root=tmp_path / "cache",
+    )
+
+    assert manifest["resolved_revision"] == "c" * 40
+    assert set(manifest["artifacts"]) == {"f16", "q8_0"}
+    assert all(len(value["sha256"]) == 64 for value in manifest["artifacts"].values())
+    assert manifest["tool_provenance"]["converter"]["sha256"]
+
+    calls = 0
+
+    def fail_if_called(command: list[str], log: Path) -> None:
+        nonlocal calls
+        del command, log
+        calls += 1
+
+    monkeypatch.setattr("bench.preparation._run", fail_if_called)
+    reused = prepare_model(
+        model,
+        provider_name="native",
+        variants=("f16", "q8_0"),
+        artifact_root=tmp_path / "artifacts",
+        cache_root=tmp_path / "cache",
+    )
+    assert calls == 0
+    assert reused["artifacts"]["f16"]["reused"] is True
+    assert reused["artifacts"]["q8_0"]["reused"] is True
 
 
 def test_vllm_bf16_preparation_only_caches_the_source_snapshot(
@@ -631,8 +684,8 @@ def test_mocked_end_to_end_runner_writes_schema_two_evidence(
         sources[name] = path
 
     class FakeRunner:
-        measurement_method = "vbench_throughput"
-        measurement_scope = "vbench_throughput_native"
+        measurement_method = "vllm_bench_throughput"
+        measurement_scope = "vllm_bench_throughput_native"
 
         def run(self, context: Any):
             raw = context.run_directory / "raw_backend_output.json"

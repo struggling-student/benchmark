@@ -741,7 +741,7 @@ class MetricParser(Protocol):
 METRIC_PARSER_REGISTRY: dict[tuple[str, str], MetricParser] = {
     ("llamacpp", "llamacpp_bench"): _llamacpp_bench_metrics,
     ("llamacpp", "backend_native"): _llamacpp_bench_metrics,
-    ("vllm", "vbench_throughput"): _metrics_from_raw,
+    ("vllm", "vllm_bench_throughput"): _metrics_from_raw,
     ("vllm", "backend_native"): _metrics_from_raw,
     ("vllm", "shared_openai_streaming"): _metrics_from_raw,
     ("llamacpp", "shared_openai_streaming"): _metrics_from_raw,

@@ -254,8 +254,8 @@ class OfflineBenchmarkRunner:
                 "llama-bench default warm-up before each native test"
             )
         else:
-            context.summary["measurement_method"] = "vbench_throughput"
-            context.summary["measurement_scope"] = "vbench_throughput_native"
+            context.summary["measurement_method"] = "vllm_bench_throughput"
+            context.summary["measurement_scope"] = "vllm_bench_throughput_native"
         logger.info(
             "offline run: %d warm-up run(s), %d measured repetition(s)",
             config.warmup_runs,
