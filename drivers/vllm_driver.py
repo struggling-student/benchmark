@@ -1034,7 +1034,7 @@ def finish(
             "schema_version": SCHEMA_VERSION,
             "driver": {"name": DRIVER_NAME, "version": DRIVER_VERSION, "source": DRIVER_SOURCE},
             "engine": engine_info,
-            "argv": list(argv),
+            "argv": [sys.argv[0], *argv],  # contract: argv[0] included
             "resolved": all_resolved,
             "notes": notes,
         },

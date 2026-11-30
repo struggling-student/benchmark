@@ -302,7 +302,7 @@ def _finish(
                 "source": "src/bench/engines/fake_driver.py",
             },
             "engine": None,
-            "argv": list(argv),
+            "argv": [sys.argv[0], *argv],  # contract: argv[0] included
             "resolved": {
                 "threads": args.threads,
                 "prefill_batch": args.prefill_batch,

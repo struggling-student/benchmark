@@ -32,7 +32,7 @@ Status: contract only. No driver exists yet; nothing here is cluster-validated.
 | `--context-cap` | integer | yes | Context size given to the engine (`n_ctx`, `max_model_len`, `--context-length`). Computed by the harness as `ceil128(input + output)` (ADR-015). |
 | `--warmup-requests` | integer ≥ 0 | yes | W: untimed warm-up requests of the measured shape. They are still written to `requests.jsonl` with `kind: warmup`. |
 | `--measured-requests` | integer ≥ 1 | yes | R: measured requests. |
-| `--prewarm-seconds` | integer ≥ 0 | yes | Untimed compute after load and before the first request (ADR-013; default 30). |
+| `--prewarm-seconds` | integer ≥ 0 (a driver may also accept a decimal) | yes | Untimed compute after load and before the first request (ADR-013; default 30). |
 | `--perf-cycle` | comma list of `mem`, `compute`, `none` | yes | Label of measured request `j` (0-based among measured requests) is `cycle[j mod len(cycle)]`. Warm-ups get `null`. Without perf the harness passes `none`. |
 | `--threads` | integer ≥ 1 | yes | Compute threads **per rank**. Computed by the harness from the resolved placement; never a literal. |
 | `--output-dir` | path | yes | Run directory. The driver creates `engine/` inside it if missing and writes the files of §4. |
@@ -54,7 +54,9 @@ Clock: every stamp is an integer number of nanoseconds of `CLOCK_MONOTONIC` (`cl
 1. **Start.** Read a `CLOCK_REALTIME` and a `CLOCK_MONOTONIC` value back to back (the start anchor) and write
    `clock.json` with `end: null`.
 2. **Inputs.** Read the manifest, take `ids[:input_tokens]`, verify the sha256 and that every id is below the
-   model's vocabulary size. Refuse `input_tokens + output_tokens > context_cap`.
+   model's vocabulary size. Refuse `input_tokens + output_tokens > context_cap`. An engine that knows its vocabulary
+   only after loading (TinyLlama.c, ADR-027) checks the ids after `load_end` and before prewarm; the exit code is
+   still 3 and no request has run.
 3. **Load.** Marker `load_start`; load the model with the context cap; marker `load_end`.
 4. **Prewarm** (ADR-013). Marker `prewarm_start`; repeated untimed forwards of the first `min(input_tokens, 1024)`
    prompt tokens from position 0, without logits, until at least `prewarm-seconds` of compute have passed (vLLM:
@@ -114,7 +116,7 @@ All in `--output-dir`. Field-by-field definitions: `docs/results-format.md`.
 | `markers.jsonl` | after load, after prewarm, after each request | phase markers in time order (§7.3) |
 | `clock.json` | at start (`end: null`) and at exit | clock anchors (§7.4) |
 | `engine/driver.json` | at exit | driver self-description (below) |
-| `engine/*` | any time | raw engine self-reports: TinyLlama.c `--json` report or placement report, llama.cpp system info and buffer lines, vLLM worker log lines. Never secrets. |
+| `engine/*` | any time | raw engine self-reports: TinyLlama.c placement report at `engine/placement_report.json` (read by the placement monitor, ADR-034), llama.cpp system info and buffer lines, vLLM worker log lines. Never secrets. |
 
 The harness redirects the driver's stdout and stderr to `engine/stdout.log` and `engine/stderr.log`.
 
@@ -125,7 +127,7 @@ The harness redirects the driver's stdout and stderr to `engine/stdout.log` and 
 | `schema_version` | string | `"1.0"` |
 | `driver` | object | `name`, `version` (string), `source` (path in this repository) |
 | `engine` | object or null | what the engine reports about itself: version or commit, build info, ISA flags; `null` + a note if nothing |
-| `argv` | list of strings | the full command line as received |
+| `argv` | list of strings | the full command line as received, `argv[0]` (the program) included |
 | `resolved` | object | every setting with the value actually used, including defaults the engine chose: `threads`, `prefill_batch`, `context_cap`, `kv_dtype`, and engine-specific ones (`flash_attention`, `prefill_ubatch`, `load_mode`, `max_num_batched_tokens`, `tensor_parallel_size`, …) |
 | `notes` | list of strings | anything the reader must know (for example "flash attention auto resolved to on") |
 
