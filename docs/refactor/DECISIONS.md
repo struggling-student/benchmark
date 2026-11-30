@@ -577,3 +577,36 @@ delivers standalone monitors that follow it and never edits `store.py`; the mana
 the three merge (one integration change, logged). Time stamps that are sliced by markers use CLOCK_MONOTONIC ns, the
 drivers' clock (ADR-003). Missing permissions, files or events give `None` plus a warning (brief §4.5). ADR numbers
 027–030 are reserved for the Phase 3 WPs and 032–034 for WP-4.1–4.3.
+
+### ADR-033 — RAPL and process monitors — **accepted** (WP-4.2)
+
+*Context.* ADR-031 fixes the monitor lifecycle; brief §4.4/§4.5 and results-format §7.5/§7.7 fix the outputs. Open points were
+sampling, wrap handling, window arithmetic, the idle baseline and what the process monitor may claim.
+
+*Decision.*
+- **RAPL domains** come from the powercap tree by reading each `name` file: `intel-rapl:<N>` named `package-<id>` is socket `<id>`
+  (the kernel physical package id, the number `bench.topology` uses as `socket`); its sub-zone named `dram` is that socket's DRAM.
+  `psys`, `core`, `uncore` and the `intel-rapl-mmio:*` duplicates are ignored. A socket without a DRAM zone still gets `dram`
+  rows with empty `energy_j` plus a `rapl_domain_missing` warning. HBM is not in `dram` (recorded in `summary.power.notes`).
+- **Series** `power.csv.gz`: one row per interval, socket and domain, columns exactly as results-format §7.7, CLOCK_MONOTONIC ns.
+  A decrease of `energy_uj` is one wrap, unwrapped with `max_energy_range_uj`; without that file it is `null` plus a warning;
+  two wraps within one interval are undetectable (needs minutes at server power) and are documented, not guarded against.
+  A file that cannot be read gives `null` for the intervals that touch it and one warning naming the file.
+- **Windows** (phase windows from `markers.jsonl`): linear proration of partially covered intervals (constant power inside an
+  interval). A window that is not fully covered by samples, or touches a `null` interval, is `null` with a reason; a partial
+  sum is never returned. Average watts = joules / window length.
+- **Idle baseline**: `measure_idle_baseline` needs >= 10 s (raises below), writes the same `power.csv.gz` structure and returns
+  mean watts per socket and domain (total joules / total time). Idle-subtracted values are `energy - idle_w x duration`
+  and are `None` with `net_reason` when the baseline is missing or has a null interval for that socket and domain. Negative net
+  values are reported as they are, not clamped.
+- **Process monitor**: psutil walk of the driver's descendants; sampling period `max(interval_ms, 500)` ms to keep the cost low
+  next to the engine; `peak_rss_bytes` is the largest *sampled* sum over the tree (shared pages counted per process);
+  per-process peaks also use `VmHWM` when readable, and their sum is reported separately as an upper bound.
+  Extra file `process.csv.gz` (`t_ns, pid, rss_bytes`) is not in results-format and needs a row there. `rss_by_node_bytes`
+  is produced by the placement monitor (WP-4.3), not here.
+- Both monitors sample on a daemon thread with drift-free deadlines, take one sample at start and one at stop, and never let
+  an exception in the loop kill the run.
+
+*Consequences.* Local macOS runs give `power.available = false` and no `power.csv.gz`. The store sets
+`summary.power.idle_baseline`; `summary.peak_rss_bytes` comes from `ProcessMonitor`'s `summary`; phase fields
+(`energy_pkg_j`, `power_pkg_w`, `j_per_*_token[_net]`, results-format §8.3) are computed by WP-5.x from `PowerSeries`.
