@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import re
+import struct
 import sys
 import urllib.request
 from collections.abc import Callable, Sequence
@@ -318,6 +319,62 @@ def manifest_ids(path: Path) -> list[int]:
     if path.stem != data["tokenizer"]["json_sha256"]:
         raise WorkloadError(f"manifest {path}: file name is not the tokenizer.json sha256")
     return data["ids"]
+
+
+def _per_length_prompt(data: dict[str, Any], length: int) -> list[int]:
+    """The exact prompt of `length` ids of a per-length manifest (ADR-025), fully checked."""
+    entry = (data.get("prompts") or {}).get(str(length))
+    if not isinstance(entry, dict):
+        raise WorkloadError(f"no prompt of length {length} (per-length manifest)")
+    ids = entry.get("ids")
+    if not isinstance(ids, list) or len(ids) != length:
+        raise WorkloadError(f"prompt {length}: `ids` must be a list of exactly {length} ids")
+    _check_ids(ids, data["bos_id"], data["vocab_size"])
+    if ids.count(data["bos_id"]) != 1:
+        raise WorkloadError(f"prompt {length}: the BOS id must occur exactly once (at index 0)")
+    if prompt_sha256(ids) != entry.get("sha256"):
+        raise WorkloadError(f"prompt {length}: sha256 does not match its ids")
+    return ids
+
+
+def prompt_file(path: Path, length: int, *, cache: Path | None = None) -> tuple[Path, list[int]]:
+    """The file a driver reads for a prompt of `length` ids, and those ids.
+
+    Drivers take `ids[:input_tokens]` of the file they are given (drivers/README.md). A
+    prefix-nested manifest is that file. For a per-length manifest (ADR-025) the exact prompt is
+    written once to `<cache>/prompts/<prompt_sha256>.json` (content-addressed, re-verified on reuse)
+    and that file is returned, so the driver contract is unchanged."""
+    manifest_ids(path)  # full verification of the manifest file
+    data = _read_json(path)
+    if data.get("prompt_layout", "nested") == "nested":
+        if length > len(data["ids"]):
+            raise WorkloadError(f"manifest {path} has {len(data['ids'])} ids; {length} needed")
+        return path, data["ids"][:length]
+    if data.get("prompt_layout") != "per-length":
+        raise WorkloadError(f"manifest {path}: unknown prompt_layout {data.get('prompt_layout')!r}")
+    try:
+        ids = _per_length_prompt(data, length)
+    except WorkloadError as exc:
+        raise WorkloadError(f"manifest {path}: {exc}") from exc
+    digest = prompt_sha256(ids)
+    target = (cache or cache_root()) / "prompts" / f"{digest}.json"
+    if target.is_file():
+        try:
+            if prompt_sha256(_read_json(target).get("ids") or []) == digest:
+                return target, ids
+        except (WorkloadError, TypeError, struct.error):
+            pass  # unreadable or tampered cache entry: rewrite it
+    target.parent.mkdir(parents=True, exist_ok=True)
+    document = {
+        "ids": ids,
+        "prompt_sha256": digest,
+        "source_manifest": f"{path.parent.name}/{path.name}",
+        "length": length,
+    }
+    tmp = target.with_suffix(f".tmp{os.getpid()}")
+    tmp.write_text(canonical_json(document), encoding="utf-8")
+    tmp.replace(target)
+    return target, ids
 
 
 def build_index(sources: dict[str, Any], built: set[str], reason: str | None) -> dict[str, Any]:

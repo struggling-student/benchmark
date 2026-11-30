@@ -161,3 +161,94 @@ scripts/fetch-corpus.sh                                    # corpus into ${BENCH
    manifests and `index.json`, and update this document (token count, file sizes, licence check) and VALIDATION row V-WL-1.
 4. Expected size: about 0.9 MB of JSON per manifest at 131072 ids (≈ 7 bytes per id; an estimate, not measured), two
    manifests. Warn if one exceeds 2 MB.
+
+## Long-prompt (RULER single-needle NIAH; WP-2.3, ADR-025)
+
+The `long-prompt` suite names the stream `long-prompt-v1` (`configs/workloads/manifests/long-prompt-v1/`, built by
+`tools/long_prompt/`). Unlike `natural-v1` its prompts are **not prefix-nested**: each input length is its own prompt.
+
+**Source and pin.** RULER, <https://github.com/NVIDIA/RULER>, commit `db43f92ff634bbce1c33d1fb15858aec4bba509a`
+(HEAD on 2026-11-30, established by the manager). I read, at that commit: `LICENSE`, `scripts/data/synthetic/niah.py`,
+`scripts/data/synthetic/constants.py`, `scripts/data/template.py`, `scripts/synthetic.yaml` (their sha256 are pinned in
+`sources.json` and checked by `scripts/fetch-long-prompt.sh`). RULER's code is untrusted data: it is downloaded, hashed
+and parsed with `ast`, never executed; the task is re-implemented in `tools/long_prompt/build.py`.
+
+**Variant.** `niah_single_1` of `scripts/synthetic.yaml` (`type_haystack: noise`, `type_needle_k: words`,
+`type_needle_v: numbers`, one key, one value, one query), model template `base` (no chat template, ADR-015).
+`constants.py` gives `tokens_to_generate: 128` for `niah` = the suite's 128 output tokens.
+
+**Template** (RULER's niah template with niah.py's single-needle substitutions: `Some`→`A`, `are all`→`is`,
+`are`→`is`, plural `numbers`→`number`; context between two newlines; the prompt ends in RULER's answer prefix):
+
+```
+A special magic number is hidden within the following text. Make sure to memorize it. I will quiz you about the number afterwards.\n
+<filler with the needle>\n
+What is the special magic number for amber-lantern mentioned in the provided text? The special magic number for amber-lantern mentioned in the provided text is
+```
+
+Noise unit (the filler; RULER joins units with a newline): `The grass is green. The sky is blue. The sun is yellow. Here we go. There and back again.`
+Needle (format string from niah.py): `One of the special magic numbers for amber-lantern is: 2867825.` Key `amber-lantern`
+is fixed here (RULER draws an adjective-noun pair from the wonderwords word lists, which are not in its repository and
+were not read). Value: `random.Random(42).randint(10**6, 10**7-1)` (42 = RULER's default `--random_seed`, checked in
+`niah.py`; the draw order differs from RULER's, so the value is ours). Needle depth: 50 % of the filler, rounded down
+to a unit boundary, the same in every length (RULER draws the position at random). All of these deviations are
+listed in `sources.json` and ADR-025.
+
+**Cut/fill rule (exact length).** `prompt(n) = [BOS] + head + filler[:d] + needle + filler[d:] + sep + tail`; each piece
+is tokenized on its own (`add_special_tokens=False`, a text containing `<|` is refused, every id must be below 128000);
+`sep` is the single newline token. `F = n − (1 + |head| + |needle| + 1 + |tail|)`; the filler is the unit ids repeated and
+cut at exactly F tokens (the last unit may be partial); `d` = the largest multiple of |unit| not above `F·50/100`.
+With both pinned tokenizers: |head| = 27, |unit| = 24, |needle| = 18, |tail| = 32, so F = n − 79. The question
+suffix is never cut. Counting is as in ADR-015: the single BOS is part of n. The pieces are concatenated as ids and are
+not guaranteed to equal the tokenization of the joined text (the pieces end and begin at newline/word boundaries).
+RULER itself fills to *at most* the target (binary search on the number of units); this rule hits it exactly.
+
+**Haystack and licence (what is committed).** The `essay` haystack (Paul Graham essays, downloaded by
+`scripts/data/synthetic/json/download_paulgraham_essay.py`, README: "downloaded from" the web) is third-party text with
+terms I did not verify, so **no ids derived from it are committed** and it is not used. The `noise` haystack is a
+five-sentence string inside `niah.py`, whose header reads "Copyright (c) 2024, NVIDIA CORPORATION" and "Licensed under the
+Apache License, Version 2.0"; `LICENSE` at the pinned commit is the Apache License 2.0 text; no `NOTICE` file exists in the
+tree at that commit. Section 4 of that licence (read in the file) lets one redistribute Derivative Works on conditions that include giving
+recipients a copy of the License and retaining the copyright and attribution notices; to meet that, the verbatim `LICENSE`
+of the pinned commit is committed as `configs/workloads/manifests/long-prompt-v1/LICENSE-RULER` (its sha256 is the
+`LICENSE` pin of `sources.json`, test-checked) and the notices are recorded in `sources.json`. I did not obtain legal advice. What is committed is the
+list of token ids of that text plus the template, needle and noise strings, with the commit and licence recorded in
+`sources.json` and in each manifest (`source.ruler`). Whether five short sentences are copyrightable at all is not a
+question I can answer; the Apache-2.0 notice is kept regardless. wonderwords (a RULER dependency) is not used.
+
+**Files.** `sources.json` (hand-maintained: RULER pin and file hashes, licence, task strings, seed, depth, tokenizers
+copied from `natural-v1`, test-checked equal), `index.json` (model → manifest + warnings), and
+`6b9e4e7f….json` (1B) and `79e3e522….json` (8B and 70B), 1152262 and 1152467 bytes (below the 2 MB warning size).
+Manifest keys: `prompts` (`{n: {ids, sha256, needle_index, filler_tokens}}`, sha256 = `bench.store.prompt_sha256`),
+`parts` (the five texts and their ids, enough to rebuild every prompt without a tokenizer), `ids` (the shortest
+prompt), `lengths` (its hash), `prompt_layout: "per-length"`, `source`, plus the `natural-v1` keys.
+
+| input tokens | needle token index | filler tokens | prompt sha256 (little-endian uint32 of the ids) |
+| --- | --- | --- | --- |
+| 16384 | 8164 | 16305 | `a97741ae4aed4a8d98360e1381d249b9030bb9814626b4eb8438437ce9b30a65` |
+| 32768 | 16372 | 32689 | `a1795fc4f88c6144cc954d90680d8991c2494e03e1b64a711e2df8887da26465` |
+| 65536 | 32740 | 65457 | `baca6763e5637f238ecd31efc61cd8629d4981742b7830f7b67560e9b46c5ba5` |
+| 130944 (xl, optional) | 65452 | 130865 | `b224738195d222b314ae98da87944f8d5ea6e8676ed1ed0598eb973496d712aa` |
+
+Computed 2026-11-30: the two tokenizer files (1B, 8B/70B) give identical prompts, so the two manifests differ only in
+their `tokenizer` record. Decoding the 16384 prompt with the 8B tokenizer file gave the template, the repeated sentences,
+the needle sentence and the question as described above (checked by eye on the head, the needle and the tail).
+
+**Not in v1 / known limits.**
+- *Per-length selection is not wired.* `bench.workloads.resolve` and `bench.cli` use `ids[:n]` of the manifest `ids`.
+  For this stream `ids` is the 16384-id prompt (exact for the 16384 shape); longer shapes stop with "manifest has 16384
+  ids; shape … needs more" until `prompts[n]` is selected (VALIDATION V-WL-4, ADR-025).
+- The noise haystack is the same 24 tokens repeated: it is a speed/length workload, not a retrieval-difficulty one; how
+  an engine's prefix caching, speculative or repetitive greedy output treats it is not measured (V-WL-5). Retrieval
+  accuracy is not scored (performance only, brief §5.3).
+- Needle value and key are one fixed pair for all lengths (one needle, one question).
+
+**Commands.**
+
+```
+scripts/fetch-long-prompt.sh                                   # pinned RULER files into $BENCH_CACHE/long-prompt/ruler-files/<commit>/
+.venv/bin/python -m bench.workloads fetch-tokenizers --stream long-prompt-v1
+PYTHONPATH=src:tools .venv/bin/python -m long_prompt check-ruler   # pins + recorded strings vs the parsed RULER code
+PYTHONPATH=src:tools .venv/bin/python -m long_prompt build         # manifests + index.json, byte-identical rebuild
+PYTHONPATH=src:tools .venv/bin/python -m long_prompt verify        # no tokenizer, no network
+```

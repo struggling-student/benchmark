@@ -162,8 +162,8 @@ def test_workload_manifest_names_a_stream() -> None:
     assert smoke.manifest == c.ManifestRef(stream="natural-v1")
     long_prompt = c.load_workload("long-prompt")
     assert long_prompt.manifest.stream == "long-prompt-v1"
-    # WP-2.3 has not built long-prompt-v1: it only warns.
-    assert any("long-prompt-v1" in w and "not built" in w for w in long_prompt.warnings)
+    # WP-2.3 built long-prompt-v1: no "not built" warning.
+    assert not any("long-prompt-v1" in w and "not built" in w for w in long_prompt.warnings)
 
 
 def test_workload_manifest_is_strict(tmp_path: Path) -> None:

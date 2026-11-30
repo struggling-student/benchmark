@@ -487,3 +487,34 @@ def test_the_committed_index_matches_sources_and_every_committed_manifest_verifi
     for name in built:
         ids = workloads.manifest_ids(workloads.MANIFESTS_ROOT / STREAM / name)
         assert len(ids) == workloads.load_sources(STREAM)["stream_length"]
+
+
+# --- prompt_file: nested and per-length layouts (ADR-025 manager amendment) -----------------------
+
+
+def test_prompt_file_per_length_is_exact_and_cached(tmp_path: Path) -> None:
+    from bench.store import prompt_sha256
+    from bench.workloads import prompt_file, resolve
+
+    source, _ = resolve("long-prompt-v1", "llama-3.1-8b")
+    data = json.loads(source.read_text(encoding="utf-8"))
+    for key, entry in data["prompts"].items():
+        n = int(key)
+        path, ids = prompt_file(source, n, cache=tmp_path)
+        assert len(ids) == n and prompt_sha256(ids) == entry["sha256"]
+        assert path == tmp_path / "prompts" / f"{entry['sha256']}.json"
+        # the driver contract: ids[:input_tokens] of the file it is given is the prompt
+        assert json.loads(path.read_text(encoding="utf-8"))["ids"][:n] == ids
+    # a tampered cache entry is rewritten, not trusted
+    path, ids = prompt_file(source, 16384, cache=tmp_path)
+    path.write_text('{"ids": [1, 2, 3]}', encoding="utf-8")
+    again, _ = prompt_file(source, 16384, cache=tmp_path)
+    assert json.loads(again.read_text(encoding="utf-8"))["ids"] == ids
+
+
+def test_prompt_file_per_length_rejects_unknown_length(tmp_path: Path) -> None:
+    from bench.workloads import WorkloadError, prompt_file, resolve
+
+    source, _ = resolve("long-prompt-v1", "llama-3.2-1b")
+    with pytest.raises(WorkloadError, match="no prompt of length 1000"):
+        prompt_file(source, 1000, cache=tmp_path)
