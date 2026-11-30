@@ -1,0 +1,198 @@
+"""The TinyLlama.c adapter (WP-3.6; ADR-006, ADR-009, ADR-010, ADR-012, ADR-013).
+
+It builds the command of `tinyllama_driver_fp32` / `tinyllama_driver_q8` (drivers/README.md,
+WP-3.1), which links the engine's own sources at the pin (ADR-006):
+
+    numactl --physcpubind=<cpus> <build>/tinyllama_driver_<class> <common driver arguments>
+
+with the engine's own `LLAMA_*` environment as the execution and placement controls
+(`TinyLlama.c@c5c73e3:docs/configuration.md`, cited as `TL-config:<line>`):
+
+- `LLAMA_SOCKETS`: the placement's socket count. Explicit, "for controlled comparisons"
+  (TL-config:140); unset it is 2 on an HBM node (TL-config:94).
+- `LLAMA_PLACEMENT`: `hbm-only` for the `hbm` tier ("binds all planned data to socket-local
+  HBM"), `ddr` for the `ddr` tier ("binds the same arenas to DDR"; TL-config:138-140).
+- `LLAMA_PLACEMENT_STRICT`: the `placement_strict` setting. Page placement is verified and a wrong
+  page fails the run; `hbm-only` requires it (TL-config:97, 141).
+- `LLAMA_KERNELS`: the `kernels` setting, the instruction set (TL-config:57).
+- `LLAMA_PREFILL_BATCH`: the `prefill_batch` setting, only when set (TL-config:73); the driver also
+  receives `--prefill-batch`.
+
+**Is TinyLlama.c wrapped in numactl?** Only for the CPU set, never for memory. The engine reads the
+topology and the process's allowed CPUs itself: "Teams pin one worker per allowed physical core and
+verify the affinity" (`docs/architecture.md:191`), "A job bound to one socket (`numactl
+--cpunodebind`, a one-socket allocation) therefore keeps one [socket]" (`architecture.md:64`),
+`LLAMA_THREADS` defaults to "every allowed CPU" (TL-config:92). So `--physcpubind=<explicit list>`
+is how the harness chooses the socket and keeps reserved cores free (`bench.placement.numactl_args`
+first element). Memory is bound by the engine: every region is one `mmap` bound to one node with
+`mbind` before first touch, verified page by page, and a bind failure is fatal
+(`architecture.md:158-162`; TL-config:138-141). A `--membind` or `--interleave` policy underneath
+would add nothing and could hide a TinyLlama.c planning failure, so none is set.
+
+Deliberately not set (all recorded in `docs/engines/tinyllama.md`): `LLAMA_BENCH_PREWARM_SECONDS`
+(only with the CLI's `--benchmark`, TL-config:110, which the driver does not use; the driver does
+its own prewarm from `--prewarm-seconds`, ADR-013, C10), `LLAMA_THREADS` (the driver receives
+`--threads`), `LLAMA_TOPOLOGY` (auto), `LLAMA_PRECISION` (FP32 stays FP32).
+"""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+from typing import Any
+
+from .. import artifacts, build
+from ..config import EngineConfig
+from ..placement import PlacementError, numactl_args
+from ..types import ResolvedPlacement
+from .base import CellPlan, Command, Engine, EngineError, RunPaths
+
+__all__ = ["ENGINE", "TinyLlamaEngine"]
+
+MODEL_FILE = "checkpoint"  # ADR-026: the v3 export, or the gs32 repack for Q8
+PLACEMENT_BY_TIER = {"hbm": "hbm-only", "ddr": "ddr"}
+
+
+class TinyLlamaEngine(Engine):
+    """Adapter for the TinyLlama.c drivers (stock engine at the pin of tinyllama.yaml)."""
+
+    family = "tinyllama"
+    rank_mode = "single"  # one process; two sockets are the engine's own tensor parallelism
+
+    def __init__(self, config: EngineConfig) -> None:
+        super().__init__(config)
+        self._dry = False
+        reserved = sorted(name for name in self.environment_names() if name in config.env)
+        if reserved:
+            raise EngineError(
+                f"engine config {config.key!r}: env sets {', '.join(reserved)}, "
+                "which the adapter derives from the settings and the placement"
+            )
+
+    # -- inputs
+    # ---------------------------------------------------------------------------------------------
+
+    @staticmethod
+    def environment_names() -> tuple[str, ...]:
+        return (
+            "LLAMA_SOCKETS",
+            "LLAMA_PLACEMENT",
+            "LLAMA_PLACEMENT_STRICT",
+            "LLAMA_KERNELS",
+            "LLAMA_PREFILL_BATCH",
+        )
+
+    def program_name(self, cell: CellPlan) -> str:
+        return self.config.driver.programs[cell.cell.checkpoint]
+
+    def model_path(self, cell: CellPlan) -> Path:
+        """The prepared TinyLlama.c checkpoint of this cell (`bench prepare`, WP-3.5)."""
+        return artifacts.load_model_artifact(
+            cell.model.key, cell.cell.checkpoint, self.family
+        ).file(MODEL_FILE)
+
+    def program_path(self, cell: CellPlan) -> Path | str:
+        path, _ = build.locate_program(
+            self.config, self.program_name(cell), allow_missing=self._dry
+        )
+        return path
+
+    def build_block(self, cell: CellPlan) -> dict[str, Any] | None:
+        """The `engine.build` block of `run.yaml` for this cell, or `None` if not built."""
+        return build.build_block(self.config, self.program_name(cell))
+
+    def describe(self) -> dict[str, Any]:
+        info = super().describe()
+        try:
+            record = artifacts.load_build(self.config).record
+        except artifacts.ArtifactMissing:
+            info["build"] = None
+        else:
+            info["build"] = record.get("build")
+        return info
+
+    # -- placement and environment
+    # ---------------------------------------------------------------------------------------------
+
+    def placement_wrapper(self, cell: CellPlan, placement: ResolvedPlacement) -> list[str]:
+        """`numactl --physcpubind=<explicit list>` only: the engine binds its own memory."""
+        del cell
+        try:
+            return ["numactl", numactl_args(placement.union())[0]]
+        except PlacementError as exc:
+            raise EngineError(f"cannot build the numactl wrapper: {exc}") from exc
+
+    def environment(self, cell: CellPlan, placement: ResolvedPlacement) -> dict[str, str]:
+        """The `LLAMA_*` variables of this cell (config `env` first, then the derived ones)."""
+        settings = self.config.settings
+        single = placement.union()
+        strict = bool(settings["placement_strict"])
+        if single.tier == "hbm" and not strict:
+            raise EngineError(
+                f"{cell.run_id}: LLAMA_PLACEMENT=hbm-only requires placement_strict (TL-config:97)"
+            )
+        env = dict(self.config.env)
+        env["LLAMA_SOCKETS"] = str(single.sockets)
+        env["LLAMA_PLACEMENT"] = PLACEMENT_BY_TIER[single.tier]
+        env["LLAMA_PLACEMENT_STRICT"] = "1" if strict else "0"
+        env["LLAMA_KERNELS"] = str(settings["kernels"])
+        if settings["prefill_batch"] is not None:
+            env["LLAMA_PREFILL_BATCH"] = str(settings["prefill_batch"])
+        return env
+
+    def placement_notes(self, placement: ResolvedPlacement) -> list[str]:
+        """Things the engine's documentation does not cover for this placement (never an error)."""
+        single = placement.union()
+        notes = []
+        if len(single.cpu_nodes) > single.sockets:
+            notes.append(
+                "sub-NUMA clustering: TinyLlama.c documents Flat/Quadrant nodes only "
+                "(TL-config:138); LLAMA_PLACEMENT on SNC4 is not verified"
+            )
+        if not self.config.settings["placement_strict"]:
+            notes.append("LLAMA_PLACEMENT_STRICT=0: legacy fallback, placement is not enforced")
+        return notes
+
+    def amx_expected(self, cell: CellPlan) -> dict[str, bool]:
+        """ADR-012 per phase. `auto` and `amx` take AMX-INT8 for batched W8A8 prefill; `scalar` and
+        `avx512` never do; a prefill batch of 1 runs no batched GEMM (TL-config:57, 73)."""
+        expected = dict(cell.cell.amx_expected)
+        settings = self.config.settings
+        if settings["kernels"] not in ("auto", "amx") or settings["prefill_batch"] == 1:
+            expected["prefill"] = False
+        return expected
+
+    # -- command
+    # ---------------------------------------------------------------------------------------------
+
+    def command(self, cell: CellPlan, placement: ResolvedPlacement, paths: RunPaths) -> Command:
+        single = placement.union()
+        argv = [
+            *self.placement_wrapper(cell, single),
+            str(self.program_path(cell)),
+            *self.driver_arguments(cell, single, paths),
+        ]
+        return Command(argv=argv, env=self.environment(cell, single), cwd=paths.run_dir)
+
+    # -- lifecycle
+    # ---------------------------------------------------------------------------------------------
+
+    def dry_run(
+        self, cell: CellPlan, placement: ResolvedPlacement, paths: RunPaths | None = None
+    ) -> Command:
+        self._dry = True
+        try:
+            return super().dry_run(cell, placement, paths)
+        finally:
+            self._dry = False
+
+    def prepare_cell(self, cell: CellPlan, paths: RunPaths) -> None:
+        if shutil.which("numactl") is None:
+            raise EngineError(f"{cell.run_id}: numactl not found; the CPU set is bound with it")
+        program = self.program_path(cell)
+        if not Path(program).is_file():
+            raise EngineError(f"{cell.run_id}: driver program not found: {program}")
+        super().prepare_cell(cell, paths)
+
+
+ENGINE = TinyLlamaEngine
