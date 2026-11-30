@@ -75,7 +75,7 @@ Store changes no single WP owns; done by the manager once their inputs have merg
 
 - I-1 (after Phase 3): `bench run` passes the adapter's model path to `execute_cell` (today real engines get none);
   `run.yaml` `engine.build` from `Engine.describe()["build"]` + `build_block(cell)` instead of `null` +
-  `build_not_recorded`; the adapter's `amx_expected(cell)` (ADR-030 refines ADR-012) used by the store; vLLM:
+  `build_not_recorded`; the adapter's `amx_expected(cell)` (ADR-030 refines ADR-012) written to `run.yaml` (today `plan.cell.amx_expected`; `amx_prefill` reads it); vLLM:
   `VllmEngine.resolve_model_path(plan)` and `engine.patch_records` into `store._engine_block` (WP-3.3).
 - I-3 (after I-2, WP-5.1, WP-5.2): call the metrics entry point and `evaluate_run` at finalize; per-request
   `metrics` into `requests.jsonl`, `metrics`/`phases`/`checks`/`status`/`reasons` into `summary.json`, `index_status` into
