@@ -798,3 +798,4 @@ files while requests run, which can disturb timing; the `on_done` hook gives the
 *Consequences.* 2026-11-30. `tests/test_vllm_engine.py::test_real_launch_of_the_patched_variant_fails_until_wp_3_4`
 no longer holds once the module exists and is replaced by the manager (WP-3.4 report). Nothing here is cluster-validated:
 V-VLLM-2, V-VLLM-8, V-VLLM-9.
+*Amendment (manager, 2026-11-30).* The adapter passes `--expect-module-sha256 vllm.v1.worker.cpu_worker=<applied_file_sha256>`; before loading, the driver hashes the file Python imports for that module and exits 2 on a mismatch (WP-3.4 open question 1). A wrong bind target can no longer run stock code under the patched label; `detect_variant` stays the memory-side check.

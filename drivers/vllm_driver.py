@@ -132,6 +132,14 @@ def build_parser() -> argparse.ArgumentParser:
     group.add_argument("--dtype", default="auto", help="vLLM dtype: float32, bfloat16, auto, ...")
     group.add_argument("--max-num-seqs", type=int, default=1)
     group.add_argument(
+        "--expect-module-sha256",
+        action="append",
+        default=[],
+        metavar="MODULE=SHA256",
+        help="a module the harness mounted (a patched variant); the driver refuses to run if the "
+        "file Python imports for it has another sha256 (ADR-035)",
+    )
+    group.add_argument(
         "--expect-env",
         action="append",
         default=[],
@@ -165,6 +173,10 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
         problems.append("--tensor-parallel-size and --max-num-seqs must be >= 1")
     if args.max_num_seqs != 1:
         problems.append("--max-num-seqs must be 1 (brief 4.1: one request in flight)")
+    for item in args.expect_module_sha256:
+        name, _, digest = item.partition("=")
+        if not name or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            problems.append(f"--expect-module-sha256 expects MODULE=<64 hex>, got {item!r}")
     for item in args.expect_env:
         if "=" not in item or not item.split("=", 1)[0]:
             problems.append(f"--expect-env expects NAME=VALUE, got {item!r}")
@@ -229,6 +241,32 @@ def seconds_to_ns(value: Any) -> int | None:
 # --------------------------------------------------------------------------------------------------
 # Environment checks (ADR-004 driver rules)
 # --------------------------------------------------------------------------------------------------
+
+
+def check_modules(args: argparse.Namespace) -> list[str]:
+    """Refuse to run when a mounted (patched) module is not the file Python imports: a wrong bind
+    target would load the stock file under a patched label (brief 12.3, ADR-035). Returns notes."""
+    import importlib.util
+
+    notes = []
+    for item in args.expect_module_sha256:
+        name, _, expected = item.partition("=")
+        try:
+            spec = importlib.util.find_spec(name)
+        except (ImportError, ValueError) as exc:
+            raise DriverExit(EXIT_USAGE, f"cannot locate module {name}: {exc}") from exc
+        origin = getattr(spec, "origin", None) if spec is not None else None
+        if not origin or not Path(origin).is_file():
+            raise DriverExit(EXIT_USAGE, f"module {name} has no source file to verify")
+        actual = hashlib.sha256(Path(origin).read_bytes()).hexdigest()
+        if actual != expected:
+            raise DriverExit(
+                EXIT_USAGE,
+                f"module {name} is {origin} with sha256 {actual}, the harness mounted {expected}: "
+                "the patched file is not what Python imports (bind target wrong?)",
+            )
+        notes.append(f"module {name} verified: {origin} sha256 {actual}")
+    return notes
 
 
 def check_environment(args: argparse.Namespace, environ: Mapping[str, str]) -> dict[str, str]:
@@ -891,6 +929,7 @@ async def run(
     pending: list[dict[str, Any]] = []
     try:
         env_recorded = check_environment(args, environ)
+        notes.extend(check_modules(args))
         prompt, _vocab = load_inputs(args)  # vocabulary already checked against the prompt
         if args.vllm_mode == "server":
             backend = ServerBackend(args, environ)

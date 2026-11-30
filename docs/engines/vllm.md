@@ -149,7 +149,9 @@ does not import `bench`. **Python version inside the image: not verified** (vLLM
 `VL:pyproject.toml:34`); the driver uses nothing newer than 3.10 syntax.
 
 Engine options: `--vllm-mode {in-process,server}`, `--tensor-parallel-size`, `--dtype`, `--max-num-seqs` (must be 1),
-`--expect-env NAME=VALUE` (repeatable), and for server mode `--server-url`, `--server-start-timeout`,
+`--expect-env NAME=VALUE` (repeatable), `--expect-module-sha256 MODULE=SHA256` (repeatable; patched variant: the
+driver hashes the file Python imports for `vllm.v1.worker.cpu_worker` and exits 2 if it is not the mounted patched file,
+so a wrong bind target can never run stock vLLM under the `vllm-hbm` label, ADR-035), and for server mode `--server-url`, `--server-start-timeout`,
 `--server-probe-count`.
 
 ### Timing

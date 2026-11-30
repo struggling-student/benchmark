@@ -749,6 +749,8 @@ def test_adapter_real_launch_mounts_the_patched_file(
     assert f"{source}:{vp.IMAGE_CPU_WORKER}:ro" in command.argv
     assert command.env[vp.MEMORY_NODES_ENV] == memory_nodes_per_rank(placement)
     assert engine.patch_records == (vp.patched_source()[1],)
+    expect = f"{vllm_adapter.PATCHED_MODULE}={vp.PATCHED_SHA256}"
+    assert command.argv[command.argv.index(expect) - 1] == "--expect-module-sha256"
 
 
 def test_adapter_dry_run_still_shows_the_placeholder_mount(stores: Path) -> None:

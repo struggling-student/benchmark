@@ -11,6 +11,7 @@ verified and what is not.
 
 from __future__ import annotations
 
+import argparse
 import dataclasses
 import errno
 import hashlib
@@ -982,6 +983,34 @@ def test_adapter_command_is_accepted_by_the_driver_parser(monkeypatch: pytest.Mo
         args = module.parse_args(driver_args)
         assert args.tensor_parallel_size == len(placement.ranks)
         assert module.check_environment(args, command.env)  # raises DriverExit if inconsistent
+
+
+def test_driver_refuses_a_module_that_is_not_the_mounted_file(tmp_path: Path) -> None:
+    """ADR-035: a wrong bind target would load the stock worker under a patched label."""
+    import hashlib
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("vllm_driver_modules", DRIVER)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    stand_in = tmp_path / "bench_stand_in_worker.py"
+    stand_in.write_text("X = 1\n", encoding="utf-8")
+    digest = hashlib.sha256(stand_in.read_bytes()).hexdigest()
+    sys.path.insert(0, str(tmp_path))
+    try:
+        ok = argparse.Namespace(expect_module_sha256=[f"bench_stand_in_worker={digest}"])
+        assert module.check_modules(ok) == [
+            f"module bench_stand_in_worker verified: {stand_in} sha256 {digest}"
+        ]
+        wrong = argparse.Namespace(expect_module_sha256=[f"bench_stand_in_worker={'0' * 64}"])
+        with pytest.raises(module.DriverExit, match="not what Python imports"):
+            module.check_modules(wrong)
+        missing = argparse.Namespace(expect_module_sha256=[f"bench_no_such_module={digest}"])
+        with pytest.raises(module.DriverExit, match="no source file"):
+            module.check_modules(missing)
+    finally:
+        sys.path.remove(str(tmp_path))
 
 
 # --- hygiene --------------------------------------------------------------------------------------

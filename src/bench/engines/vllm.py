@@ -17,9 +17,10 @@ build key, ADR-026). The adapter builds, for one cell:
   `kv_cache_gib`), offline and no-telemetry switches, and for the patched variant
   `BENCH_VLLM_MEMORY_NODES`. `OMP_PROC_BIND` and `OMP_PLACES` are never set (ADR-004).
 - **Variants.** `vllm` is stock; `vllm-hbm` is patched (ADR-007) and is labelled so in every record.
-  The patch itself belongs to WP-3.4 (`bench.engines.vllm_patch`, see `PatchMount`): until that
-  module exists a real launch of a patched variant raises `EngineError` ("patch not available yet
-  (WP-3.4)"); a dry run shows where the patched file will be mounted.
+  The patch is `bench.engines.vllm_patch` (WP-3.4, ADR-035, see `PatchMount`); without that module
+  a real launch of a patched variant raises `EngineError` ("patch not available yet (WP-3.4)"). The
+  driver gets `--expect-module-sha256` and refuses to run if Python does not import the patched
+  file; a dry run shows where the patched file will be mounted.
 - **Dry run** needs no build and no model: missing records become placeholders, and the command is
   built by `_placeholder_wrapper`, which mirrors `launch.apptainer_command` when the runtime or
   the image file is missing (a test keeps the two identical).
@@ -68,8 +69,10 @@ KV_HEADROOM = 0.10
 _KV_BYTES = {"f32": 4, "f16": 2, "bf16": 2}
 _DTYPE_KV = {"float32": "f32", "bfloat16": "bf16", "float16": "f16"}
 PATCH_MODULE = "bench.engines.vllm_patch"
-# Where the patched `cpu_worker.py` is mounted. The image's site-packages path is NOT VERIFIED
-# (R-06); WP-3.4 resolves it. Dry runs show this placeholder.
+# The vLLM module the patch replaces (`patches/vllm-cpu-worker-hbm.patch`, ADR-007/035).
+PATCHED_MODULE = "vllm.v1.worker.cpu_worker"
+# Dry runs show this placeholder for the mount target. The real target is
+# `bench.engines.vllm_patch.IMAGE_CPU_WORKER` (from the pin's Dockerfile; NOT VERIFIED, V-VLLM-8).
 PATCH_TARGET_PLACEHOLDER = "<image site-packages>/vllm/v1/worker/cpu_worker.py"
 PATCH_SOURCE_PLACEHOLDER = "<patched cpu_worker.py>"
 IMAGE_PLACEHOLDER = "<vllm-image.sif>"
@@ -323,6 +326,13 @@ class VllmEngine(Engine):
         ]  # fmt: skip
         for name, value in sorted(env.items()):
             inner += ["--expect-env", f"{name}={value}"]
+        if patch is not None:  # the driver verifies that Python imports the patched file (ADR-035)
+            for record in patch.records:
+                if record.get("applied_file_sha256"):
+                    inner += [
+                        "--expect-module-sha256",
+                        f"{PATCHED_MODULE}={record['applied_file_sha256']}",
+                    ]
 
         binds = self._binds(driver, model_path, paths)
         if patch is not None:
