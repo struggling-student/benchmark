@@ -5,11 +5,17 @@ Last update: 2026-11-30.
 
 ## Phase
 
-**Phase 5 — running (started 2026-11-30; Lucian: "Start Phase 5").** WP-5.1 (metrics) and WP-5.2 (checks,
-agreement) run in parallel as pure functions; neither edits `store.py` (I-2 is changing it); the manager wires them
-into finalize as I-3 after I-2 merges. Phase 4 is merged; Phase 3 waits only for WP-3.2.
+**Phase 6 — running (started 2026-11-30; Lucian: "Start Phase 6 when I-3 is merged", "Lift the parallel cap to 7
+for Phase 6").** WP-6.1 (campaign runner, `bench campaign`) and WP-6.2 (Slurm scripts, `cresco8.example.env`,
+`scripts/_env.sh`) run in parallel against one agreed CLI: `bench campaign NAME [--dry-run] [--only CELL_ID ...]
+[--list-cells] [--results-root DIR] [--topology FIXTURE_OR_PATH] [--no-idle] [--retry-invalid]`. F-1 (monitor warning
+fields, per-group null naming and exact AMX totals in `metrics.py`) runs alongside. Neither edits the rest of
+`store.py`. Lucian: "Start Phase 7 when Phase 6 is merged". No cluster job is submitted without his say-so.
 
-**Phases 3 and 4 — running in parallel (started 2026-11-30).** Lucian said "Start Phase 3", then "Start Phase 4 in
+**Phase 5 — done (2026-11-30).** WP-5.1 (metrics), WP-5.2 (checks, agreement) and I-3 (finalize) merged; the bye
+contract fix (driver contract 1.1) merged after it.
+
+**Phases 3 and 4 — done (started and merged 2026-11-30).** Lucian said "Start Phase 3", then "Start Phase 4 in
 parallel" and chose to lift the parallel-WP cap from 4 to 7 (brief §11.3) for it. Phase 3 first wave: WP-3.1, WP-3.3,
 WP-3.5, WP-3.6; WP-3.2 follows WP-3.1, WP-3.4 follows WP-3.3. Phase 4: WP-4.1, WP-4.2, WP-4.3. Before each wave the
 manager fixed the shared interfaces: build and model stores (ADR-026, `bench.artifacts`) and the monitor interface
@@ -68,7 +74,12 @@ Integration branch: `refactor/three-engine` (from `develop` at `0ed09ae`). Nothi
 | WP-4.3 | Placement evidence | Sonnet | merged | done (ADR-034) | 2026-11-30 |
 | WP-5.1 | Metrics | Opus | merged | done (ADR-037 accepted; `itl_first_k = 8` is a recorded choice) | 2026-11-30 |
 | WP-5.2 | Checks, agreement | Sonnet | merged | done (ADR-038 accepted) | 2026-11-30 |
-| WP-6.1 … WP-7.3 | see `PLAN.md` | — | — | not started | 2026-11-30 |
+| bye | Control pipe `bye` after `done n` (driver contract 1.1) | Sonnet | merged (`24b7224`) | done (ADR-034 amendment) | 2026-11-30 |
+| I-3 | Metrics and checks at finalize | Opus (manager) | merged (`796d54e`) | done | 2026-11-30 |
+| WP-6.1 | Campaign runner, `bench campaign`, idle baseline, agreement lock | Sonnet | `refactor/wp-6.1-campaign`, `../benchmark-wt/wp-6.1` | running | 2026-11-30 |
+| WP-6.2 | Slurm scripts, `cresco8.example.env`, `scripts/_env.sh` | Sonnet | `refactor/wp-6.2-slurm`, `../benchmark-wt/wp-6.2` | running | 2026-11-30 |
+| F-1 | Follow-ups: monitor warning fields, `metrics.py` per-group nulls and AMX totals | Sonnet | `refactor/wp-f-1-followups`, `../benchmark-wt/wp-f-1` | running | 2026-11-30 |
+| WP-7.1 … WP-7.3 | see `PLAN.md` | — | — | not started (after Phase 6 merges) | 2026-11-30 |
 
 ## Manager integration backlog
 
@@ -78,11 +89,11 @@ Store changes no single WP owns; done by the manager once their inputs have merg
   `run.yaml` `engine.build` from `Engine.describe()["build"]` + `build_block(cell)` instead of `null` +
   `build_not_recorded`; the adapter's `amx_expected(cell)` (ADR-030 refines ADR-012) written to `run.yaml` (today `plan.cell.amx_expected`; `amx_prefill` reads it); vLLM:
   `VllmEngine.resolve_model_path(plan)` and `engine.patch_records` into `store._engine_block` (WP-3.3).
-- Follow-ups from I-2: (a) [running in `refactor/bye-control-pipe`, `../benchmark-wt/bye`; Lucian: "start the bye
-  contract fix in parallel"] `done n` → driver exits at once, so the `on_done` placement snapshot can lose the race on
+- Follow-ups from I-2: (a) [done, `24b7224`, driver contract 1.1] `done n` → driver exits at once, so the `on_done` placement snapshot can lose the race on
   Linux (falls back to the last `on_ready`); fix = a `bye` line from the harness after `done n`, a contract amendment for
   all drivers; (b) nothing writes `<campaign>/idle/` yet (`idle.yaml` with `node`, `summary.json` per §6.3) — campaign
-  runner (WP-6.1); (c) placement/RAPL/process text warnings lose `fields` — use perf's `code: message [fields]` form.
+  runner (WP-6.1, running); (c) placement/RAPL/process text warnings lose `fields` — use perf's `code: message [fields]` form
+  (F-1, running).
 - I-3 (done, `796d54e`): metrics and checks at finalize; `requests.jsonl` gets `metrics` once (driver bytes kept, one
   atomic replace); `checks.harness` always present; agreement campaign-only; adapter `collect` problems fail `trace_valid`.
 - I-2 (done, merged): wire the Phase 4 monitors into `execute_cell` through the ADR-031 lifecycle. Notes from the
@@ -96,7 +107,8 @@ Store changes no single WP owns; done by the manager once their inputs have merg
   Energy source for `phases.*.energy_*`: powercap (WP-4.2) — independent of perf availability and carries DRAM; the
   perf RAPL events stay as a cross-check (manager decision, 2026-11-30).
 - Follow-ups from I-3: `metrics.py` should name empty `metrics_by_perf_group` Stats and expose per-phase AMX totals
-  (the store patches both today); `agreement.csv` appends are not locked against concurrent Slurm jobs (WP-6.1).
+  (the store patches both today; F-1, running); `agreement.csv` appends are not locked against concurrent Slurm jobs
+  (WP-6.1, running).
 - Calibration: `roofline_gbps`/`ref_ghz` stay null (`calibration_missing`). Candidate for the Xeon Max node profile:
   552 GB/s HBM and 262 GB/s DDR read per socket (prior art, `docs/hardware.md` §8, not re-measured on the pinned stack);
   decide with WP-6.x whether a node profile may fill them, labelled.
