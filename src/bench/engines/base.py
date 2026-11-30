@@ -186,6 +186,21 @@ class Engine(ABC):
     # -- provenance
     # ---------------------------------------------------------------------------------------------
 
+    def model_path(self, cell: CellPlan) -> Path | None:
+        """The prepared model this cell loads (ADR-026). `None`: the engine brings its own test
+        inputs (the fake engine). Raises `ArtifactError` when the artifact is missing."""
+        del cell
+        return None
+
+    def build_block(self, cell: CellPlan) -> dict[str, Any] | None:
+        """The results-format §7.1 `engine.build` block, or `None` when there is no build."""
+        del cell
+        return None
+
+    def amx_expected(self, cell: CellPlan) -> dict[str, bool]:
+        """ADR-012 per phase; adapters refine it from their settings (ADR-030)."""
+        return dict(cell.cell.amx_expected)
+
     def describe(self) -> dict[str, Any]:
         """Provenance for run.yaml: the engine config as loaded plus the adapter that ran it. Build
         facts (compiler, flags, binary hashes) are added by `bench build` (WP-3.6)."""

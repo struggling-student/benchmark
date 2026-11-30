@@ -54,6 +54,7 @@ from typing import Any
 import yaml
 
 from . import __version__
+from .artifacts import ArtifactError
 from .config import (
     REPO_ROOT,
     Cell,
@@ -854,7 +855,7 @@ def _calibration() -> tuple[dict[str, Any], list[dict[str, Any]]]:
     return calibration, notes
 
 
-def _engine_block(plan: CellPlan, engine: Engine) -> dict[str, Any]:
+def _engine_block(plan: CellPlan, engine: Engine, warnings: list[dict[str, Any]]) -> dict[str, Any]:
     info = engine.describe()
     source = info["driver"]["source"]
     programs = info["driver"]["programs"]
@@ -868,8 +869,28 @@ def _engine_block(plan: CellPlan, engine: Engine) -> dict[str, Any]:
         "program": programs.get(plan.cell.checkpoint),
         "program_sha256": program_sha,
     }
-    info["patches"] = [{"path": name, "sha256": None} for name in info["patches"]]
-    info["build"] = None
+    records = tuple(getattr(engine, "patch_records", ()) or ())  # set when the command was built
+    info["patches"] = (
+        [dict(record) for record in records]
+        if records
+        else [{"path": name, "sha256": None} for name in info["patches"]]
+    )
+    try:
+        info["build"] = engine.build_block(plan)
+    except ArtifactError as exc:
+        info["build"] = None
+        warnings.append(
+            warning("build_not_recorded", f"build record unreadable: {exc}", ["engine.build"])
+        )
+    else:
+        if info["build"] is None and plan.engine.family != "fake":
+            warnings.append(
+                warning(
+                    "build_not_recorded",
+                    f"no build of {plan.engine.key} recorded: run `bench build {plan.engine.key}`",
+                    ["engine.build"],
+                )
+            )
     info["resolved"] = None  # filled from engine/driver.json after the run
     info["kv_dtype"] = plan.kv_dtype
     return info
@@ -980,7 +1001,7 @@ def _run_record(ctx: _Context) -> dict[str, Any]:
         "campaign": ctx.campaign,
         "created_utc": _utc(ctx.reservation.started),
         "cell": cell,
-        "engine": _engine_block(plan, ctx.engine),
+        "engine": _engine_block(plan, ctx.engine, ctx.run_warnings),
         "model": _model_block(plan),
         "checkpoint": _checkpoint_block(plan),
         "workload": workload,
@@ -993,7 +1014,7 @@ def _run_record(ctx: _Context) -> dict[str, Any]:
             "wrapper": list(ctx.wrapper),
         },
         "protocol": plan.protocol.to_dict(),
-        "amx_expected": plan.cell.amx_expected,
+        "amx_expected": ctx.engine.amx_expected(plan),  # adapter-refined (ADR-030)
         "calibration": calibration,
         "topology": ctx.topology.snapshot(),
         "environment": environment_info(),
@@ -1182,13 +1203,6 @@ def execute_cell(
                 ["workload.manifest"],
             )
         )
-    run_warnings.append(
-        warning(
-            "build_not_recorded",
-            "engine build facts are recorded by `bench build` (WP-3.6)",
-            ["engine.build"],
-        )
-    )
     run_warnings.extend(warning("topology_not_provable", message) for message in topology.warnings)
     ctx = _Context(
         plan=plan,

@@ -159,6 +159,16 @@ class VllmEngine(Engine):
             )
         return artifact.directory / snapshot
 
+    def model_path(self, cell: CellPlan) -> Path:
+        return self.resolve_model_path(cell)
+
+    def build_block(self, cell: CellPlan) -> dict[str, Any] | None:
+        """`engine.build`: the build facts plus the sha256 of the SIF (what runs is the image)."""
+        del cell
+        from .. import build
+
+        return build.build_block(self.config, "image")
+
     def image_path(self) -> Path:
         """The SIF built from the pinned image (`build.json` program `image`, ADR-026)."""
         build = load_build(self.config)

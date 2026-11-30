@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .artifacts import ArtifactError
 from .config import (
     CHECKPOINT_CLASSES,
     KEY_PATTERN,
@@ -364,6 +365,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
             print(command.render())
             continue
 
+        try:  # resolved before a run directory is reserved: a missing artifact reserves nothing
+            model_path = engine.model_path(plan_for(cell.run_id(datetime.now(timezone.utc))))
+        except ArtifactError as exc:
+            raise CliError(f"{cell.cell_id}: {exc}") from exc
         reservation = reserve_run(results, cell)
         result = execute_cell(
             plan_for(reservation.run_id),
@@ -375,6 +380,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             manifest=manifest,
             reservation=reservation,
             campaign=args.protocol_from,
+            model_path=model_path,
             manifest_path=manifest.path,
         )
         reasons = ",".join(reason["check"] for reason in result.reasons)
