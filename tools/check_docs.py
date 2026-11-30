@@ -48,6 +48,14 @@ PLACEHOLDERS = ("<", ">", "*", "{", "}", "…", "...")
 DECISIONS = Path("docs/refactor/DECISIONS.md")
 VALIDATION = Path("docs/refactor/VALIDATION.md")
 REQUESTS_PREFIX = "docs/requests/"
+#: Record files: they name removed paths (INVENTORY, LOG, PLAN, ...) and other projects' sources
+#: (requests to TinyLlama.c) on purpose, as history. The `path` check does not apply to them; links,
+#: CLI flags, ADR and V-row ids still do. Live docs write an external path with its project prefix
+#: (`llama.cpp/src/llama-context.cpp`), which this check does not resolve (manager, WP-7.2 review).
+RECORD_FILES = tuple(
+    f"docs/refactor/{name}.md"
+    for name in ("BRIEF", "DECISIONS", "INVENTORY", "LOG", "OPEN_QUESTIONS", "PLAN", "STATUS")
+) + (REQUESTS_PREFIX,)
 DEFAULT_EXTRA = ("drivers/README.md", "patches/README.md", "tests/golden/README.md")
 DEFAULT_SKIP = ("docs/history/", "docs/refactor/phase0/")
 
@@ -326,6 +334,7 @@ def check_file(path: Path, repo: Repo) -> list[Finding]:
     rel = repo.rel(path)
     lines = scan(path.read_text(encoding="utf-8"))
     requests = rel.startswith(REQUESTS_PREFIX)
+    record = rel.startswith(RECORD_FILES)
     found: list[Finding] = []
 
     def add(number: int, code: str, message: str) -> None:
@@ -341,7 +350,7 @@ def check_file(path: Path, repo: Repo) -> list[Finding]:
                 if problem:
                     add(line.number, "link", problem)
             for span in code_spans(line.text):
-                for token in repository_paths(span):
+                for token in [] if record else repository_paths(span):
                     if not (repo.root / token.rstrip("/")).exists():
                         add(line.number, "path", f"`{token}` does not exist")
                 for problem in cli_problems(span):

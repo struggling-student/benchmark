@@ -158,3 +158,11 @@ def test_main_exit_status(capsys: pytest.CaptureFixture[str]) -> None:
 )
 def test_repository_docs_have_no_findings() -> None:
     assert [str(finding) for finding in _REPO_FINDINGS] == []
+
+
+def test_record_files_name_removed_paths_without_a_path_finding() -> None:
+    """INVENTORY and the other record files list removed paths on purpose; links still count."""
+    record = FIXTURES / "docs" / "refactor" / "INVENTORY.md"
+    codes = [code for _, code in _findings(record)]
+    assert "path" not in codes
+    assert "link" in codes  # the broken relative link is still reported
