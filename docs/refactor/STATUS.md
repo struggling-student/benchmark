@@ -57,11 +57,20 @@ Integration branch: `refactor/three-engine` (from `develop` at `0ed09ae`). Nothi
 | WP-3.3 | vLLM driver and adapter | Sonnet | `refactor/wp-3.3-vllm`, `../benchmark-wt/wp-3.3` | running | 2026-11-30 |
 | WP-3.4 | vLLM HBM patch | Opus | — | waiting for WP-3.3 | 2026-11-30 |
 | WP-3.5 | Model preparation | Sonnet | `refactor/wp-3.5-prepare`, `../benchmark-wt/wp-3.5` | running | 2026-11-30 |
-| WP-3.6 | llama.cpp and TinyLlama.c adapters, `bench build` | Sonnet | `refactor/wp-3.6-native-adapters`, `../benchmark-wt/wp-3.6` | running | 2026-11-30 |
+| WP-3.6 | llama.cpp and TinyLlama.c adapters, `bench build` | Sonnet | merged (`1807084`) | done | 2026-11-30 |
 | WP-4.1 | perf groups and slicing | Opus | `refactor/wp-4.1-perf`, `../benchmark-wt/wp-4.1` | running | 2026-11-30 |
 | WP-4.2 | RAPL, process sampling, power | Sonnet | `refactor/wp-4.2-power`, `../benchmark-wt/wp-4.2` | running | 2026-11-30 |
 | WP-4.3 | Placement evidence | Sonnet | `refactor/wp-4.3-placement-evidence`, `../benchmark-wt/wp-4.3` | running | 2026-11-30 |
 | WP-5.1 … WP-7.3 | see `PLAN.md` | — | — | not started | 2026-11-30 |
+
+## Manager integration backlog
+
+Store changes no single WP owns; done by the manager once their inputs have merged.
+
+- I-1 (after Phase 3): `bench run` passes the adapter's model path to `execute_cell` (today real engines get none);
+  `run.yaml` `engine.build` from `Engine.describe()["build"]` + `build_block(cell)` instead of `null` +
+  `build_not_recorded`; the adapter's `amx_expected(cell)` (ADR-030 refines ADR-012) used by the store.
+- I-2 (after Phase 4): wire the Phase 4 monitors into `execute_cell` through the ADR-031 lifecycle.
 
 ## Blockers
 
@@ -72,7 +81,7 @@ Integration branch: `refactor/three-engine` (from `develop` at `0ed09ae`). Nothi
 
 ## Local environment notes
 
-- `scripts/setup-venv.sh` creates `.venv` (Python 3.14.2 locally); `.venv/bin/python -m pytest -q` → 399 passed.
+- `scripts/setup-venv.sh` creates `.venv` (Python 3.14.2 locally); `.venv/bin/python -m pytest -q` → 454 passed.
 - Still on old code, replaced later: `legacy_config.py` + `preparation.py` (WP-3.5), `telemetry.py` (WP-4.2), `slurm/benchmark.sbatch` + `scripts/_common.sh` (WP-6.2, currently broken: they call
   removed scripts).
 - Local machine: macOS arm64. Engine runs here prove function only (brief §6.2, §12).
