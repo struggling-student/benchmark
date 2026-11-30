@@ -16,10 +16,13 @@ Rules followed throughout (CLAUDE.md rule 1):
 
 from __future__ import annotations
 
+import contextlib
 import csv
+import fcntl
 import io
+import logging
 import os
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import combinations
 from pathlib import Path
@@ -30,6 +33,8 @@ import yaml
 from bench.engines.vllm_patch import VARIANT_UNDETERMINED, detect_variant
 from bench.trace import Problem, read_json, read_jsonl, validate_trace
 
+logger = logging.getLogger(__name__)
+
 __all__ = [
     "AGREEMENT_COLUMNS",
     "AGREEMENT_FILE",
@@ -39,6 +44,7 @@ __all__ = [
     "CheckResult",
     "ChecksError",
     "cv_flag",
+    "campaign_lock",
     "evaluate_run",
     "first_divergence",
     "index_status",
@@ -973,8 +979,39 @@ def write_agreement(
     Append-only: the header is written once, existing rows are never rewritten or removed, and a
     pair already in the file (either order) is not added again, so re-running is harmless. Returns
     the rows appended.
+
+    Concurrent callers (Slurm jobs of one campaign finishing the same pair at once) are serialised
+    with an exclusive `flock` on the campaign directory around the whole read-then-append, so a
+    pair is appended once (ADR-039). The directory itself is locked, so no lock file is left in the
+    results.
     """
     root = Path(campaign_dir)
+    with campaign_lock(root):
+        return _write_agreement(root, short_fp32_before)
+
+
+@contextlib.contextmanager
+def campaign_lock(root: Path) -> Iterator[None]:
+    """Hold an exclusive advisory lock on the campaign directory. A directory that does not exist
+    has nothing to protect; a file system without `flock` support (some network mounts) is logged
+    and the call goes on unlocked, which only matters for truly simultaneous finishes."""
+    if not root.is_dir():
+        yield
+        return
+    descriptor = os.open(root, os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+        except OSError as exc:
+            logger.warning(
+                "%s: cannot lock the campaign directory (%s); appending unlocked", root, exc
+            )
+        yield
+    finally:
+        os.close(descriptor)  # closing the descriptor releases the lock
+
+
+def _write_agreement(root: Path, short_fp32_before: int | None) -> AgreementReport:
     report = AgreementReport()
     runs: list[_AgreementRun] = []
     for entry in sorted(root.iterdir()) if root.is_dir() else []:

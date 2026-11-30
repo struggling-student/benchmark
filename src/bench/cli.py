@@ -63,9 +63,7 @@ from .types import ResolvedPlacement
 logger = logging.getLogger("bench.cli")
 
 DEFAULT_RESULTS_ROOT = REPO_ROOT / "results" / "_local"
-NOT_IMPLEMENTED = {
-    "campaign": ("WP-6.1", "run a whole campaign"),
-}
+NOT_IMPLEMENTED: dict[str, tuple[str, str]] = {}
 EXIT_OK, EXIT_INVALID, EXIT_ERROR = 0, 1, 2
 
 
@@ -439,6 +437,20 @@ def _cmd_prepare(args: argparse.Namespace) -> int:
 
 
 # --------------------------------------------------------------------------------------------------
+# bench campaign
+# --------------------------------------------------------------------------------------------------
+
+
+def _cmd_campaign(args: argparse.Namespace) -> int:
+    from . import campaign as campaign_module  # imports this module: loaded on use
+
+    try:
+        return campaign_module.run(campaign_module.options_from_args(args))
+    except campaign_module.CampaignError as exc:
+        raise CliError(str(exc)) from exc
+
+
+# --------------------------------------------------------------------------------------------------
 # Parser and entry point
 # --------------------------------------------------------------------------------------------------
 
@@ -565,6 +577,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run", action="store_true", help="print the exact command and write nothing"
     )
     run.set_defaults(handler=_cmd_run)
+
+    from . import campaign as campaign_module
+
+    campaign = commands.add_parser(
+        "campaign",
+        help="run the cells of a campaign one at a time, resumably (ADR-039)",
+        description=campaign_module.__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    campaign_module.add_arguments(campaign)
+    campaign.set_defaults(handler=_cmd_campaign)
 
     check = commands.add_parser("check", help="check the topology and the configs")
     check.add_argument("--topology", action="store_true", help="print the topology snapshot (JSON)")
