@@ -238,20 +238,33 @@ def _protocol(args: argparse.Namespace, engine: EngineConfig) -> Protocol:
 def _manifest(
     args: argparse.Namespace, suite: WorkloadSuite, model: ModelConfig, shape: Shape, family: str
 ) -> ManifestInfo:
-    reference = args.manifest or suite.manifest.path
-    if reference:
-        path = Path(reference).expanduser()
+    from .store import file_sha256
+    from .workloads import ManifestUnavailable, WorkloadError, resolve
+
+    path: Path | None = None
+    if args.manifest:
+        path = Path(args.manifest).expanduser()
         if not path.is_absolute():
             path = REPO_ROOT / path
         ids, file_hash = load_manifest(path)
+    else:
+        try:
+            path, ids = resolve(suite.manifest.stream, model.key)
+        except ManifestUnavailable as exc:
+            if family != "fake":
+                raise CliError(
+                    f"suite {suite.key!r}: no token-ID manifest for {model.key!r} ({exc}); "
+                    f"{family!r} engines need one (ADR-022); pass --manifest PATH"
+                ) from exc
+            path = None
+        except WorkloadError as exc:
+            raise CliError(str(exc)) from exc
+        if path is not None:
+            file_hash = file_sha256(path)
+    if path is not None:
         if len(ids) < shape.input_tokens:
             raise CliError(f"manifest {path} has {len(ids)} ids; shape {shape.id} needs more")
         return ManifestInfo(path, file_hash, prompt_sha256(ids, shape.input_tokens))
-    if family != "fake":
-        raise CliError(
-            f"suite {suite.key!r} has no token-ID manifest yet (WP-2.1) and {family!r} engines "
-            "need one; pass --manifest PATH"
-        )
     from .engines.fake import synthetic_ids
 
     vocab = model.fact("vocab")

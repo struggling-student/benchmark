@@ -305,6 +305,31 @@ prewarm per process) is a possible later option by ADR; not implemented in v1.
 - `bench run --engine fake` defaults to 0 s prewarm when no protocol is given; every real engine uses the protocol's
   `prewarm_seconds` (default 30, ADR-013).
 
+### ADR-023 — Manifest streams, index and corpus pins — **accepted** (manager design for WP-2.1)
+
+*Context.* ADR-015 fixes the manifest content; it leaves open where a suite finds the manifest of a model whose
+tokenizer is gated, and how the corpus (Q-06) and the tokenizers are pinned. The model configs belong to WP-3.5.
+*Decision.*
+- A workload suite names a **stream**, not a file: `manifest: {stream: natural-v1}` (strict: only `stream`; `null`
+  or an unbuilt stream gives a warning, never an error). `long-prompt` names `long-prompt-v1`, built by WP-2.3.
+- Everything for a stream lives in `configs/workloads/manifests/<stream>/`: `sources.json` (hand-maintained pins: the
+  corpus URL, ebook number, sha256 and size of the raw file; per model key the tokenizer repo, revision, sha256 of
+  `tokenizer.json`, official/mirror flag, BOS id and vocabulary size), one manifest `<tokenizer_json_sha256>.json`
+  per distinct hash, and `index.json` (model key → tokenizer record, manifest file name or `null` + warnings).
+  A run finds its manifest as `index[model key]`; the model configs are not changed. `bench prepare` (WP-3.5) must
+  compare the `tokenizer.json` sha256 of the pinned snapshot with the index and refuse a mismatch.
+- Corpus (Q-06 default): one Project Gutenberg book, kept outside the repository in `${BENCH_CACHE:-~/.cache/bench}/corpus/`,
+  fetched by `scripts/fetch-corpus.sh`, which fails on a sha256/size mismatch. The text is the part strictly between
+  the `*** START OF` and `*** END OF` marker lines, with the whitespace normalisation written in `docs/workloads.md`.
+  An unpinned corpus is `null` + warning; nothing is built from it.
+- Tokenizers: gated official repos are used only if `HF_TOKEN` is already set (never printed or stored); otherwise
+  ungated mirrors at a pinned revision, flagged `official: false` with "byte identity with the gated repo not
+  verified". Only `tokenizer.json` is fetched. Hashes are computed, never assumed equal.
+- The stream has 131072 ids (= `max_position_embeddings`, covers the optional `xl` 130944 shape); `lengths` has a
+  hash for every input length of every suite plus the stream length. Text is encoded with `add_special_tokens=False`;
+  because the tokenizer library can still parse special-token literals in text, a text containing `<|` or producing an id
+  ≥ BOS is refused. Manifest bytes are canonical (sorted keys, one top-level key per line, trailing newline).
+
 ### ADR-024 — Planning node profile — **accepted** (manager decision, WP-2.2)
 
 *Context.* `bench plan` runs on the development machine, which is not the target node, and ADR-017's budgets must
