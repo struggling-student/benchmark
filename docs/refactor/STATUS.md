@@ -78,11 +78,12 @@ Store changes no single WP owns; done by the manager once their inputs have merg
   `run.yaml` `engine.build` from `Engine.describe()["build"]` + `build_block(cell)` instead of `null` +
   `build_not_recorded`; the adapter's `amx_expected(cell)` (ADR-030 refines ADR-012) written to `run.yaml` (today `plan.cell.amx_expected`; `amx_prefill` reads it); vLLM:
   `VllmEngine.resolve_model_path(plan)` and `engine.patch_records` into `store._engine_block` (WP-3.3).
-- Follow-ups from I-2: (a) `done n` → driver exits at once, so the `on_done` placement snapshot can lose the race on
+- Follow-ups from I-2: (a) [running in `refactor/bye-control-pipe`, `../benchmark-wt/bye`; Lucian: "start the bye
+  contract fix in parallel"] `done n` → driver exits at once, so the `on_done` placement snapshot can lose the race on
   Linux (falls back to the last `on_ready`); fix = a `bye` line from the harness after `done n`, a contract amendment for
   all drivers; (b) nothing writes `<campaign>/idle/` yet (`idle.yaml` with `node`, `summary.json` per §6.3) — campaign
   runner (WP-6.1); (c) placement/RAPL/process text warnings lose `fields` — use perf's `code: message [fields]` form.
-- I-3 (running in `refactor/i-3-finalize`, `../benchmark-wt/i-3`): call the metrics entry point and `evaluate_run` at finalize; per-request
+- I-3 (running in `refactor/i-3-finalize`, `../benchmark-wt/i-3`; Lucian: "Start Phase 6 when I-3 is merged"): call the metrics entry point and `evaluate_run` at finalize; per-request
   `metrics` into `requests.jsonl`, `metrics`/`phases`/`checks`/`status`/`reasons` into `summary.json`, `index_status` into
   `index.csv` (+ `cv_flag`); `write_agreement` at campaign level; `variant_detected`/`variant_check` into `summary.json`;
   keep the store's `harness` check; drop the store's stub `_checks` and overlapping placeholder warnings (WP-5.2 notes). Changes written result files; may merge before Q-10 (Lucian, 2026-11-30).
