@@ -304,3 +304,19 @@ prewarm per process) is a possible later option by ADR; not implemented in v1.
 - Ad-hoc runs (`bench run` without a campaign) have an empty `campaign` column in `index.csv` (`campaign: null`).
 - `bench run --engine fake` defaults to 0 s prewarm when no protocol is given; every real engine uses the protocol's
   `prewarm_seconds` (default 30, ADR-013).
+
+### ADR-024 — Planning node profile — **accepted** (manager decision, WP-2.2)
+
+*Context.* `bench plan` runs on the development machine, which is not the target node, and ADR-017's budgets must
+come from somewhere there.
+*Decision.* `configs/nodes/<key>.yaml` (`kind: node-profile`; shipped: `xeon-max-9480-2s`) holds the planning facts of
+the target node type: sockets, cores per socket, nominal and usable HBM per socket (56 GiB, ADR-017), usable DDR per
+socket, and the HBM and DDR bandwidth per socket used by the wall-clock model. Every value has a `source` and a
+`label` (`brief`, `measured`, `derived`, `assumption`); the DDR capacity (512 GiB nominal, 481 GiB usable per socket)
+is labelled `assumption` as in the Phase 0 capacity note §4. A value without a source is ignored with a warning.
+`bench.estimate` reads the profile itself (it is not a `bench.config` kind and `bench check --configs` does not load
+it). The profile is used **only for planning** when the machine that runs `bench plan` is not the target node. At run
+time capacity uses the real topology (`bench.topology`, ADR-018) where it is available: `bench plan --topology` and
+`estimate.budget_from_topology` take the per-socket `MemTotal` of the paired HBM nodes and of the CPU nodes, and the
+topology wins over the profile. The profile never contains hostnames, users, gateways or other connection details
+(CLAUDE.md rule 5). 2026-11-30.
