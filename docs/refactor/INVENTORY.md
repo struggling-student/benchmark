@@ -68,39 +68,39 @@ Verdicts: **keep** = move as is. **adapt** = new path plus changes. **delete** =
 | `docs/README.md` | docs index | adapt | `docs/README.md` | Rewrite per brief §10. |
 | `docs/investigations/llamacpp-placement-instability.md` | placement investigation (249 lines) | history | `docs/history/investigations/llamacpp-placement-instability.md` | Conclusions fold into `docs/engines/llamacpp.md`. §10 below. Brief §6.1 says read before changing placement. — done (WP-1.0) |
 | `docs/refactor/BRIEF.md` | the brief | keep | `docs/refactor/BRIEF.md` | |
-| `pyproject.toml` | packaging | adapt | `pyproject.toml` | §11. |
+| `pyproject.toml` | packaging | adapt | `pyproject.toml` | §11. — done (WP-1.2: distribution `bench`, deps trimmed) |
 | `results/.gitkeep` | keeps `results/` dir | keep | `results/.gitkeep` | `.gitignore` must change (see above). |
 | `scripts/_common.sh` | sources cluster env, `die/warn/require_value`, activates venv | adapt | `scripts/_env.sh` (sourced by the new scripts) | `eval "${MODULE_COMMANDS}"` (line 54) and the `set -a` source (36-38) are fine for a private env file. `BENCH_RESULTS_ROOT` override (45-47). `<...>` placeholder check (19). |
-| `scripts/create_venv.sh` | creates venv, prints nvidia-smi/nvcc, installs `-e` | adapt | `scripts/setup-venv.sh` | Drop NVIDIA/CUDA probes (33-44). |
-| `scripts/preflight_check.sh` | wraps `llm_bench.cli preflight` | delete | none (replaced by `bench check`) | |
-| `scripts/run_benchmark.sh` | wraps `llm_bench.cli run` | delete | none (replaced by `bench run`) | |
+| `scripts/create_venv.sh` | creates venv, prints nvidia-smi/nvcc, installs `-e` | adapt | `scripts/setup-venv.sh` | Drop NVIDIA/CUDA probes (33-44). — done (WP-1.2: replaced by `scripts/setup-venv.sh`) |
+| `scripts/preflight_check.sh` | wraps `llm_bench.cli preflight` | delete | none (replaced by `bench check`) | — done (WP-1.2: removed) |
+| `scripts/run_benchmark.sh` | wraps `llm_bench.cli run` | delete | none (replaced by `bench run`) | — done (WP-1.2: removed (`slurm/benchmark.sbatch` still calls it: WP-6.2)) |
 | `scripts/submit_cresco8.sh` | sbatch wrapper with hard-coded repo, logs, partition, node | delete | none (replaced by `slurm/run-cell.sbatch` + env file) | Environment-variable lessons (lines 56-98) move to `docs/engines/*.md`. §8. — done (WP-1.0) |
 | `scripts/submit_cresco8_bf16_campaign.sh` | 10 workloads x 4 profiles sbatch loop | delete | none (replaced by `bench campaign`) | Old campaign script (brief §8 removal list). Submission-order lesson (lines 38-41) to docs. — done (WP-1.0) |
 | `scripts/run_cresco8_bf16_flat_campaign.sh` | resumable serial campaign on one node via tmux+ssh (260 lines) | delete | none (idea: resumable skip-completed = `completed_cell`, lines 69-83) | Old campaign script. The ISA attestation block (122-162) is worth re-implementing in `bench check`. — done (WP-1.0) |
 | `slurm/benchmark.sbatch` | job script with ISA masking + attestation, then `run_benchmark.sh` | adapt | `slurm/run-cell.sbatch` | Hard-coded `/lpor1/...` paths (32, 59); `awk` parse of YAML (33-34). §8. |
-| `src/llm_bench/__init__.py` | `__version__` from `sapienza-llm-bench` | adapt | `src/bench/__init__.py` | Distribution name change. — renamed to src/bench (WP-1.0) |
-| `src/llm_bench/api_client.py` | async OpenAI streaming text client | adapt (heavily) | `drivers/vllm_driver.py` (+ `src/bench/engines/vllm.py`) | Not token-ID, not per-token, not batch 1. §5. — renamed to src/bench (WP-1.0) |
-| `src/llm_bench/backends.py` | `VllmAdapter`, `LlamaCppAdapter` command builders + validators | adapt | `src/bench/engines/{base,vllm,llamacpp}.py` | §7. — renamed to src/bench (WP-1.0) |
-| `src/llm_bench/cli.py` | `validate`, `prepare-model`, `preflight`, `run`, `compare` | adapt | `src/bench/cli.py` | New subcommands: `prepare, build, plan, run, campaign, check`. `compare` goes (analysis is out of scope). Logger-name gotcha at lines 25-29. — renamed to src/bench (WP-1.0) |
+| `src/llm_bench/__init__.py` | `__version__` from `sapienza-llm-bench` | adapt | `src/bench/__init__.py` | Distribution name change. — renamed to src/bench (WP-1.0) — done (WP-1.2: distribution name `bench`) |
+| `src/llm_bench/api_client.py` | async OpenAI streaming text client | adapt (heavily) | `drivers/vllm_driver.py` (+ `src/bench/engines/vllm.py`) | Not token-ID, not per-token, not batch 1. §5. — renamed to src/bench (WP-1.0) — done (WP-1.2: removed) |
+| `src/llm_bench/backends.py` | `VllmAdapter`, `LlamaCppAdapter` command builders + validators | adapt | `src/bench/engines/{base,vllm,llamacpp}.py` | §7. — renamed to src/bench (WP-1.0) — done (WP-1.2: removed) |
+| `src/llm_bench/cli.py` | `validate`, `prepare-model`, `preflight`, `run`, `compare` | adapt | `src/bench/cli.py` | New subcommands: `prepare, build, plan, run, campaign, check`. `compare` goes (analysis is out of scope). Logger-name gotcha at lines 25-29. — renamed to src/bench (WP-1.0) — done (WP-1.2: rewritten: prepare/build/plan/run/campaign/check) |
 | `src/llm_bench/config.py` | config dataclasses + YAML loaders (schema "2.0") | adapt | `src/bench/config.py` | 776 lines, GPU/Docker/serving fields; rewrite for the engines/models/workloads/placements/campaigns split. Strict field checking (`_strict`, 191) is worth keeping. — renamed to src/bench (WP-1.0) |
-| `src/llm_bench/hardware.py` | lscpu flags, NUMA sysfs, Flat/Cache detection, symbolic binding | adapt | `src/bench/topology.py` | §2, §3. — renamed to src/bench (WP-1.0) |
-| `src/llm_bench/logging_config.py` | global logging, `LLM_BENCH_LOG_LEVEL` | adapt | `src/bench/logging.py` (name `bench`) | Logger namespace `llm_bench` (line 27) and env var name rename. — renamed to src/bench (WP-1.0) |
-| `src/llm_bench/measurements.py` | per-repetition `measurements.json` (schema 1.0) | delete | none (superseded by `requests.jsonl`) | Built on `results.NUMERIC_METRICS`. — renamed to src/bench (WP-1.0) |
-| `src/llm_bench/metadata.py` | run provenance (`metadata.json` schema 1.0): git, host, lscpu, binary/container identity, GPUs | adapt | `src/bench/store.py` (run.yaml) + `src/bench/topology.py` | GPU code (lines 93-165) and Docker go. §4. — renamed to src/bench (WP-1.0) |
+| `src/llm_bench/hardware.py` | lscpu flags, NUMA sysfs, Flat/Cache detection, symbolic binding | adapt | `src/bench/topology.py` | §2, §3. — renamed to src/bench (WP-1.0) — done (WP-1.2: removed; superseded by `topology.py`) |
+| `src/llm_bench/logging_config.py` | global logging, `LLM_BENCH_LOG_LEVEL` | adapt | `src/bench/logging.py` (name `bench`) | Logger namespace `llm_bench` (line 27) and env var name rename. — renamed to src/bench (WP-1.0) — done (WP-1.2: renamed to `logging.py`) |
+| `src/llm_bench/measurements.py` | per-repetition `measurements.json` (schema 1.0) | delete | none (superseded by `requests.jsonl`) | Built on `results.NUMERIC_METRICS`. — renamed to src/bench (WP-1.0) — done (WP-1.2: removed) |
+| `src/llm_bench/metadata.py` | run provenance (`metadata.json` schema 1.0): git, host, lscpu, binary/container identity, GPUs | adapt | `src/bench/store.py` (run.yaml) + `src/bench/topology.py` | GPU code (lines 93-165) and Docker go. §4. — renamed to src/bench (WP-1.0) — done (WP-1.2: removed; git/host/binary-identity helpers moved to `store.py`) |
 | `src/llm_bench/preparation.py` | HF snapshot + GGUF conversion + `artifact-manifest.json` | adapt | `src/bench/prepare.py` (not in the brief tree) + `scripts/prepare-models.sh` | §1. — renamed to src/bench (WP-1.0) |
-| `src/llm_bench/providers.py` | native/docker/apptainer command wrappers, numactl, env | adapt | `src/bench/engines/*.py` (+ small `src/bench/launch.py`) | Docker goes (lines 250-307). §3, §7. — renamed to src/bench (WP-1.0) |
-| `src/llm_bench/results.py` | schema 2.0 summary, parsers, normalization, two-run compare (1507 lines) | delete | none | Replaced by `store.py`, `metrics.py`, `checks.py`. Parts to port: `_percentile` idea (`api_client.py:15`), finite-JSON writer. — renamed to src/bench (WP-1.0) |
-| `src/llm_bench/runner.py` | lifecycle: offline and API runners, cleanup | adapt (small parts) | `src/bench/engines/base.py` (`_stop_process`, `_wait_ready`), `src/bench/campaign.py` | Process-group kill (88-101) and health wait (298-320) are reusable. The rest is replaced. — renamed to src/bench (WP-1.0) |
+| `src/llm_bench/providers.py` | native/docker/apptainer command wrappers, numactl, env | adapt | `src/bench/engines/*.py` (+ small `src/bench/launch.py`) | Docker goes (lines 250-307). §3, §7. — renamed to src/bench (WP-1.0) — done (WP-1.2: reduced to `launch.py` (Apptainer + numactl prefix)) |
+| `src/llm_bench/results.py` | schema 2.0 summary, parsers, normalization, two-run compare (1507 lines) | delete | none | Replaced by `store.py`, `metrics.py`, `checks.py`. Parts to port: `_percentile` idea (`api_client.py:15`), finite-JSON writer. — renamed to src/bench (WP-1.0) — done (WP-1.2: removed) |
+| `src/llm_bench/runner.py` | lifecycle: offline and API runners, cleanup | adapt (small parts) | `src/bench/engines/base.py` (`_stop_process`, `_wait_ready`), `src/bench/campaign.py` | Process-group kill (88-101) and health wait (298-320) are reusable. The rest is replaced. — renamed to src/bench (WP-1.0) — done (WP-1.2: removed) |
 | `src/llm_bench/telemetry.py` | psutil process, Docker, nvidia-smi, RAPL CSV sampler | adapt | `src/bench/monitor/process.py`, `monitor/rapl.py` | Drop Docker/NVIDIA (54-112, 146-168). §4. — renamed to src/bench (WP-1.0) |
 | `src/llm_bench/workloads.py` | deterministic text prompts by decode/encode fixpoint | adapt | `src/bench/workloads.py` | Produces text, not token IDs. The brief needs token-ID manifests with SHA-256. — renamed to src/bench (WP-1.0) |
-| `tests/test_cli.py` | 4 tests, logging flag | adapt | `tests/test_cli.py` | |
+| `tests/test_cli.py` | 4 tests, logging flag | adapt | `tests/test_cli.py` | — done (WP-1.2: rewritten, 22 tests) |
 | `tests/test_config.py` | 16 tests | adapt (partly delete) | `tests/test_config.py` | Counts/doc-coupled tests (lines 20-76) removed with the profiles/workloads/docs: list them in INVENTORY (rule 8). — partly done (WP-1.0; see section 4) |
-| `tests/test_hardware.py` | 5 tests | adapt | `tests/test_topology.py` | Keep (rename imports). Add SNC4 fixture. |
-| `tests/test_logging_config.py` | 11 tests | adapt | `tests/test_logging.py` | |
-| `tests/test_measurements.py` | 3 tests | delete | none | Code intentionally removed. |
-| `tests/test_modular_runtime.py` | 23 tests | adapt (split) | `tests/test_prepare.py`, `tests/test_engines.py`, `tests/test_monitor.py` | Keep preparation (469-650), provider/numactl (190-300), telemetry (451-466); drop API-client, Docker, parser tests. |
-| `tests/test_results.py` | 19 tests | delete | none | Code (`results.py`) intentionally removed. |
-| `tests/fixtures/raw_llamacpp_bench.json`, `raw_shared_harness.json`, `raw_vllm_throughput.json` | raw output fixtures | delete | none (fixtures for the new `requests.jsonl` are written new) | `raw_llamacpp_bench.json` can be kept as a `llama-bench` cross-check fixture. |
+| `tests/test_hardware.py` | 5 tests | adapt | `tests/test_topology.py` | Keep (rename imports). Add SNC4 fixture. — done (WP-1.2: removed with `hardware.py`; topology tests are in `tests/test_topology.py`) |
+| `tests/test_logging_config.py` | 11 tests | adapt | `tests/test_logging.py` | — done (WP-1.2: renamed to `tests/test_logging.py`) |
+| `tests/test_measurements.py` | 3 tests | delete | none | Code intentionally removed. — done (WP-1.2: removed) |
+| `tests/test_modular_runtime.py` | 23 tests | adapt (split) | `tests/test_prepare.py`, `tests/test_engines.py`, `tests/test_monitor.py` | Keep preparation (469-650), provider/numactl (190-300), telemetry (451-466); drop API-client, Docker, parser tests. — done (WP-1.2: split: 19 test items removed (list below), 6 kept) |
+| `tests/test_results.py` | 19 tests | delete | none | Code (`results.py`) intentionally removed. — done (WP-1.2: removed) |
+| `tests/fixtures/raw_llamacpp_bench.json`, `raw_shared_harness.json`, `raw_vllm_throughput.json` | raw output fixtures | delete | none (fixtures for the new `requests.jsonl` are written new) | `raw_llamacpp_bench.json` can be kept as a `llama-bench` cross-check fixture. — done (WP-1.2: two removed, `raw_llamacpp_bench.json` kept) |
 
 ### Counts over the 73 tracked files
 
@@ -153,14 +153,14 @@ Generic `slurm/benchmark.sbatch` has **no** `#SBATCH` directives (the sbatch opt
 
 | test file | tests | fate | reason |
 | --- | --- | --- | --- |
-| `tests/test_cli.py` | 4 | adapt → `tests/test_cli.py` | logger rename `llm_bench` → `bench` |
+| `tests/test_cli.py` | 4 | adapt → `tests/test_cli.py` | logger rename `llm_bench` → `bench` — done (WP-1.2: rewritten, 22 tests) |
 | `tests/test_config.py` | 16 | partly delete | lines 20-76 assert the counts of shipped profiles/workloads (2/10/13) and that `docs/06` mentions every workload; their premises are removed with the profiles, the `fixed_*` workloads and docs/06. The strict-field and legacy-rejection tests are re-written against the new schema |
-| `tests/test_hardware.py` | 5 | adapt → `tests/test_topology.py` | keep the Flat/Cache fixtures; add SNC4 and per-socket pairing fixtures |
-| `tests/test_logging_config.py` | 11 | adapt → `tests/test_logging.py` | rename only |
-| `tests/test_measurements.py` | 3 | delete | `measurements.py` is removed (superseded by `requests.jsonl`) |
-| `tests/test_modular_runtime.py` | 23 | split | keep preparation provenance (469-650), numactl/provider (190-300) and telemetry (451-466); drop API-client, Docker and parser tests with their code |
-| `tests/test_results.py` | 19 | delete | `results.py` is removed (replaced by `store.py`, `metrics.py`, `checks.py`) |
-| `tests/fixtures/raw_*.json` | 3 | delete (one optional keep) | `raw_llamacpp_bench.json` may stay as a `llama-bench` cross-check parser fixture |
+| `tests/test_hardware.py` | 5 | adapt → `tests/test_topology.py` | keep the Flat/Cache fixtures; add SNC4 and per-socket pairing fixtures — done (WP-1.2: removed with `hardware.py`; topology tests are in `tests/test_topology.py`) |
+| `tests/test_logging_config.py` | 11 | adapt → `tests/test_logging.py` | rename only — done (WP-1.2: renamed to `tests/test_logging.py`) |
+| `tests/test_measurements.py` | 3 | delete | `measurements.py` is removed (superseded by `requests.jsonl`) — done (WP-1.2: removed) |
+| `tests/test_modular_runtime.py` | 23 | split | keep preparation provenance (469-650), numactl/provider (190-300) and telemetry (451-466); drop API-client, Docker and parser tests with their code — done (WP-1.2: split: 19 test items removed (list below), 6 kept) |
+| `tests/test_results.py` | 19 | delete | `results.py` is removed (replaced by `store.py`, `metrics.py`, `checks.py`) — done (WP-1.2: removed) |
+| `tests/fixtures/raw_*.json` | 3 | delete (one optional keep) | `raw_llamacpp_bench.json` may stay as a `llama-bench` cross-check parser fixture — done (WP-1.2: two removed, `raw_llamacpp_bench.json` kept) |
 
 Each deletion is executed by the WP that removes the code, in the same commit, and noted here.
 
@@ -191,6 +191,38 @@ Other WP-1.0 facts:
 - `pyproject.toml` `[project.scripts]` changed: `llm-bench = "llm_bench.cli:main"` to `bench = "bench.cli:main"`. The distribution name `sapienza-llm-bench` is unchanged (later WP).
 - The rename also covers the `llm_bench` string keys in `src/bench/metadata.py` (`software_versions`) and `src/bench/results.py`, and the `BENCH_LOG_LEVEL` variable in `configs/cluster/sapienza.example.env` and `docs/03`.
 - Not renamed in WP-1.0 (outside its scope): the `LLM_BENCH_*` variables `LLM_BENCH_HOST`, `LLM_BENCH_PORT`, `LLM_BENCH_STARTUP_TIMEOUT_SECONDS` (code and `configs/cluster/sapienza.example.env`) and `LLM_BENCH_ISA_ATTESTATION` (`slurm/benchmark.sbatch`); the CLI `prog` name `llm-bench` in `src/bench/cli.py`; the distribution name `sapienza-llm-bench`.
+
+### Removed or moved in WP-1.2
+
+Baseline 222 passed; after WP-1.2 242 passed (new tests: `test_cli` 22, `test_fake_engine` 22, `test_store` 18,
+`test_launch` 8; removed 5 + 3 + 19 + 19 + 4 old items). Commands:
+`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src <python> -m pytest -q -p no:cacheprovider` and `.venv/bin/python -m pytest -q`.
+
+Removed with their code (rule 8):
+- `tests/test_results.py` (19) with `results.py`; `tests/test_measurements.py` (3) with `measurements.py`;
+  `tests/test_hardware.py` (5) with `hardware.py` (the Flat/Cache and ISA facts are tested in `tests/test_topology.py`).
+- `tests/test_cli.py` (4 old tests: `llm-bench` parser and `compare`): replaced by 22 tests of the new CLI.
+- `tests/test_modular_runtime.py` (19 of 25 items): `test_backend_command_builders_keep_backend_specific_controls`,
+  `test_llamacpp_load_mode_reaches_both_entry_points` (`backends.py`); `test_native_provider_uses_configured_binary_directory`,
+  `test_native_provider_selects_isa_specific_binary_directory`, `test_native_vllm_cpu_runtime_uses_dedicated_binary_and_profile_environment`,
+  `test_native_vllm_cpu_flat_runtime_binds_requested_memory_nodes`, `test_interleave_memory_policy_stripes_pages_across_nodes`,
+  `test_interleave_memory_policy_respects_an_explicit_binding`, `test_docker_vllm_cpu_flat_runtime_binds_requested_memory_nodes`,
+  `test_container_providers_pin_images_and_build_safe_argv`, `test_docker_uses_container_memory_node_binding` (native/Docker
+  providers; the Apptainer and numactl parts are re-tested in `tests/test_launch.py`);
+  `test_shared_api_client_normalizes_streaming_evidence`, `test_shared_api_client_records_malformed_sse_as_request_failures`
+  (`api_client.py`); `test_llamacpp_native_parser_uses_combined_prompt_generation_row` and the three cases of
+  `test_registered_metric_parsers_use_explicit_raw_fixtures` (`results.py` parsers); `test_dry_run_contains_provider_wrapped_server_argv`,
+  `test_mocked_end_to_end_runner_writes_schema_two_evidence` (`runner.py`).
+- Fixtures `tests/fixtures/raw_vllm_throughput.json`, `raw_shared_harness.json`; `raw_llamacpp_bench.json` stays (now unused; a
+  `llama-bench` cross-check parser fixture for a later WP).
+
+Kept (later WPs own them): `legacy_config.py`, `preparation.py`, `telemetry.py`, `workloads.py` and their tests, `slurm/benchmark.sbatch`,
+`scripts/_common.sh`. Smallest changes to keep them working: `preparation.py` now imports `launch.apptainer_command` instead of
+`providers.get_provider` (the Docker provider is refused: `native` and `apptainer` remain).
+
+Edits outside the owned list: `tests/test_config.py` (the shipped-engine-keys assertion now includes `fake`), `docs/refactor/VALIDATION.md`
+(rows V-CTRL-1, V-PY-1, V-CLI-1, V-STORE-1). Contract edits: see the WP-1.2 report (`ARTIFACT_FAMILIES`/`fake` family in `config.py`,
+`CellPlan.artifact` may be `None` in `engines/base.py`).
 
 ## 5. Findings that shape the design
 
