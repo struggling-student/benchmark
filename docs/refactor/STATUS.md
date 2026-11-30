@@ -14,8 +14,9 @@ parallel" and chose to lift the parallel-WP cap from 4 to 7 (brief §11.3) for i
 WP-3.5, WP-3.6; WP-3.2 follows WP-3.1, WP-3.4 follows WP-3.3. Phase 4: WP-4.1, WP-4.2, WP-4.3. Before each wave the
 manager fixed the shared interfaces: build and model stores (ADR-026, `bench.artifacts`) and the monitor interface
 (ADR-031, `bench.monitor`; the manager wires monitors into the store after Phase 4 merges). No model weights are
-downloaded (`HF_TOKEN` is not set); local tests use synthetic fixtures. Any merge that writes results still waits for
-Lucian's review of `docs/results-format.md` (Q-10).
+downloaded (`HF_TOKEN` is not set); local tests use synthetic fixtures. Lucian (2026-11-30): "Merge them now, I'll review the format later" —
+result-writing merges (I-1, I-2, I-3) no longer wait for his review of `docs/results-format.md` (Q-10); his review
+later may change the format (schema bump + migration note if campaign results exist by then).
 
 Phase 2: workloads — done (2026-11-30).
 
@@ -84,9 +85,8 @@ Store changes no single WP owns; done by the manager once their inputs have merg
 - I-3 (after I-2, WP-5.1, WP-5.2): call the metrics entry point and `evaluate_run` at finalize; per-request
   `metrics` into `requests.jsonl`, `metrics`/`phases`/`checks`/`status`/`reasons` into `summary.json`, `index_status` into
   `index.csv` (+ `cv_flag`); `write_agreement` at campaign level; `variant_detected`/`variant_check` into `summary.json`;
-  keep the store's `harness` check; drop the store's stub `_checks` and overlapping placeholder warnings (WP-5.2 notes). Changes written result files: waits for Q-10.
-- I-2 (ready, branch `refactor/i-2-monitor-wiring`, 915 tests on top of `e568fd5`; merge held for Q-10, it changes
-  `summary.json`): wire the Phase 4 monitors into `execute_cell` through the ADR-031 lifecycle. Notes from the
+  keep the store's `harness` check; drop the store's stub `_checks` and overlapping placeholder warnings (WP-5.2 notes). Changes written result files; may merge before Q-10 (Lucian, 2026-11-30).
+- I-2 (done, merged): wire the Phase 4 monitors into `execute_cell` through the ADR-031 lifecycle. Notes from the
   reports: split `"code: message"` warnings into `{code, message, fields}`; fill `summary.power.idle_baseline` from
   the campaign's `idle/` run (`measure_idle_baseline`, WP-4.2); call `PlacementMonitor.on_done(n)` at `done n` (duck-typed,
   else the last request has no after-run snapshot); set `expect_engine_report=True` and `wrapper_argv` for TinyLlama.c;
@@ -112,7 +112,7 @@ Store changes no single WP owns; done by the manager once their inputs have merg
 
 ## Local environment notes
 
-- `scripts/setup-venv.sh` creates `.venv` (Python 3.14.2 locally); `.venv/bin/python -m pytest -q` → 937 passed, 1 skipped (Linux-only affinity test; TinyLlama.c driver tests need `BENCH_TINYLLAMA_REPO=<local clone>`, else they skip).
+- `scripts/setup-venv.sh` creates `.venv` (Python 3.14.2 locally); `.venv/bin/python -m pytest -q` → 960 passed, 1 skipped (Linux-only affinity test; TinyLlama.c driver tests need `BENCH_TINYLLAMA_REPO=<local clone>`, else they skip).
 - Still on old code, replaced later: `slurm/benchmark.sbatch` + `scripts/_common.sh` (WP-6.2, currently broken: they call
   removed scripts).
 - Local machine: macOS arm64. Engine runs here prove function only (brief §6.2, §12).
