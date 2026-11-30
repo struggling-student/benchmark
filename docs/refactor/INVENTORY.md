@@ -335,3 +335,6 @@ Edits outside the owned list: `tests/test_cli.py`, `tests/test_config.py`, `test
 | WP-3.1 | — | `tests/drivers/test_tinyllama_driver.py` | driver tests on a synthetic TinyLlama.c model; skipped without cmake, a C compiler or a TinyLlama.c tree |
 | WP-3.1 | — | `docs/requests/tinyllama.md` | requests to TinyLlama.c (Q-11), R-1 to R-10 |
 | WP-4.1 | — | `src/bench/monitor/perf.py`, `src/bench/monitor/markers.py`, `tests/test_perf.py`, `tests/fixtures/perf/` | perf groups switched per request, idle baseline, phase windows and slicing (ADR-032); new code, the old tree had no PMU code (§5 item 8) |
+| WP-3.4 | — | `patches/vllm-cpu-worker-hbm.patch`, `patches/README.md`, `patches/vendor/v0.34.0/` (`vllm/v1/worker/cpu_worker.py`, `LICENSE`) | the vLLM HBM patch against the vendored stock worker of v0.34.0, Apache-2.0 (ADR-007, ADR-035) |
+| WP-3.4 | — | `src/bench/engines/vllm_patch.py`, `tests/test_vllm_patch.py`, `tests/fixtures/vllm/memory_nodes_cases.json` | apply-and-hash, mount, node-list rules, variant check; tests against a fake of the vLLM modules |
+| WP-5.2 | — | `src/bench/checks.py`, `tests/test_checks.py`, `tests/fixtures/checks/` | validity checks, cross-engine agreement (ADR-038) |

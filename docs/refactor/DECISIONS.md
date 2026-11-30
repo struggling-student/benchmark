@@ -766,3 +766,72 @@ hooks give `on_ready(k)` only.
 *Why not a sampler thread.* It would catch the process alive at the end, but adds a thread that reads large `numa_maps`
 files while requests run, which can disturb timing; the `on_done` hook gives the same moment outside the timed window.
 
+### ADR-035 — vLLM HBM patch: file, applier, mount target, variant check — **accepted** (WP-3.4; cluster check pending)
+
+*Context.* ADR-007 fixes the variants, `BENCH_VLLM_MEMORY_NODES` and the bind-mount method; ADR-028 fixes the hook
+`bench.engines.vllm_patch.build_mount(config, work_dir) -> PatchMount`. Implementing it needed these choices
+(`patches/README.md` has the details and hashes).
+*Decision.*
+- **One file.** Only `vllm/v1/worker/cpu_worker.py` of `v0.34.0` (`62d4bc3c`) is vendored (`patches/vendor/v0.34.0/`,
+  with upstream's `LICENSE`; upstream has no `NOTICE`) and patched. `init_cpu_memory_env` (C++) is not touched: it already
+  interleaves over a node list.
+- **Rank index and checks.** The rank's list is picked by `local_rank`, the index vLLM uses for `VLLM_CPU_OMP_THREADS_BIND`
+  (`VL:vllm/utils/ompmultiprocessing.py:78`); the number of lists must equal `parallel_config.local_world_size` (vLLM's
+  own check of the thread list, `:164`); `data_parallel_size` must be 1; every node must be a visible memory node. Any
+  violation or malformed value raises in the worker: `numa_set_membind` would only warn (`VL:csrc/cpu/utils.cpp:63-75`).
+  Unset = stock, call for call.
+- **Memory of a node set.** `determine_available_memory` and the auto-KV reservation use the sum over the rank's nodes,
+  clamped once by the cgroup limit as `get_memory_node_info` clamps one node; one node = the stock call. The node named
+  in its messages is the set.
+- **Applier.** A strict pure-Python unified-diff applier (exact context at the header's line, no fuzz, no offset, one
+  file) instead of `git apply`/`patch`: no binary needed on compute nodes and no silent offset. The vendored file's
+  sha256 is checked before, the patched file's sha256 (`PATCHED_SHA256`) after; tests cross-check with `git apply`.
+- **Mount target.** `IMAGE_CPU_WORKER = /opt/venv/lib/python3.12/site-packages/vllm/v1/worker/cpu_worker.py`, derived
+  from the pin's `docker/Dockerfile.cpu:87,125,127,472-479`, **not verified** on the image (V-VLLM-8);
+  `BENCH_VLLM_IMAGE_CPU_WORKER` overrides it without a code change. The patched file is written to
+  `<engine_dir>/vllm-hbm-patch/cpu_worker.py` (never overwritten) and mounted read-only.
+- **Variant check.** `detect_variant(requested ranks, per_process, *, min_share)` names `stock` (bytes on each rank's
+  cores' nodes), `hbm-patched` (on its requested nodes) or `undetermined`, leaving out the `main` (driver) process.
+  `min_share` has no default and must be in (0.5, 1] (above 0.5 the two disjoint signatures cannot both match); its value
+  is chosen from R-09 data (V-VLLM-9). A `ddr` placement is always `undetermined` (same signature). WP-5.2 writes it to
+  `placement.json` `variant_detected`.
+*Consequences.* 2026-11-30. `tests/test_vllm_engine.py::test_real_launch_of_the_patched_variant_fails_until_wp_3_4`
+no longer holds once the module exists and is replaced by the manager (WP-3.4 report). Nothing here is cluster-validated:
+V-VLLM-2, V-VLLM-8, V-VLLM-9.
+*Amendment (manager, 2026-11-30).* The adapter passes `--expect-module-sha256 vllm.v1.worker.cpu_worker=<applied_file_sha256>`; before loading, the driver hashes the file Python imports for that module and exits 2 on a mismatch (WP-3.4 open question 1). A wrong bind target can no longer run stock code under the patched label; `detect_variant` stays the memory-side check.
+
+### ADR-038 — Validity checks and cross-engine agreement (WP-5.2) — **accepted** (manager, 2026-11-30) (local tests only; cluster check pending)
+
+*Context.* Brief §4.6 and results-format §9 list the checks; three of them need numbers no source gives yet (the
+placement threshold, "short" FP32 agreement, how exact "no multiplexing" is). Code: `src/bench/checks.py`.
+*Decision.*
+- **Pure functions.** `evaluate_run(run_dir, ...) -> CheckResult(checks, status, reasons, warnings)` reads `run.yaml`,
+  `requests.jsonl`, `markers.jsonl`, `clock.json`, `placement.json`, `engine/driver.json` and takes what the store or
+  WP-5.1 already holds as arguments (driver exit, `summary.perf`, per-phase `amx_busy_cycles`, the CVs, the size). It
+  writes nothing. `index_status(result)` gives the `status` and `reasons` columns.
+- **Unknown is skipped, with a warning.** A check that cannot be decided is `skipped` and adds a Warning that names
+  it (`perf_unavailable`, `event_unavailable`, `placement_threshold_unset`, `placement_report_unavailable`,
+  `trace_unavailable`, `run_yaml_unavailable`, `metrics_not_computed`, `cv_threshold_unset`, `not_applicable`). A
+  missing `requests.jsonl`, `markers.jsonl`, `clock.json` or `run.yaml` is a `trace_valid` failure instead (a run
+  without its trace or its resolved configuration is no evidence); an unknown driver exit is a `driver_exit` failure,
+  as in the store.
+- **Placement threshold.** `placement_threshold` is a parameter, unset by default: the check is then `skipped`
+  (`placement_threshold_unset`) and the measured shares are the check's `value`. With a threshold it fails when any
+  moment (`after_load`, `after_run`) is below it. It is chosen from R-09/R-08 data and recorded in an ADR.
+- **Variant (vLLM).** `detect_variant` is reused with the same value as `min_share` (needs (0.5, 1]); without one,
+  `variant_detection_unavailable`. A detected variant that differs from the label is a warning `variant_mismatch`
+  (`variant_undetermined` when neither signature matches), not a failure. `CheckResult.variant_detected` carries it;
+  writing it into `placement.json` would rewrite a file the monitor wrote, so the store decides where it goes.
+- **AMX.** `amx_prefill` requires `amx_busy_cycles.prefill > 0` only where `run.yaml` `amx_expected.prefill` is true;
+  `amx_unexpected` warns for any phase where it is false and the cycles are above 0. Both are `skipped` when perf or the
+  event is unavailable.
+- **Multiplexing.** Fails when `perf.min_running_pct < allowed_running_pct` (100, the spec's wording); the exactness
+  is V-CHK-3.
+- **Agreement.** `write_agreement` pairs every two `valid` runs (by `summary.json`) of different engine keys with the
+  same model, checkpoint class, suite and shape, on the first measured request of each. A pair is identified by its
+  two run ids in either order; existing pairs are never rewritten or duplicated; the header is written once; a file with
+  another header is refused. FP32 divergence is `short_fp32_agreement` unless `short_fp32_before` is given (then only
+  a divergence before that index); Q8 divergence is `diverged`.
+*Consequences.* 2026-11-30. Not wired into the store: the manager calls it (WP-5.2 report). Nothing here is
+cluster-validated: V-CHK-1 to V-CHK-4.
+*Manager review (2026-11-30).* `run.yaml` `amx_expected` must be the adapter's refined value (`engine.amx_expected(plan)`, ADR-030), fixed in I-1. `variant_detected`/`variant_check` go into `summary.json` (I-3); `placement.json` stays as the monitor wrote it (rule 4). `variant_mismatch` stays a warning: in the harmful case (labelled patched, stock memory) `placement_match` already fails on the HBM share. Agreement keeps every cross-engine pair, including `vllm` vs `vllm-hbm`, whose tokens should be identical. The store keeps adding its `harness` check.

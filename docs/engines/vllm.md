@@ -17,13 +17,33 @@ on 2026-11-30 (not built, not run).
 | Engine key | Variant | `patched` | What it is |
 | --- | --- | --- | --- |
 | `vllm` | `stock` | `false` | The pinned image as shipped. |
-| `vllm-hbm` | `hbm-patched` | `true` | The same image with a patched `cpu_worker.py` bind-mounted over the image's file (ADR-007). The patch and the mount belong to WP-3.4. |
+| `vllm-hbm` | `hbm-patched` | `true` | The same image with a patched `cpu_worker.py` bind-mounted over the image's file (ADR-007, ADR-035; `patches/README.md`). |
 
 Both appear in the cell id, the run id, `run.yaml` `engine.variant` / `engine.patched`, and `index.csv`. A patched
-result is never labelled stock. **Until WP-3.4 lands `bench.engines.vllm_patch`, a real launch of `vllm-hbm` fails** with
-"patch not available yet (WP-3.4)" (`prepare_cell` and `command`); a dry run shows the mount
-(`<patched cpu_worker.py>:<image site-packages>/vllm/v1/worker/cpu_worker.py:ro`, both sides placeholders because the
-image's site-packages path is not verified).
+result is never labelled stock.
+
+### The patched variant (WP-3.4)
+
+- **Files.** `patches/vllm-cpu-worker-hbm.patch` (the source of truth) against the vendored stock
+  `patches/vendor/v0.34.0/vllm/v1/worker/cpu_worker.py` (Apache-2.0, upstream `LICENSE` kept). Hashes, the change line by
+  line, and how to regenerate it: `patches/README.md`.
+- **What it does.** With `BENCH_VLLM_MEMORY_NODES` set (one comma list of node ids per rank, `|` between ranks, computed
+  by the adapter from `placement.memory_nodes_per_rank`), each worker passes its rank's list (by `local_rank`) to
+  `init_cpu_memory_env` instead of its first core's node: one node = membind (Quadrant), several = interleave (SNC4).
+  `determine_available_memory` and the auto-KV reservation use the same node set. Unset = stock. A malformed value, a
+  rank count other than the local world size, `data_parallel_size` > 1 or a node that is not a visible memory node raises
+  in the worker (no silent fallback). The worker logs `Benchmark patch: BENCH_VLLM_MEMORY_NODES=…` once per rank.
+- **Mount.** For a real launch the adapter calls `bench.engines.vllm_patch.build_mount(config, engine_dir)`: it checks the
+  vendored file's sha256, applies the diff with a strict applier (no fuzz, no offset), checks the result's sha256, writes
+  `<engine_dir>/vllm-hbm-patch/cpu_worker.py` and binds it read-only over `IMAGE_CPU_WORKER` =
+  `/opt/venv/lib/python3.12/site-packages/vllm/v1/worker/cpu_worker.py`. That path is derived from the pin's
+  `docker/Dockerfile.cpu` and **not verified** on the image (V-VLLM-8); `BENCH_VLLM_IMAGE_CPU_WORKER` overrides it.
+  `run.yaml` `engine.patches` gets `{path, sha256, applied_file_sha256}`. A dry run still shows the placeholder mount
+  (`<patched cpu_worker.py>:<image site-packages>/vllm/v1/worker/cpu_worker.py:ro`).
+- **Which variant ran.** `bench.engines.vllm_patch.detect_variant(requested ranks, per_process, min_share=…)` reads
+  `placement.json` `measured.*.per_process[]` (WP-4.3) and names `stock`, `hbm-patched` or `undetermined`, with reasons.
+  `min_share` has no default (V-VLLM-9); a `ddr` placement is always `undetermined`. WP-5.2 wires it into
+  `variant_detected`.
 
 ## 2. The Flat-mode problem (why there are two variants)
 
@@ -74,7 +94,7 @@ apptainer exec --cleanenv --env NAME=VALUE ... --bind SRC:DST:ro|rw ... <vllm.si
 | `VLLM_ENABLE_V1_MULTIPROCESSING` | `1` (engine config) | with `0` the OMP binding manager never runs and `VLLM_CPU_OMP_THREADS_BIND` is ignored (ADR-004; `VL:vllm/platforms/cpu.py:349-357`) |
 | `VLLM_CPU_OMP_THREADS_BIND` | `placement.vllm_threads_bind`: one CPU list per rank, `\|` between ranks | explicit binding, never `auto` (`VL:vllm/envs.py:953`; format `VL:vllm/utils/ompmultiprocessing.py:155-169`). Needs V-VLLM-5 if a list contains commas |
 | `VLLM_CPU_KVCACHE_SPACE` | integer GiB **per rank**, sized per cell (below) | sets `cache_config.kv_cache_memory_bytes` (`VL:vllm/platforms/cpu.py:340-343`; "Size of KV Cache per GPU", `VL:vllm/config/cache.py:386`) |
-| `BENCH_VLLM_MEMORY_NODES` | `placement.memory_nodes_per_rank`, **patched variant only** | consumed by the WP-3.4 patch (ADR-007) |
+| `BENCH_VLLM_MEMORY_NODES` | `placement.memory_nodes_per_rank`, **patched variant only** | read by the patched `cpu_worker.py` (ADR-007, ADR-035; §1) |
 | `HF_HUB_OFFLINE=1` | | weights and tokenizer come from the local snapshot only; no token is ever passed |
 | `VLLM_NO_USAGE_STATS=1`, `VLLM_DO_NOT_TRACK=1` | | no telemetry (`VL:vllm/envs.py:892-895`) |
 
@@ -129,7 +149,9 @@ does not import `bench`. **Python version inside the image: not verified** (vLLM
 `VL:pyproject.toml:34`); the driver uses nothing newer than 3.10 syntax.
 
 Engine options: `--vllm-mode {in-process,server}`, `--tensor-parallel-size`, `--dtype`, `--max-num-seqs` (must be 1),
-`--expect-env NAME=VALUE` (repeatable), and for server mode `--server-url`, `--server-start-timeout`,
+`--expect-env NAME=VALUE` (repeatable), `--expect-module-sha256 MODULE=SHA256` (repeatable; patched variant: the
+driver hashes the file Python imports for `vllm.v1.worker.cpu_worker` and exits 2 if it is not the mounted patched file,
+so a wrong bind target can never run stock vLLM under the `vllm-hbm` label, ADR-035), and for server mode `--server-url`, `--server-start-timeout`,
 `--server-probe-count`.
 
 ### Timing
@@ -222,7 +244,9 @@ claim), `compiler`, `compiler_version`, `flags`, `isa`, `openmp` = `null` with t
 | v0.34.0 API names and signatures used | read from source with the citations above; not executed |
 | Apptainer `--env` with comma values; `python3` in the image; image site-packages path; `LD_PRELOAD`/iomp under `--cleanenv`; where vLLM writes its caches (home directory inside the container) | **not verified** (R-06, V-VLLM-1, V-VLLM-5) |
 | IPC overhead, merged-item rate = 0, shared monotonic clock | **not verified** (V-VLLM-3) |
-| Stock lands on DDR in Flat mode, patched lands on HBM | **not verified** (V-VLLM-2); the patch is WP-3.4 |
+| Patch applies to the vendored v0.34.0 worker (same bytes as `git apply`); node lists on Quadrant/SNC4 fixtures; unset = stock call for call; the rank's node set reaches `init_cpu_memory_env` and `determine_available_memory`; `detect_variant` | locally tested (`tests/test_vllm_patch.py`) against a **fake** of the vLLM modules; never run inside vLLM |
+| In-image path of `cpu_worker.py` (`IMAGE_CPU_WORKER`), that the mounted file is what vLLM imports | **not verified** (V-VLLM-8) |
+| Stock lands on DDR in Flat mode, patched lands on HBM (membind on Quadrant, interleave on SNC4); a `min_share` for `detect_variant` | **not verified** (V-VLLM-2, V-VLLM-9) |
 | `KV_HEADROOM` sufficiency, per-rank KV semantics of `VLLM_CPU_KVCACHE_SPACE` | **not verified** (V-VLLM-1) |
 | Per-rank `core ids=` line of the worker log (ADR-004 asks to record and check it) | **not implemented**: the line's format was not read; the worker logs go to `engine/stderr.log`; the check belongs with the placement evidence (WP-4.3 / WP-5.2) |
 | Server mode | locally tested against a fake HTTP server only |
