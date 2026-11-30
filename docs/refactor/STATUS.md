@@ -83,7 +83,7 @@ Store changes no single WP owns; done by the manager once their inputs have merg
   Linux (falls back to the last `on_ready`); fix = a `bye` line from the harness after `done n`, a contract amendment for
   all drivers; (b) nothing writes `<campaign>/idle/` yet (`idle.yaml` with `node`, `summary.json` per §6.3) — campaign
   runner (WP-6.1); (c) placement/RAPL/process text warnings lose `fields` — use perf's `code: message [fields]` form.
-- I-3 (running in `refactor/i-3-finalize`, `../benchmark-wt/i-3`; Lucian: "Start Phase 6 when I-3 is merged"): call the metrics entry point and `evaluate_run` at finalize; per-request
+- I-3 (running in `refactor/i-3-finalize`, `../benchmark-wt/i-3`; Lucian: "Start Phase 6 when I-3 is merged", then "Start Phase 7 when Phase 6 is merged"): call the metrics entry point and `evaluate_run` at finalize; per-request
   `metrics` into `requests.jsonl`, `metrics`/`phases`/`checks`/`status`/`reasons` into `summary.json`, `index_status` into
   `index.csv` (+ `cv_flag`); `write_agreement` at campaign level; `variant_detected`/`variant_check` into `summary.json`;
   keep the store's `harness` check; drop the store's stub `_checks` and overlapping placeholder warnings (WP-5.2 notes). Changes written result files; may merge before Q-10 (Lucian, 2026-11-30).
