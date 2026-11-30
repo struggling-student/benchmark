@@ -87,7 +87,7 @@ Integration branch: `refactor/three-engine` (from `develop` at `0ed09ae`). Nothi
 | WP-7.1a | Docs: README, index, overview, running, metrics, cluster runbook | Sonnet | `refactor/wp-7.1a-docs-guides`, `../benchmark-wt/wp-7.1a` | running | 2026-11-30 |
 | WP-7.1b | Docs: setup, hardware, workloads, engines; retire legacy guides | Sonnet | `refactor/wp-7.1b-docs-reference`, `../benchmark-wt/wp-7.1b` | running | 2026-11-30 |
 | WP-7.2 | Docs link, path, CLI, ADR and V-row checker | Haiku | `refactor/wp-7.2-docs-checks`, `../benchmark-wt/wp-7.2` | running | 2026-11-30 |
-| WP-7.3 | Fresh independent review | Opus | — | not started (after 7.1/7.2 merge) | 2026-11-30 |
+| WP-7.3 | Fresh independent review | Opus | — | not started (Lucian: "Start WP-7.3 when 7.1 and 7.2 are merged") | 2026-11-30 |
 
 ## Manager integration backlog
 
