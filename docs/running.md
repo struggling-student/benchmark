@@ -261,8 +261,8 @@ once with `--record-skips`, and submits one job per runnable cell, shortest firs
 (`--nodes=1 --ntasks=1 --exclusive`) with an explicit `--cpus-per-task` from the env file. Run it on the login node.
 
 ```bash
-slurm/submit-campaign.sh --dry-run [--max-concurrent N] [--campaign-id ID] NAME   # prints; submits nothing
-slurm/submit-campaign.sh [--max-concurrent N] [--campaign-id ID] NAME             # submits
+slurm/submit-campaign.sh --dry-run [--max-concurrent N] [--campaign-id ID] [--retry-invalid] NAME   # prints only
+slurm/submit-campaign.sh [--max-concurrent N] [--campaign-id ID] [--retry-invalid] NAME             # submits
 ```
 
 Always do the dry run first. Seen on a laptop with an env file of example values and the `quadrant-flat` fixture
@@ -290,8 +290,8 @@ Resubmitting continues a campaign, because only cells that are not valid are lis
 
 - Do not resubmit while jobs of the campaign are queued or running: a cell that has no result yet is still listed, and a
   second job would run it again.
-- `submit-campaign.sh` has no `--retry-invalid`. An invalid cell is not resubmitted by it. To retry one, run
-  `bench campaign NAME --only CELL_ID --retry-invalid` inside an allocation.
+- `submit-campaign.sh --retry-invalid` also submits the cells whose latest run is invalid; each job runs its cell
+  again under a new run id, and the old run stays. Without it, invalid cells are not resubmitted.
 
 `slurm/run-campaign.sbatch CAMPAIGN [CAMPAIGN_ID]` runs a whole small campaign in one job, cell after cell. Estimate first
 with `bench plan CAMPAIGN`, and size the time limit from it. It is resumable in the same way.

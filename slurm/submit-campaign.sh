@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Submit one Slurm job per runnable cell of a campaign, shortest first.
 #
-#   slurm/submit-campaign.sh [--dry-run] [--max-concurrent N] [--campaign-id ID] [--topology FIXTURE_OR_PATH] CAMPAIGN
+#   slurm/submit-campaign.sh [--dry-run] [--max-concurrent N] [--campaign-id ID] [--retry-invalid]
+#                            [--topology FIXTURE_OR_PATH] CAMPAIGN
 #
 # BENCH_CONFIG must name your cluster env file (see configs/cluster/cresco8.example.env); the Slurm resources come
 # only from it. The cells and their order come from `bench campaign CAMPAIGN --list-cells --pending` (shortest
@@ -15,19 +16,21 @@
 #                      env file; unset means no limit.
 # --campaign-id ID     the campaign id and results directory (results-format §2, e.g. a dated name); default CAMPAIGN.
 #                      Forwarded to every `bench campaign` call and to each job.
+# --retry-invalid      also submit cells whose latest run is invalid (each job runs it again under a new run id).
 # --topology X         forwarded to `bench campaign --list-cells` (a topology fixture for a laptop dry run).
 set -euo pipefail
 
-usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 fail() { printf 'submit-campaign: %s\n' "$1" >&2; exit 2; }
 
-dry_run=0 max_concurrent="" topology="" campaign="" campaign_id=""
+dry_run=0 max_concurrent="" topology="" campaign="" campaign_id="" retry_invalid=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --dry-run) dry_run=1; shift ;;
         --max-concurrent) max_concurrent="${2:-}"; shift 2 ;;
         --topology) topology="${2:-}"; shift 2 ;;
         --campaign-id) campaign_id="${2:-}"; shift 2 ;;
+        --retry-invalid) retry_invalid=1; shift ;;
         -h | --help) usage ;;
         -*) fail "unknown option $1" ;;
         *) [[ -z "${campaign}" ]] || fail "one campaign only"; campaign="$1"; shift ;;
@@ -55,7 +58,9 @@ done
 common_args=(campaign "${campaign}" --results-root "${BENCH_RESULTS_ROOT}")
 [[ -z "${campaign_id}" ]] || common_args+=(--campaign-id "${campaign_id}")
 [[ -z "${topology}" ]] || common_args+=(--topology "${topology}")
-listing="$(bench "${common_args[@]}" --list-cells --pending)" || fail "bench campaign --list-cells failed"
+list_extra=()
+[[ "${retry_invalid}" -eq 0 ]] || list_extra=(--retry-invalid)
+listing="$(bench "${common_args[@]}" --list-cells --pending ${list_extra[@]+"${list_extra[@]}"})" || fail "bench campaign --list-cells failed"
 
 if [[ "${dry_run}" -eq 0 ]]; then
     command -v sbatch >/dev/null 2>&1 || fail "sbatch not found (run this on the cluster login node)"
@@ -65,6 +70,7 @@ else
 fi
 job_args=("${campaign}")
 [[ -z "${campaign_id}" ]] || job_args+=("${campaign_id}")
+[[ "${retry_invalid}" -eq 0 ]] || job_args+=(--retry-invalid)
 
 job_ids=()
 index=0

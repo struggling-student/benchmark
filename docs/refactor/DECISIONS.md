@@ -578,7 +578,7 @@ snapshot of the vLLM artifact lives.
 *Not verified.* The `meta-llama/*` repositories were not downloaded (no `HF_TOKEN` here): the official `tokenizer.json`
 hash against the mirror hash, the real converters on real weights and the Q/K row-order match between
 `tools/export.py` and the GGUF converter (argued from `export.py:563-571,588-591` and `conversion/llama.py:35`, not run) are
-VALIDATION V-PREP-2 and V-TL-2 (R-12, R-07). `meta-llama/` being the only gated namespace is an assumption.
+VALIDATION V-PREP-2 and V-TL-2 (R-13, R-07). `meta-llama/` being the only gated namespace is an assumption.
 
 *Consequences.* One command per model and checkpoint class; the YAML diff of a first preparation is the single place
 where an official revision enters the repository; a re-run is cheap to reason about (skip, refuse or move aside).

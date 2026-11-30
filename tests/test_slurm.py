@@ -385,3 +385,16 @@ def test_run_cell_refuses_without_env(env: dict[str, str]) -> None:
     done = run_cell(env)
     assert done.returncode != 0
     assert "BENCH_CONFIG is not set" in done.stderr
+
+
+def test_submit_retry_invalid_lists_and_reruns_invalid_cells(env: dict[str, str]) -> None:
+    done = submit(env, "--dry-run", "--retry-invalid", "--campaign-id", "dated", "pilot")
+    assert done.returncode == 0, done.stderr
+    assert "--list-cells --pending --retry-invalid" in Path(env["STUB_LOG"]).read_text()
+    for line in sbatch_lines(done):
+        assert line.split("#")[0].split()[-2:] == ["dated", "--retry-invalid"]
+    run_cell = run(
+        ["bash", REPO / "slurm" / "run-cell.sbatch", "pilot", "cell-a_hbm-1s", "--retry-invalid"],
+        {**env, "BENCH_REPO_ROOT": str(REPO)},
+    )
+    assert "'--retry-invalid'" in run_cell.stdout and "--campaign-id" not in run_cell.stdout
