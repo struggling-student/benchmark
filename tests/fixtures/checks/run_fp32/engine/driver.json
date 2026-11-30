@@ -1,0 +1,24 @@
+{
+  "schema_version": "1.0",
+  "driver": {
+    "name": "fake_driver",
+    "version": "1.0",
+    "source": "src/bench/engines/fake_driver.py"
+  },
+  "engine": null,
+  "argv": [
+    "fake_driver.py"
+  ],
+  "resolved": {
+    "threads": 4,
+    "prefill_batch": null,
+    "context_cap": 128,
+    "kv_dtype": "f32",
+    "vocab_size": 128256,
+    "fake_fail": "none",
+    "fake_seed": 0
+  },
+  "notes": [
+    "synthetic engine: timing is a sleep with jitter and token ids are hashes"
+  ]
+}

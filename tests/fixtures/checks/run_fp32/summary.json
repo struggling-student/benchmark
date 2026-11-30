@@ -1,0 +1,11 @@
+{
+  "schema_version": "1.0",
+  "run_id": "fake_llama-3.2-1b_fp32_ddr-1s_smoke-32x8_20261130T213205Z",
+  "status": "valid",
+  "reasons": [],
+  "driver_exit_code": 0,
+  "perf": {
+    "available": false,
+    "min_running_pct": null
+  }
+}
