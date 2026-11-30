@@ -937,3 +937,31 @@ placement threshold, "short" FP32 agreement, how exact "no multiplexing" is). Co
 *Consequences.* 2026-11-30. Not wired into the store: the manager calls it (WP-5.2 report). Nothing here is
 cluster-validated: V-CHK-1 to V-CHK-4.
 *Manager review (2026-11-30).* `run.yaml` `amx_expected` must be the adapter's refined value (`engine.amx_expected(plan)`, ADR-030), fixed in I-1. `variant_detected`/`variant_check` go into `summary.json` (I-3); `placement.json` stays as the monitor wrote it (rule 4). `variant_mismatch` stays a warning: in the harmful case (labelled patched, stock memory) `placement_match` already fails on the HBM share. Agreement keeps every cross-engine pair, including `vllm` vs `vllm-hbm`, whose tokens should be identical. The store keeps adding its `harness` check.
+
+### ADR-040 — Slurm job shape, cluster env file and submission order (WP-6.2) — **proposed**
+
+*Context.* Cluster values (partition, account, QOS, paths, modules) must never enter the repository (rule 5), and two
+lessons from 2026-09 (prior observations, not verified now) shape the scripts: `--exclusive` alone gave the task a
+cgroup of one CPU, and the user's QOS capped how many nodes ran at once, so submission order decided what ran.
+
+*Decision.*
+- **One env file, loaded by `scripts/_env.sh`** (path only from `BENCH_CONFIG`, never guessed). The file is scanned
+  as text before it is executed: a non-comment line with a `<placeholder>` or an `HF_TOKEN` assignment is refused, and
+  only line numbers are printed. Slurm settings are `BENCH_SLURM_*` (partition, account, time limit, cpus-per-task, log
+  dir required; QOS, node list, max concurrent optional) because `SLURM_*` names are Slurm's own inside a job. Modules
+  are `BENCH_MODULES`, a space-separated list loaded with `module load` after name validation (replaces `eval`).
+- **Resources only on the sbatch command line**, built by `slurm/submit-campaign.sh` from the env file; the `.sbatch`
+  files carry only the shape (`--nodes=1 --ntasks=1 --exclusive`). `--cpus-per-task` is always explicit.
+- **cpuset guard at job start** (`slurm/cpuset_guard.py`): the placement's `sockets` (placement config, via `bench plan
+  --json`) times the physical cores per socket from topology discovery (`bench check --topology`) must be covered by
+  `Cpus_allowed_list`; otherwise exit 2 before any run. No core count or NUMA id is written in the scripts.
+- **Order and concurrency:** one job per cell in `--list-cells` order (shortest first). `--max-concurrent N` (or
+  `BENCH_SLURM_MAX_CONCURRENT`) uses `--dependency=afterany:<job of cell K-N>` rather than a job array, so one cell is
+  one script call, the order is kept, and a failed cell does not block the others.
+- **Memory mode** is logged from discovery; refusing a Flat placement on a Cache node is `bench`'s job (placement
+  resolution), not the script's.
+- The old ISA-masking and attestation blocks of `benchmark.sbatch` are not carried over (INVENTORY).
+
+*Consequences.* 2026-11-30. Local tests use a stub `bench` and a stub `sbatch`; nothing is cluster-validated
+(V-SLURM-1..5, R-12). `BENCH_TEST_ALLOWED_CPUS` exists only to test the guard and is logged loudly. If `sbatch`
+rejects a combination of options on the cluster, only `submit-campaign.sh` changes.
