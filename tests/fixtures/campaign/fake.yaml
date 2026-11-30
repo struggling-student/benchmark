@@ -1,0 +1,28 @@
+# Test campaign for tests/test_campaign.py: the fake engine only (ADR-022 rejects it in the real
+# planner, so the tests inject a plan). Three cells: smoke 32x8 and 128x16 in FP32, 32x8 in Q8.
+# Synthetic: proves function only (CLAUDE.md rule 2).
+schema_version: "1.0"
+kind: campaign
+key: fake
+tier: pilot
+protocol:
+  warmup_requests: 1
+  measured_requests: 2
+  prewarm_seconds: 0
+  perf_interval_ms: 200
+  perf_cycle: [none]
+  cv_threshold: 0.5
+matrix:
+  - engines: [fake]
+    models: [llama-3.2-1b]
+    checkpoints: [fp32]
+    placements: [ddr-1s]
+    suites:
+      - {suite: smoke}
+  - engines: [fake]
+    models: [llama-3.2-1b]
+    checkpoints: [q8]
+    placements: [ddr-1s]
+    suites:
+      - {suite: smoke, shapes: [32x8]}
+notes: Test campaign (WP-6.1).

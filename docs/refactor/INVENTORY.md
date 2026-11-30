@@ -344,6 +344,7 @@ Edits outside the owned list: `tests/test_cli.py`, `tests/test_config.py`, `test
 | WP-5.1 | — | `src/bench/metrics.py`, `tests/test_metrics.py`, `tests/golden/` (`make_fixtures.py`, `README.md`, `requests_r5/`, `special/`, `phases_2s/`) | metrics from the trace and the sliced series (§8; ADR-037); fixtures are hand-made, expected values computed by hand in the READMEs |
 | ADR-034 amendment | — | `tests/test_control_pipe_bye.py` | driver contract 1.1: `bye` after `done n` (`ControlPipe`, `drivers/common/bench.c`, `drivers/vllm_driver.py`, `src/bench/engines/fake_driver.py`); no file removed |
 | F-1 | `store._by_group_null_notes`, mean × n derivation in `store._amx_busy_cycles` | removed / replaced | `bench.metrics` names empty `metrics_by_perf_group` Stats and exposes `MetricsResult.amx_busy_cycles` (exact sums); placement/RAPL/process text warnings carry `[fields]` |
+| WP-6.1 | — | `src/bench/campaign.py`, `tests/test_campaign.py`, `tests/fixtures/campaign/fake.yaml` | `bench campaign`: ordered, resumable campaign runner, idle baseline per node, `campaign.yaml`, skipped rows (ADR-039) |
 
 ### Removed in I-3 (manager integration)
 
@@ -352,3 +353,11 @@ Edits outside the owned list: `tests/test_cli.py`, `tests/test_config.py`, `test
   (WP-5.2) and `bench.metrics` (WP-5.1) at finalize. The adapter's `Engine.collect` problems still fail `trace_valid`
   (`store._fold_engine_problems`, manager fix at review). Tests changed, not removed: `tests/test_store.py` two
   assertions renamed and updated (metrics now computed).
+
+### Changed in WP-6.1
+
+- `src/bench/cli.py`: the `campaign` subparser and `_cmd_campaign`; `NOT_IMPLEMENTED` is empty (the stub mechanism stays).
+- `tests/test_cli.py`: `test_unimplemented_subcommands_exit_2_and_name_the_work_package` replaced by
+  `test_no_subcommand_is_a_stub_any_more` (the only stub, `campaign`, is implemented). Nothing else removed.
+- `src/bench/checks.py`: `write_agreement` holds `campaign_lock` (flock on the campaign directory) around its
+  read-then-append; behaviour and signature otherwise unchanged (ADR-039).

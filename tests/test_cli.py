@@ -83,15 +83,11 @@ def test_cli_logger_stays_in_the_bench_hierarchy() -> None:
 # --- not implemented yet --------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("command", "work_package"),
-    [("campaign", "WP-6.1")],
-)
-def test_unimplemented_subcommands_exit_2_and_name_the_work_package(
-    command: str, work_package: str, capsys: pytest.CaptureFixture[str]
-) -> None:
-    assert main([command, "--anything", "goes"]) == 2
-    assert f"not implemented yet ({work_package})" in capsys.readouterr().err
+def test_no_subcommand_is_a_stub_any_more() -> None:
+    # WP-6.1 implemented the last one (`campaign`); the stub mechanism stays for later additions
+    assert cli.NOT_IMPLEMENTED == {}
+    args = build_parser().parse_args(["campaign", "pilot", "--list-cells"])
+    assert args.handler is cli._cmd_campaign and args.list_cells is True
 
 
 # --- plan -----------------------------------------------------------------------------------------

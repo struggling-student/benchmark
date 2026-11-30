@@ -957,6 +957,79 @@ placement threshold, "short" FP32 agreement, how exact "no multiplexing" is). Co
 cluster-validated: V-CHK-1 to V-CHK-4.
 *Manager review (2026-11-30).* `run.yaml` `amx_expected` must be the adapter's refined value (`engine.amx_expected(plan)`, ADR-030), fixed in I-1. `variant_detected`/`variant_check` go into `summary.json` (I-3); `placement.json` stays as the monitor wrote it (rule 4). `variant_mismatch` stays a warning: in the harmful case (labelled patched, stock memory) `placement_match` already fails on the HBM share. Agreement keeps every cross-engine pair, including `vllm` vs `vllm-hbm`, whose tokens should be identical. The store keeps adding its `harness` check.
 
+### ADR-039 — Campaign runner (WP-6.1) — **proposed**
+
+*Context.* WP-6.2 writes the Slurm scripts against `bench campaign`; brief §4.2, §4.5, §5.4, results-format §5 and
+§6.3 and ADR-017, ADR-022, ADR-024, ADR-032, ADR-033, ADR-038 fix what a campaign writes. Code:
+`src/bench/campaign.py`, the lock in `src/bench/checks.py`.
+
+*Decision.*
+- **Interface.** `bench campaign NAME [--dry-run] [--only CELL_ID ...] [--list-cells] [--results-root DIR]
+  [--topology FIXTURE_OR_PATH] [--no-idle] [--retry-invalid]`, as WP-6.2 was told, plus three additive options:
+  `--campaign-id ID` (the campaign id and directory name of results-format §2, e.g. `2026-12-<cluster>-pilot`;
+  default NAME, which is what `bench run --protocol-from` already uses; `adhoc` is refused), `--pending` (with
+  `--list-cells`: leave out cells whose latest result makes a run unnecessary) and `--record-skips` (write the
+  `skipped` rows and nothing else). `--only` takes several ids and is repeatable. Exit codes as `bench run`: 0 every
+  selected cell valid, 1 a selected cell is invalid (run now, or kept invalid without `--retry-invalid`), 2 an error
+  (a cell that could not start, a refused `campaign.yaml`, bad arguments).
+- **Order.** Runnable cells ascend by the estimator's `total_s` (ties in matrix order, unknown estimates last); skipped
+  cells follow. This is a scheduling choice: the cluster's QOS caps the nodes one user holds at once, so running short
+  cells first lets more cells finish early. `--list-cells` prints `<cell_id>\t<seconds>` (whole seconds, or `?` when the
+  estimate is unknown) in that order and nothing else; skipped cells are not listed. It is an estimate (±35%, ADR-024),
+  not a measurement.
+- **Two planning modes.** `--list-cells` and `--record-skips` plan like `bench plan`: budgets from the node profile
+  (ADR-024), no placement check, because they run on a login node whose topology is not the compute nodes'; an explicit
+  `--topology` switches to that topology's budgets and placement check. `--dry-run` and a real run use the topology of
+  the machine (a real run refuses `--topology`; ADR-024: the real machine wins). A cell can therefore be listed and then
+  skipped by the job that runs it; that job records the skip.
+- **Skips.** Capacity skips are the planner's verdict (ADR-017), never decided here. A placement that cannot be
+  resolved on the topology (ADR-022) skips the cell with the placement error's own reason. `index.csv` gets one
+  `status: skipped` row per skipped cell, once, written under the campaign lock; `skip_reason` is `capacity` or
+  `placement:<error reason>` (the full text is printed). The planner message stays in the console output only (§6.1 has
+  one column). The cell gets no run directory.
+- **Resume (rule 4).** State comes from `index.csv`. A cell with a `valid` row is not run again; a cell whose latest
+  row is `invalid` runs again only with `--retry-invalid`, under a new run id (the old run directory and row stay); a
+  `skipped` row does not block a cell the current machine can run. A run directory with a run id name but no
+  `summary.json` (a killed job, or one still running on another node) is reported on stderr and never reused or removed.
+  The runner starts no second process for a cell it believes is running: it cannot know.
+- **`campaign.yaml` (§5).** Written once, atomically, under the campaign lock, by the first invocation that runs
+  (not by `--dry-run`, `--list-cells`, `--record-skips`). Its identity is `key`, `tier`, `config` (matrix and protocol),
+  `cells_planned`; an existing file that differs is refused with the differing fields, and is never rewritten (the
+  check runs before the idle baseline, so a refusal costs no node time). Because it is written once, §5's "later
+  updates append to notes and warnings" is not used, and `nodes` lists only the node that created it: every other node
+  is recorded in each run's `run.yaml` and in its own idle baseline. `engines` holds the `run.yaml` engine block of the
+  first cell of each engine key (build recorded there or `null` + `build_not_recorded`); `models` the model block;
+  `manifests` the verified manifests of the (suite, model) pairs with their `tokenizer.json` hash. If the idle
+  baseline of the creating node was not taken (`--no-idle`), `idle_baseline` is `null` with `idle_baseline_not_taken`.
+- **Idle baseline (brief §4.5).** Before the first cell on a node, unless `--no-idle` or this node already has one:
+  RAPL (`measure_idle_baseline`) then perf (`record_idle_baseline`, groups mem and compute), each for 10 s, no engine
+  running. The duration is the brief's minimum (§4.5, `MIN_IDLE_SECONDS`) because the campaign protocol has no idle
+  duration field. Files: `idle.yaml` (`schema_version`, `node`, `started_utc`, `duration_s`, `clock`, `warnings`, and
+  additively `requested_s`), `summary.json`, `power.csv.gz`, `perf-<group>.csv.gz`, plus perf's `.raw.txt.gz`.
+  `idle.yaml` is written last, so its presence means the recording is complete. `duration_s` is what was measured
+  (the longer of the RAPL span and a perf window), `null` when nothing was; `clock` has the §7.4 anchors `start` and
+  `end` taken around the whole recording. Mapping into `summary.json`: `per_socket[i]` = `{socket, package_w, dram_w}`
+  from `IdleBaseline.summary()["idle_w"]` (sockets are those of RAPL plus the topology's; a socket without a value has
+  `null` and a `rapl_unavailable` warning that names the fields); `power` = `{source, duration_s, notes}` from the RAPL
+  summary; `perf` = `record_idle_baseline(...).summary["perf"]` unchanged (additive, not in §6.3); `warnings` = the
+  RAPL strings and perf records as §4.1 objects. Without powercap or perf (the laptop) every value is `null` and the
+  warnings say why.
+- **Several nodes.** The first node's baseline is `idle/` (exactly §6.3, and what `store._idle_baseline` reads); a
+  later node's is `idle/nodes/<hostname>/` with the same files. The recording is made in a hidden directory of the
+  campaign and moved into place under the campaign lock, so two nodes starting together cannot interleave; if a baseline
+  for the node appeared meanwhile the duplicate recording (never a result) is dropped. An `idle/` without `idle.yaml`
+  is never touched: the runner stops and names `--no-idle`. **The store does not look in `idle/nodes/<hostname>/` yet:**
+  a run on a second node gets `idle_baseline_unavailable` (it names the first node) until `_idle_baseline` tries that
+  directory first (manager change, see the WP-6.1 report).
+- **Agreement lock.** `write_agreement` holds an exclusive `flock` on the campaign directory around its whole
+  read-then-append (`checks.campaign_lock`), so Slurm jobs finishing the same pair together append it once. The directory
+  is the lock: no lock file appears in the results. `campaign.yaml`, idle installation and skip rows use the same lock;
+  no code path holds it while a cell runs. A file system without `flock` support is logged and the call goes on
+  unlocked. Whether the cluster's shared file system honours `flock` between nodes is not verified (V-CAMP-4).
+- **Fake engine.** Rejected by the planner (ADR-022); the tests inject a plan through `campaign.run(planner=...)`.
+
+*Consequences.* 2026-11-30. Local tests only (`tests/test_campaign.py`); V-CAMP-1 to V-CAMP-4 are cluster checks.
+
 ### ADR-040 — Slurm job shape, cluster env file and submission order (WP-6.2) — **proposed**
 
 *Context.* Cluster values (partition, account, QOS, paths, modules) must never enter the repository (rule 5), and two
