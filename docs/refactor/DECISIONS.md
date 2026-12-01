@@ -477,6 +477,16 @@ gets placement evidence, what happens when the engine ends the process, when the
 The order "vocabulary after load" differs from `drivers/README.md` §2 step 2 (reported as a contract gap). The driver
 must follow TinyLlama.c's CMake target names and `report.c` globals at every new pin; the configure step fails with
 a message if a target is missing. WP-3.2 links `bench_common` and implements `BenchEngine` for llama.cpp.
+*Amendment (R-1, review F1 and F17, 2026-12-01).* **Threads per socket.** At the pin `LLAMA_THREADS` is the team
+size of each socket (`TinyLlama.c@c5c73e3:docs/configuration.md:92`) and a planned placement fails when it exceeds one
+socket's allowed CPUs (`src/kernels/kernels_simd.c:295-332`); the adapter passed the CPUs of all sockets, so every
+2-socket cell would have failed. The TinyLlama.c adapter now resolves its placement with one rank per socket
+(`rank_mode = "per-socket"`), passes `--threads` = the CPUs of one socket (contract §1: "per rank") and refuses a
+placement whose sockets have unequal CPU counts (one `LLAMA_THREADS` serves every socket). The process and its
+`numactl --physcpubind` list are unchanged (the union); `run.yaml` `placement.resolved` now lists one rank per socket.
+llama.cpp keeps the union: one ggml threadpool over the allowed CPUs (ADR-036). **Non-finite logits.** The core's
+argmax returns -1 when a logit is NaN or infinite (strict `>` let NaN pass silently); the core then writes that request
+as observed, notes how many logits were not finite and exits 4 (engine error) without running further requests.
 
 ### ADR-028 — vLLM adapter and driver details — **accepted** (WP-3.3; manager, 2026-11-30)
 

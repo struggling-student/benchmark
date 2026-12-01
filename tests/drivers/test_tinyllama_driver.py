@@ -855,3 +855,34 @@ def test_argmax_takes_the_first_maximum(selftest: Path) -> None:
     assert _selftest(selftest, "argmax", "1", "3", "3", "2").strip() == "1"
     assert _selftest(selftest, "argmax", "-5").strip() == "0"
     assert _selftest(selftest, "argmax", "-1", "-0.5", "-0.5").strip() == "1"
+
+
+@pytest.mark.parametrize(
+    "values",
+    [["1", "nan", "3"], ["nan", "1"], ["2", "inf"], ["-inf", "0"], ["nan"], ["0", "1", "-nan"]],
+)
+def test_argmax_refuses_non_finite_logits(selftest: Path, values: list[str]) -> None:
+    """F17: with strict > a NaN never wins, so it used to pass silently; now any NaN or infinite
+    logit makes the argmax return -1 and the core fails the request."""
+    assert _selftest(selftest, "argmax", *values).strip() == "-1"
+
+
+def test_non_finite_logits_fail_the_request_with_exit_4(tl_build: Build, tmp_path: Path) -> None:
+    """F17 end to end: the final RMS-norm weights of a copy of the synthetic fp32 checkpoint are
+    NaN. With the shared classifier (`fixtures.create(shared=True)`) they are the last `dim` floats
+    of the v3 file (`fixtures.py`: ... norms, FFN, final norm; the v0 tables are dropped), so
+    attention stays finite (TinyLlama.c refuses NaN in its softmax itself) and only the logits are
+    NaN. The core takes no token, notes how many logits were not finite and exits 4
+    (drivers/README.md §5)."""
+    dim = MODEL_CONFIG[0]
+    source = (tl_build.models / CHECKPOINT["fp32"]).read_bytes()
+    poisoned = tmp_path / "nan-final-norm.bin"
+    poisoned.write_bytes(source[: -4 * dim] + struct.pack("<f", float("nan")) * dim)
+    run = _driver(tl_build, tmp_path, overrides={"--model": str(poisoned)}, control_pipe=False)
+    assert run.code == 4, run.stderr
+    _assert_files_kept(run)
+    assert any(
+        f"{VOCAB} of {VOCAB} logits for token 0 are NaN or infinite" in note
+        for note in run.driver["notes"]
+    ), run.driver["notes"]
+    assert run.requests() == []

@@ -39,12 +39,25 @@ uint64_t bench_realtime_ns(void) {
   return clock_ns(CLOCK_REALTIME);
 }
 
+/* The first index of the maximum (strict >), or -1 when any logit is NaN or infinite: with strict > a NaN never wins
+ * a comparison, so without the check a NaN row would silently give a token (review F17). The finiteness test is one
+ * compare per logit, inside the timed window like the argmax itself. */
 int bench_argmax(const float *logits, int n) {
-  int best = 0;
-  for (int i = 1; i < n; ++i)
+  int best = 0, finite = 1;
+  for (int i = 0; i < n; ++i) {
+    finite &= isfinite(logits[i]) != 0;
     if (logits[i] > logits[best])
       best = i;
-  return best;
+  }
+  return finite ? best : -1;
+}
+
+/* How many logits are NaN or infinite. Only called after bench_argmax returned -1, to name the failure. */
+static long count_nonfinite(const float *logits, int n) {
+  long count = 0;
+  for (int i = 0; i < n; ++i)
+    count += !isfinite(logits[i]);
+  return count;
 }
 
 /* ================================================================================================================ */
@@ -1407,6 +1420,7 @@ int bench_main(int argc, char **argv, BenchEngine *engine) {
     if (engine->reset)
       engine->reset(engine->context);
     long produced = 0;
+    long nonfinite = 0, nonfinite_at = -1; /* logits that are NaN or infinite, and the token index where they came */
     /* ---- timed window: no file I/O and no allocation from t_submit to t_done ---------------------------------- */
     const uint64_t t_submit = bench_monotonic_ns();
     const float *logits = NULL;
@@ -1416,14 +1430,26 @@ int bench_main(int argc, char **argv, BenchEngine *engine) {
       pos += count;
     }
     if (logits) {
-      tokens[0] = bench_argmax(logits, vocab);
-      stamps[0] = bench_monotonic_ns();
-      produced = 1;
-      for (long i = 1; i < output; i++) {
+      int token = bench_argmax(logits, vocab);
+      if (token < 0) {
+        nonfinite = count_nonfinite(logits, vocab);
+        nonfinite_at = 0;
+      } else {
+        tokens[0] = token;
+        stamps[0] = bench_monotonic_ns();
+        produced = 1;
+      }
+      for (long i = 1; produced && i < output; i++) {
         logits = engine->decode(engine->context, tokens[i - 1], n + (int)i - 1);
         if (!logits)
           break;
-        tokens[i] = bench_argmax(logits, vocab);
+        token = bench_argmax(logits, vocab);
+        if (token < 0) {
+          nonfinite = count_nonfinite(logits, vocab);
+          nonfinite_at = i;
+          break;
+        }
+        tokens[i] = token;
         stamps[i] = bench_monotonic_ns();
         produced = i + 1;
       }
@@ -1432,7 +1458,12 @@ int bench_main(int argc, char **argv, BenchEngine *engine) {
     if (!produced) {
       mark(s, "prefill_start", t_submit, k);
       append_markers(s);
-      snprintf(error, sizeof(error), "request %ld: the engine returned no logits for the prompt", k);
+      if (nonfinite)
+        snprintf(error, sizeof(error),
+                 "request %ld: %ld of %d logits for token 0 are NaN or infinite; no token was taken (engine error)", k,
+                 nonfinite, vocab);
+      else
+        snprintf(error, sizeof(error), "request %ld: the engine returned no logits for the prompt", k);
       code = BENCH_EXIT_ENGINE;
       goto end;
     }
@@ -1446,6 +1477,14 @@ int bench_main(int argc, char **argv, BenchEngine *engine) {
     }
     s->requests_written++;
     positions = n + produced - 1;
+    if (nonfinite) { /* the request is written as observed (the tokens before the bad logits), then the run fails */
+      snprintf(error, sizeof(error),
+               "request %ld: %ld of %d logits for token %ld are NaN or infinite; the request stops after %ld token(s) "
+               "(engine error)",
+               k, nonfinite, vocab, nonfinite_at, produced);
+      code = BENCH_EXIT_ENGINE;
+      goto end;
+    }
     if (produced != output) {
       mismatched = 1;
       bench_note("request %ld produced %ld tokens, %ld requested", k, produced, output);
