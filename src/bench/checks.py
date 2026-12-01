@@ -78,6 +78,7 @@ CHECK_NAMES = (
     "prompt_length",
     "manifest_hash",
     "request_count",
+    "prewarm",
     "placement_match",
     "amx_prefill",
     "amx_unexpected",
@@ -429,6 +430,55 @@ def _check_request_count(ctx: _Ctx) -> dict[str, Any]:
             found,
         )
     return _check(PASS, value=found)
+
+
+# -- prewarm (R-2, F5) -----------------------------------------------------------------------------
+
+
+def _check_prewarm(ctx: _Ctx) -> dict[str, Any]:
+    """The measured prewarm (`prewarm_end - prewarm_start` in markers.jsonl, ADR-013) must reach the
+    protocol's `prewarm_seconds` (run.yaml). Real engines only: the fake engine computes nothing,
+    so it is `not_applicable`. Markers without both prewarm markers are `skipped`. The brief's 30 s
+    minimum stays a config-load warning (`bench.config`); this check compares with the protocol
+    the run was given."""
+    name = "prewarm"
+    family = _get(ctx.run, "engine", "family") or str(ctx.cell("engine") or "")
+    if not family:
+        return ctx.skip(
+            name, "run_yaml_unavailable", ctx.inputs.errors.get(RUN_FILE, "engine unknown")
+        )
+    if family == "fake":
+        return ctx.skip(name, "not_applicable", "the fake engine computes nothing (ADR-022)")
+    why = ctx.need_run(name, "protocol.prewarm_seconds")
+    if why is not None:
+        return ctx.skip(name, "run_yaml_unavailable", why)
+    wanted = _get(ctx.run, "protocol", "prewarm_seconds")
+    if not _is_number(wanted):
+        return ctx.skip(name, "run_yaml_unavailable", "protocol.prewarm_seconds is not a number")
+    if ctx.inputs.markers is None:
+        return ctx.skip(
+            name, "trace_unavailable", ctx.inputs.errors.get(MARKERS_FILE, "no markers")
+        )
+    stamps: dict[str, list[Any]] = {"prewarm_start": [], "prewarm_end": []}
+    for marker in ctx.inputs.markers:
+        if isinstance(marker, Mapping) and marker.get("name") in stamps:
+            stamps[marker["name"]].append(marker.get("t_ns"))
+    start, end = stamps["prewarm_start"], stamps["prewarm_end"]
+    if len(start) != 1 or len(end) != 1 or not all(_is_number(t) for t in (*start, *end)):
+        return ctx.skip(
+            name,
+            "trace_unavailable",
+            "markers.jsonl lacks exactly one prewarm_start and one prewarm_end with t_ns",
+        )
+    measured = (end[0] - start[0]) / 1e9
+    if measured < wanted:
+        return _check(
+            FAIL,
+            f"measured prewarm {measured:.3f} s is below protocol.prewarm_seconds {wanted} "
+            "(ADR-013)",
+            measured,
+        )
+    return _check(PASS, f"measured prewarm >= protocol.prewarm_seconds {wanted}", measured)
 
 
 # -- placement -------------------------------------------------------------------------------------
@@ -907,21 +957,24 @@ def evaluate_run(
       `protocol.cv_threshold`.
     - `size_bytes`: directory size (computed here if omitted).
     - `placement_threshold`: the share on the requested tier below which `placement_match` fails
-      (0 < t <= 1). None = the check is skipped with `placement_threshold_unset`. It is also the
+      (0 < t <= 1). None = run.yaml `protocol.placement_threshold` (the campaign's value, R-2);
+      still None = the check is skipped with `placement_threshold_unset`. It is also the
       `min_share` of `detect_variant` for vLLM runs when it lies in (0.5, 1].
     - `allowed_running_pct`: events must run at least this much of an interval (100, brief §4.5).
 
     Never raises on missing or malformed run files: each becomes a skipped (with a warning) or a
     failed check. Writes nothing.
     """
+    root = Path(run_dir)
+    inputs = _load(root)
+    if placement_threshold is None:  # the campaign protocol's value, recorded in run.yaml (R-2)
+        placement_threshold = _get(inputs.run, "protocol", "placement_threshold")
     if placement_threshold is not None and (
         isinstance(placement_threshold, bool)
         or not _is_number(placement_threshold)
         or not 0 < placement_threshold <= 1
     ):
         raise ValueError(f"placement_threshold must be in (0, 1], got {placement_threshold!r}")
-    root = Path(run_dir)
-    inputs = _load(root)
     ctx = _Ctx(root, inputs)
     summary = inputs.summary or {}
     if driver_exit_code is None and driver_signal is None:
@@ -940,6 +993,7 @@ def evaluate_run(
     checks["prompt_length"] = _check_prompt_length(ctx)
     checks["manifest_hash"] = _check_manifest_hash(ctx)
     checks["request_count"] = _check_request_count(ctx)
+    checks["prewarm"] = _check_prewarm(ctx)
     checks["placement_match"], variant, variant_detail = _check_placement(ctx, placement_threshold)
     checks["amx_prefill"], checks["amx_unexpected"] = _check_amx(ctx, perf, amx_busy_cycles)
     checks["amx_build"] = _check_amx_build(ctx)

@@ -49,11 +49,13 @@ from .placement import PlacementError, resolve
 from .store import (
     ManifestInfo,
     StoreError,
+    Terminated,
     campaign_dir,
     execute_cell,
     load_manifest,
     prompt_sha256,
     reserve_run,
+    terminate_on_signals,
 )
 from .topology import Topology, discover
 from .types import ResolvedPlacement
@@ -215,7 +217,26 @@ def _adapter(config: EngineConfig) -> type[Engine]:
     return engine
 
 
+#: `bench run` options that change the protocol; refused with `--protocol-from` (R-2, F5): such a
+#: run would be filed into the campaign under the campaign's cell id with another protocol, and
+#: `bench campaign` would then treat the cell as done.
+PROTOCOL_OVERRIDES = (
+    ("warmup", "--warmup"),
+    ("measured", "--measured"),
+    ("prewarm_seconds", "--prewarm-seconds"),
+)
+
+
 def _protocol(args: argparse.Namespace, engine: EngineConfig) -> Protocol:
+    if args.protocol_from:
+        given = [flag for name, flag in PROTOCOL_OVERRIDES if getattr(args, name) is not None]
+        if given:
+            raise CliError(
+                f"{', '.join(given)} cannot be combined with --protocol-from: the run would be "
+                f"filed into campaign {args.protocol_from!r} with another protocol than the "
+                "campaign's, and the campaign would count the cell as done. Drop the option(s), "
+                "or leave out --protocol-from for an ad-hoc run."
+            )
     protocol = load_campaign(args.protocol_from).protocol if args.protocol_from else Protocol()
     changes: dict[str, Any] = {}
     if args.warmup is not None:
@@ -353,14 +374,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
         if args.dry_run:
             run_id = cell.run_id(datetime.now(timezone.utc))
-            paths = dataclasses.replace(
-                RunPaths.placeholder(run_id), control_pipe=Path("<control-pipe>")
-            )
-            command = engine.dry_run(plan_for(run_id), placement, paths)
-            print(f"# {cell.cell_id}")
-            print(f"# placement {placement_config.key}: {json.dumps(placement.to_dict())}")
-            print(f"# manifest: {'synthetic' if manifest.synthetic else manifest.path}")
-            print(command.render())
+            print(dry_run_text(engine, plan_for(run_id), placement, placement_config, manifest))
             continue
 
         try:  # resolved before a run directory is reserved: a missing artifact reserves nothing
@@ -368,27 +382,96 @@ def _cmd_run(args: argparse.Namespace) -> int:
         except ArtifactError as exc:
             raise CliError(f"{cell.cell_id}: {exc}") from exc
         reservation = reserve_run(results, cell)
-        result = execute_cell(
-            plan_for(reservation.run_id),
-            engine,
-            placement_config=placement_config,
-            placement=placement,
-            topology=topology,
-            suite=suite,
-            manifest=manifest,
-            reservation=reservation,
-            campaign=args.protocol_from,
-            model_path=model_path,
-            manifest_path=manifest.path,
-        )
+        try:
+            result = execute_cell(
+                plan_for(reservation.run_id),
+                engine,
+                placement_config=placement_config,
+                placement=placement,
+                topology=topology,
+                suite=suite,
+                manifest=manifest,
+                reservation=reservation,
+                campaign=args.protocol_from,
+                model_path=model_path,
+                manifest_path=manifest.path,
+            )
+        except Terminated as exc:  # finalized invalid; the remaining shapes are not run
+            print_terminated(exc)
+            raise
         reasons = ",".join(reason["check"] for reason in result.reasons)
         suffix = f"  [{reasons}]" if reasons else ""
         print(f"{result.status}  {result.run_id}  {result.run_dir}{suffix}")
         if not result.valid:
             status = EXIT_INVALID
     if args.dry_run:
+        print(f"# {DRY_RUN_PLACEHOLDER_NOTE}")
         print("# dry run: nothing was written", file=sys.stderr)
     return status
+
+
+def print_terminated(exc: Terminated) -> None:
+    """The result line of a run that a terminating signal ended (R-2, F3)."""
+    result = exc.result
+    if result is not None:
+        reasons = ",".join(reason["check"] for reason in result.reasons)
+        print(f"{result.status}  {result.run_id}  {result.run_dir}  [{reasons}]", flush=True)
+    print(f"stopped: {exc.signal_name} received; nothing else is run", file=sys.stderr)
+
+
+# --------------------------------------------------------------------------------------------------
+# Dry runs (shared with `bench campaign --dry-run`)
+# --------------------------------------------------------------------------------------------------
+
+#: Said once per dry run (R-2, F16): these two never exist before a run starts.
+DRY_RUN_PLACEHOLDER_NOTE = (
+    "<results>/<run id> and <control-pipe> are placeholders: the run directory and the control "
+    "pipe are created when the run starts"
+)
+_BUILD_PLACEHOLDERS = ("<build:", "<vllm-image.sif>")
+
+
+def dry_run_text(
+    engine: Engine,
+    plan: CellPlan,
+    placement: ResolvedPlacement,
+    placement_config: PlacementConfig,
+    manifest: ManifestInfo,
+) -> str:
+    """What a dry run prints for one cell: the placement, the manifest, the model artifact and the
+    exact command. The model artifact and the build program are the real paths when they exist
+    (the adapter's own lookups, as a real run does); otherwise the placeholder stays and a note
+    says why. The run directory and the control pipe are always placeholders."""
+    notes: list[str] = []
+    try:
+        model_path = engine.model_path(plan)
+    except ArtifactError as exc:
+        model_path = None
+        notes.append(f"model artifact not found, placeholder kept: {exc}")
+    paths = dataclasses.replace(
+        RunPaths.placeholder(plan.run_id),
+        model_path=model_path if model_path is not None else Path("<model-artifact>"),
+        manifest_path=manifest.path if manifest.path is not None else Path("<manifest>"),
+        control_pipe=Path("<control-pipe>"),
+    )
+    command = engine.dry_run(plan, placement, paths)
+    rendered = command.render()
+    if model_path is None and not notes:
+        notes.append("model: the engine writes its own test inputs into the run directory")
+    if any(marker in rendered for marker in _BUILD_PLACEHOLDERS):
+        notes.append(
+            f"build of {plan.engine.key!r} not found in the build store, placeholder kept "
+            f"(`bench build {plan.engine.key}`)"
+        )
+    lines = [
+        f"# {plan.cell.cell_id}",
+        f"# placement {placement_config.key}: {json.dumps(placement.to_dict())}",
+        f"# manifest: {'synthetic' if manifest.synthetic else manifest.path}",
+        f"# model: {model_path if model_path is not None else '<model-artifact>'}",
+        *(f"# note: {note}" for note in notes),
+        rendered,
+    ]
+    return "\n".join(lines)
 
 
 # --------------------------------------------------------------------------------------------------
@@ -618,7 +701,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     level = configure_logging(args.log_level)
     logger.debug("log level resolved to %s for command %r", level, args.command)
     try:
-        return int(args.handler(args))
+        with terminate_on_signals():  # SIGTERM/SIGHUP finalize the run in flight (R-2, F3)
+            return int(args.handler(args))
+    except Terminated as exc:
+        logger.warning("%s: stopped by %s", args.command, exc.signal_name)
+        return exc.exit_code
     except (
         CliError,
         ConfigError,

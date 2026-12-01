@@ -349,3 +349,31 @@ def test_cell_id_and_run_id_format() -> None:
         c.Cell("vllm_hbm", "m", "q8", "p", "s", "x", 1, 1)
     fp32 = c.Cell("llamacpp", "llama-3.2-1b", "fp32", "ddr-1s", "smoke", "32x8", 32, 8)
     assert fp32.amx_expected == {"prefill": False, "decode": False}
+
+
+# --- R-2 (F2): the campaign protocol's optional placement_threshold ---
+
+
+def test_shipped_campaigns_leave_placement_threshold_unset() -> None:
+    for key in c.config_keys("campaign"):
+        protocol = c.load_campaign(key).protocol
+        assert protocol.placement_threshold is None
+        assert protocol.to_dict()["placement_threshold"] is None
+
+
+@pytest.mark.parametrize("value", [0.9, 1, None])
+def test_placement_threshold_accepts_a_share_or_null(tmp_path: Path, value) -> None:
+    root = _copy_configs(tmp_path)
+    path = c.config_path("campaign", "pilot", root)
+    _edit(path, lambda d: d["protocol"].update(placement_threshold=value))
+    protocol = c.load_campaign("pilot", root).protocol
+    assert protocol.placement_threshold == value
+
+
+@pytest.mark.parametrize("value", [0, -0.1, 1.5, True, "0.9", float("nan")])
+def test_placement_threshold_outside_0_1_is_refused(tmp_path: Path, value) -> None:
+    root = _copy_configs(tmp_path)
+    path = c.config_path("campaign", "pilot", root)
+    _edit(path, lambda d: d["protocol"].update(placement_threshold=value))
+    with pytest.raises(c.ConfigError, match="placement_threshold"):
+        c.load_campaign("pilot", root)

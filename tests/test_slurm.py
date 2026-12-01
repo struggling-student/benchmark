@@ -67,6 +67,12 @@ echo "sbatch $*" >> "$STUB_LOG"
 echo "9${RANDOM}"
 """
 
+# squeue: prints the job names in STUB_QUEUE (one per line; empty = nothing queued), logs its args.
+STUB_SQUEUE = """#!/usr/bin/env bash
+echo "squeue $*" >> "$STUB_LOG"
+[[ -z "${STUB_QUEUE:-}" ]] || printf '%s\\n' ${STUB_QUEUE}
+"""
+
 
 def topology(allowed: str = "0-7") -> str:
     """Two sockets with 4 cores each (a test fixture, not a statement about any node)."""
@@ -95,7 +101,7 @@ def env(tmp_path: Path) -> dict[str, str]:
     (venv / "activate").write_text("# fake venv\n")
     stubs = tmp_path / "stubs"
     stubs.mkdir()
-    for name, body in (("bench", STUB_BENCH), ("sbatch", STUB_SBATCH)):
+    for name, body in (("bench", STUB_BENCH), ("sbatch", STUB_SBATCH), ("squeue", STUB_SQUEUE)):
         (stubs / name).write_text(body)
         (stubs / name).chmod(0o755)
     return {
@@ -398,3 +404,92 @@ def test_submit_retry_invalid_lists_and_reruns_invalid_cells(env: dict[str, str]
         {**env, "BENCH_REPO_ROOT": str(REPO)},
     )
     assert "'--retry-invalid'" in run_cell.stdout and "--campaign-id" not in run_cell.stdout
+
+
+# --- R-2: job names, in-flight cells (F15), time limit and signal grace (F3) ---
+
+
+def test_each_job_is_named_after_its_cell(env: dict[str, str]) -> None:
+    for args, campaign_id in (
+        (("pilot",), "pilot"),
+        (("--campaign-id", "dated", "pilot"), "dated"),
+    ):
+        lines = sbatch_lines(submit(env, "--dry-run", *args))
+        names = [re.search(r"--job-name=(\S+)", ln).group(1) for ln in lines]  # type: ignore[union-attr]
+        assert names == [f"bench-{campaign_id}-{cell}" for cell, _ in CELLS]
+
+
+def test_cells_already_queued_or_running_are_not_submitted_again(env: dict[str, str]) -> None:
+    queued = f"bench-pilot-{CELLS[1][0]} bench-other-{CELLS[0][0]} unrelated-job"
+    done = submit({**env, "STUB_QUEUE": queued}, "--max-concurrent", "1", "pilot")
+    assert done.returncode == 0, done.stderr
+    calls = Path(env["STUB_LOG"]).read_text().splitlines()
+    assert any(c.startswith("squeue --me -h -t PENDING,CONFIGURING,RUNNING -o %j") for c in calls)
+    submitted = [c.split()[-1] for c in calls if c.startswith("sbatch")]
+    assert submitted == [CELLS[0][0], CELLS[2][0]]  # another campaign's job does not count
+    assert f"skipped {CELLS[1][0]}: job bench-pilot-{CELLS[1][0]}" in done.stdout
+    first_job = re.search(r"-> job (\S+)", done.stdout)
+    assert first_job is not None  # the chain links submitted jobs only
+    assert f"--dependency=afterany:{first_job.group(1)}" in [c for c in calls if "sbatch" in c][1]
+    assert "1 cell(s) already pending or running" in done.stdout
+
+
+def test_dry_run_says_which_cells_it_would_skip(env: dict[str, str]) -> None:
+    queued = f"bench-pilot-{CELLS[0][0]}"
+    done = submit({**env, "STUB_QUEUE": queued}, "--dry-run", "pilot")
+    assert done.returncode == 0, done.stderr
+    assert f"# would skip {CELLS[0][0]}: job {queued} is pending or running" in done.stdout
+    assert len(sbatch_lines(done)) == len(CELLS) - 1
+
+
+def test_dry_run_without_squeue_says_it_did_not_check(env: dict[str, str], tmp_path: Path) -> None:
+    (tmp_path / "stubs" / "squeue").unlink()
+    path = ":".join(p for p in env["PATH"].split(":") if shutil.which("squeue", path=p) is None)
+    done = submit({**env, "PATH": path}, "--dry-run", "pilot")
+    assert done.returncode == 0, done.stderr
+    assert "squeue not found" in done.stdout and len(sbatch_lines(done)) == len(CELLS)
+    assert submit({**env, "PATH": path}, "pilot").returncode == 2  # a real submission needs it
+
+
+@pytest.mark.parametrize(
+    ("limit", "warned"),
+    [
+        ("0-01:00:00", []),  # 3600 s: 300 x 1.35 = 405 fits
+        ("6", ["cell-c_ddr-2s"]),  # MM: 360 s
+        ("06:00", ["cell-c_ddr-2s"]),  # MM:SS: 360 s
+        ("00:06:45", []),  # HH:MM:SS: 405 s, not exceeded
+        ("00:06:44", ["cell-c_ddr-2s"]),  # 404 s
+        ("0-00:00:20", ["cell-b_hbm-1s", "cell-c_ddr-2s"]),  # 14.2 fits; 27 and 405 > 20
+        ("1-00", []),  # D-HH
+        ("0-00:05", ["cell-c_ddr-2s"]),  # D-HH:MM: 300 s
+    ],
+)
+def test_cells_whose_estimate_exceeds_the_time_limit_are_warned(
+    env: dict[str, str], limit: str, warned: list[str]
+) -> None:
+    config = Path(env["BENCH_CONFIG"])
+    config.write_text(config.read_text().replace('"0-01:00:00"', f'"{limit}"'))
+    done = submit(env, "--dry-run", "pilot")
+    assert done.returncode == 0, done.stderr  # a warning, never a failure
+    found = re.findall(r"warning: (\S+): estimate", done.stderr)
+    assert found == warned
+    assert len(sbatch_lines(done)) == len(CELLS)
+
+
+def test_an_unknown_estimate_or_limit_is_named_not_compared(env: dict[str, str]) -> None:
+    done = submit({**env, "STUB_CELLS": json.dumps([("cell-a_hbm-1s", "?")])}, "--dry-run", "pilot")
+    assert "cell-a_hbm-1s: no estimate" in done.stderr and done.returncode == 0
+    config = Path(env["BENCH_CONFIG"])
+    config.write_text(config.read_text().replace('"0-01:00:00"', '"UNLIMITED"'))
+    done = submit(env, "--dry-run", "pilot")
+    assert "not in a form this script parses" in done.stderr and done.returncode == 0
+
+
+def test_signal_grace_adds_a_batch_signal_only_when_set(env: dict[str, str]) -> None:
+    assert not any("--signal" in ln for ln in sbatch_lines(submit(env, "--dry-run", "pilot")))
+    append(env, 'export BENCH_SLURM_SIGNAL_GRACE="120"\n')
+    lines = sbatch_lines(submit(env, "--dry-run", "pilot"))
+    assert lines and all("--signal=B:TERM@120" in ln for ln in lines)
+    append(env, 'export BENCH_SLURM_SIGNAL_GRACE="2m"\n')
+    done = submit(env, "--dry-run", "pilot")
+    assert done.returncode == 2 and "BENCH_SLURM_SIGNAL_GRACE" in done.stderr

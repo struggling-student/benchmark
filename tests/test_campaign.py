@@ -694,3 +694,42 @@ def test_topology_fixtures_resolve_by_name_or_path() -> None:
         == discover(FIXTURES / "topology" / "quadrant-flat").sockets
     )
     assert campaign.resolve_topology(None) is None
+
+
+# --- R-2 (F16): the dry run resolves what exists, and says what does not --------------------------
+
+
+def test_dry_run_resolves_the_build_and_the_model_when_they_exist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from test_native_engines import _store_build, _store_model
+
+    from bench.config import load_engine
+
+    monkeypatch.setenv("BENCH_BUILD_ROOT", str(tmp_path / "builds"))
+    monkeypatch.setenv("BENCH_MODEL_ROOT", str(tmp_path / "models"))
+    cell = "llamacpp_llama-3.2-1b_q8_hbm-1s_smoke-32x8"
+    other = "llamacpp_llama-3.1-8b_q8_ddr-1s_decode-128x128"
+    args = ["campaign", "pilot", "--topology", "quadrant-flat", "--dry-run"]
+    args += ["--results-root", str(tmp_path / "r"), "--only", cell, other]
+
+    assert main(args) == 0
+    out = capsys.readouterr().out
+    assert out.count("# note: model artifact not found, placeholder kept") == 2
+    assert out.count("# note: build of 'llamacpp' not found in the build store") == 2
+    assert "<build:llamacpp/" in out and "--model '<model-artifact>'" in out
+
+    builds = _store_build(load_engine("llamacpp"), ["llamacpp_driver"])
+    model = _store_model("llamacpp", "q8", "m.gguf")
+    assert main(args) == 0
+    out = capsys.readouterr().out
+    block = out.split(f"# {cell}\n", 1)[1].split(f"# {other}\n", 1)[0]
+    assert str(builds / "bin" / "llamacpp_driver") in block and "<build:" not in block
+    assert f"# model: {model}" in block and f"--model {model}" in block
+    assert "# note:" not in block
+    rest = out.split(f"# {other}\n", 1)[1]  # the 8B model is still not prepared
+    assert "# note: model artifact not found" in rest and "--model '<model-artifact>'" in rest
+    assert "<build:" not in rest and "# note: build" not in rest
+    # said once: the run directory and the control pipe never exist before a run
+    assert out.count("are placeholders: the run directory and the control pipe") == 1
+    assert "'<results>/" in out and "<control-pipe>" in out

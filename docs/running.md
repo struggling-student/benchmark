@@ -29,7 +29,7 @@ Other options:
 | Option | Meaning |
 | --- | --- |
 | `--protocol-from CAMPAIGN` | take the protocol (W, R, prewarm, perf cycle, CV threshold) from this campaign, and file the run under that campaign's directory |
-| `--warmup N`, `--measured N`, `--prewarm-seconds S` | override W, R or the prewarm. The defaults are W = 1, R = 6, prewarm 30 s (`bench.config.Protocol`, ADR-013, ADR-016). |
+| `--warmup N`, `--measured N`, `--prewarm-seconds S` | override W, R or the prewarm of an ad-hoc run. The defaults are W = 1, R = 6, prewarm 30 s (`bench.config.Protocol`, ADR-013, ADR-016). Refused (exit 2) together with `--protocol-from`: such a run would be filed into the campaign with another protocol, and `bench campaign` would count the cell as done. |
 | `--results-root DIR` | parent of the campaign directory. Default: `results/_local` in the checkout. |
 | `--manifest PATH` | use this token-ID manifest instead of the suite's |
 | `--dry-run` | print the exact command and write nothing |
@@ -37,6 +37,13 @@ Other options:
 
 Without `--protocol-from`, a run is filed under the campaign directory `adhoc` (an empty `campaign` column in
 `index.csv`, ADR-022). `adhoc` cannot be used as a campaign id.
+
+**SIGTERM and SIGHUP** (a Slurm time limit, `scancel`, a closed terminal) end a run the way Ctrl-C does: the driver and
+every process it started are killed, the monitors stop, and the run is written `invalid` with the `harness` reason
+`terminated: SIGTERM` (or `SIGHUP`), with its `summary.json` and its `index.csv` row. Then `bench` exits with 128 + the
+signal number (143 for SIGTERM) and runs nothing else: no further shape, no further campaign cell. A signal that arrives
+while a run is being written is held until the run is complete. Seen locally with the fake engine; not verified under
+Slurm.
 
 ### 1.1 With the fake engine
 
@@ -71,9 +78,12 @@ with `bench campaign --topology` (section 3) to see an HBM placement on a fixtur
 
 ### 1.2 Dry run
 
-`--dry-run` prints, for each cell, the cell id, the resolved placement as JSON, the manifest and the exact command, and
-writes nothing. The driver paths are placeholders such as `<model-artifact>` until the build and model stores hold real
-artifacts.
+`--dry-run` prints, for each cell, the cell id, the resolved placement as JSON, the manifest, the model artifact and the
+exact command, and writes nothing. The build program and the model artifact are the real paths when the build and model
+stores hold them (the adapter's own lookups, as a real run does). Otherwise they stay placeholders (`<build:...>`,
+`<vllm-image.sif>`, `<model-artifact>`) and a `# note:` line says what is missing. The run directory
+(`<results>/<run id>`) and the control pipe (`<control-pipe>`) are always placeholders, because they are created when
+a run starts; the last line of the dry run says so.
 
 ```bash
 bench run --engine fake --model llama-3.2-1b --checkpoint fp32 --placement ddr-1s \
@@ -86,6 +96,8 @@ Seen, abridged:
 # fake_llama-3.2-1b_fp32_ddr-1s_smoke-32x8
 # placement ddr-1s: {"treatment": "ddr-1s", "tier": "ddr", "sockets": 1, "policy": "membind", "ranks": [...], "notes": []}
 # manifest: <checkout>/configs/workloads/manifests/natural-v1/6b9e4e7f....json
+# model: <model-artifact>
+# note: model: the engine writes its own test inputs into the run directory
 cd <checkout> && env PYTHONPATH=<checkout>/src <python> -m bench.engines.fake_driver --run-id ... --model '<model-artifact>' ...
 ```
 
@@ -184,8 +196,8 @@ bench campaign pilot --list-cells --topology quadrant-flat
 
 Seen: eight lines such as `llamacpp_llama-3.2-1b_q8_hbm-1s_smoke-32x8<TAB>54`.
 
-The engines in these commands are real engines, so a dry run shows their exact command with `<build:...>` and
-`<model-artifact>` placeholders. A non-dry campaign run on a laptop needs the builds and the models, and an HBM
+The engines in these commands are real engines, so a dry run shows their exact command with the real build and model
+paths where they exist, and `<build:...>` or `<model-artifact>` placeholders with a `# note:` line where they do not. A non-dry campaign run on a laptop needs the builds and the models, and an HBM
 placement cannot resolve on a laptop. Use the fake engine with `bench run` for a local end-to-end run.
 
 ### 3.2 What a run writes
@@ -212,13 +224,15 @@ Nothing is deleted or overwritten (rule 4). The state of a campaign is its `inde
 | a cell has a `valid` row | not run again. Prints `resume  <cell>  already valid in index.csv`. |
 | a cell's latest row is `invalid` | not run, exit code 1. Prints that `--retry-invalid` runs it again. With `--retry-invalid` it runs under a new run id, and the old run directory and row stay. |
 | a `skipped` row | does not block the cell if this machine can run it |
-| a run directory with a run-id name and no `summary.json` | a killed job, or one still running on another node. It is reported on stderr and never reused or removed. The cell gets a new run id. |
+| a run directory with a run-id name and no `summary.json` | a job killed without a chance to finalize (SIGKILL), or one still running on another node. It is reported on stderr and never reused or removed. The cell gets a new run id. |
 
 The runner cannot know that a cell is still running in another job. Do not start a second `bench campaign` for the same
 campaign directory while jobs of it are queued or running.
 
 Resubmitting after a killed job: the next invocation lists the cells that are not valid, so it continues where the
-campaign stopped. A job that hits its time limit loses at most the cell in flight.
+campaign stopped. A job that gets SIGTERM (time limit, `scancel`) writes the cell in flight `invalid` (`terminated:
+SIGTERM`) and stops; `--retry-invalid` runs that cell again. Only a SIGKILL before the run is written (Slurm's KillWait
+after the SIGTERM, value not verified) loses the cell in flight; see `BENCH_SLURM_SIGNAL_GRACE` in section 4.
 
 ## 4. On Slurm
 
@@ -252,7 +266,13 @@ environment only: `export HF_TOKEN=...` in the session that runs `bench prepare`
 | `BENCH_SLURM_PARTITION`, `BENCH_SLURM_ACCOUNT`, `BENCH_SLURM_TIME_LIMIT`, `BENCH_SLURM_CPUS_PER_TASK` | yes | passed to `sbatch` |
 | `BENCH_SLURM_QOS`, `BENCH_SLURM_NODELIST` | no | passed to `sbatch` when set |
 | `BENCH_SLURM_MAX_CONCURRENT` | no | at most this many cells at once (below) |
+| `BENCH_SLURM_SIGNAL_GRACE` | no | seconds: adds `--signal=B:TERM@<seconds>`, so `bench` gets SIGTERM that long before the time limit and writes the cell in flight `invalid` instead of losing it. No default; a useful value depends on the site's KillWait, which is not verified. |
 | `BENCH_LOG_LEVEL` | no | `DEBUG`, `INFO` (default), `WARNING`, `ERROR`, `CRITICAL` |
+
+`run.yaml` records the **values** of only those `BENCH_*` variables that describe the run itself: `BENCH_LOG_LEVEL`,
+`BENCH_VLLM_MEMORY_NODES`, `BENCH_VLLM_IMAGE_CPU_WORKER`, `BENCH_TEST_ALLOWED_CPUS` and `BENCH_FAKE_*`. Every other
+`BENCH_*` variable, which includes every variable of this env file except `BENCH_LOG_LEVEL`, is recorded by name only,
+in `environment.redacted`, because campaigns are committed (brief §7, CLAUDE.md rule 5).
 
 ### 4.2 Submit a campaign
 
@@ -270,7 +290,7 @@ Always do the dry run first. Seen on a laptop with an env file of example values
 
 ```
 # would first record the skipped cells: bench campaign pilot --results-root <results root> --campaign-id 2026-12-example-pilot --topology quadrant-flat --record-skips
-sbatch --parsable --job-name=bench-pilot-0 --partition=<partition> --account=<account> --time=<time limit> --nodes=1 --ntasks=1 --cpus-per-task=<cpus> --exclusive --output=<log dir>/%x-%j.out --export=ALL,BENCH_CONFIG=<env file>,BENCH_REPO_ROOT=<checkout> <checkout>/slurm/run-cell.sbatch pilot llamacpp_llama-3.2-1b_q8_hbm-1s_smoke-32x8 2026-12-example-pilot # est 54s
+sbatch --parsable --job-name=bench-2026-12-example-pilot-llamacpp_llama-3.2-1b_q8_hbm-1s_smoke-32x8 --partition=<partition> --account=<account> --time=<time limit> --nodes=1 --ntasks=1 --cpus-per-task=<cpus> --exclusive --output=<log dir>/%x-%j.out --export=ALL,BENCH_CONFIG=<env file>,BENCH_REPO_ROOT=<checkout> <checkout>/slurm/run-cell.sbatch pilot llamacpp_llama-3.2-1b_q8_hbm-1s_smoke-32x8 2026-12-example-pilot # est 54s
 ...
 8 cell(s) listed (dry run, nothing submitted)
 ```
@@ -286,10 +306,16 @@ Why the order and the cap matter: on this cluster a QOS capped the nodes a user 
 order decided what ran. That is a prior observation from 2026-09, not verified now. The value of the cap is a setting of
 your env file, never a constant in the scripts.
 
-Resubmitting continues a campaign, because only cells that are not valid are listed. Two warnings:
+Resubmitting continues a campaign, because only cells that are not valid are listed, and cells whose job is still
+pending or running are not submitted again: each job is named `bench-<campaign id>-<cell id>`, and a cell whose name
+`squeue --me -h -t PENDING,CONFIGURING,RUNNING -o %j` prints is skipped (`--dry-run` prints `# would skip <cell>: ...`).
+A real submission stops when `squeue` is missing or fails. Not verified on the cluster: that `--me` is supported and
+that `%j` prints the full name (the longest name is 6 characters + the campaign id + 56, the longest shipped cell id).
+Each cell whose estimate × 1.35 (the ±35 % of ADR-024) exceeds `BENCH_SLURM_TIME_LIMIT` gets a warning on stderr (never
+a failure); the limit is read in Slurm's forms `MM`, `MM:SS`, `HH:MM:SS`, `D-HH`, `D-HH:MM`, `D-HH:MM:SS`. Also:
 
-- Do not resubmit while jobs of the campaign are queued or running: a cell that has no result yet is still listed, and a
-  second job would run it again.
+- `bench campaign` itself (outside `submit-campaign.sh`) still cannot see jobs: do not start a second `bench campaign`
+  for the same campaign directory by hand while jobs of it are queued or running.
 - `submit-campaign.sh --retry-invalid` also submits the cells whose latest run is invalid; each job runs its cell
   again under a new run id, and the old run stays. Without it, invalid cells are not resubmitted.
 
