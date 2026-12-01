@@ -77,7 +77,7 @@ Verdicts: **keep** = move as is. **adapt** = new path plus changes. **delete** =
 | `scripts/submit_cresco8.sh` | sbatch wrapper with hard-coded repo, logs, partition, node | delete | none (replaced by `slurm/run-cell.sbatch` + env file) | Environment-variable lessons (lines 56-98) move to `docs/engines/*.md`. §8. — done (WP-1.0) |
 | `scripts/submit_cresco8_bf16_campaign.sh` | 10 workloads x 4 profiles sbatch loop | delete | none (replaced by `bench campaign`) | Old campaign script (brief §8 removal list). Submission-order lesson (lines 38-41) to docs. — done (WP-1.0) |
 | `scripts/run_cresco8_bf16_flat_campaign.sh` | resumable serial campaign on one node via tmux+ssh (260 lines) | delete | none (idea: resumable skip-completed = `completed_cell`, lines 69-83) | Old campaign script. The ISA attestation block (122-162) is worth re-implementing in `bench check`. — done (WP-1.0) |
-| `slurm/benchmark.sbatch` | job script with ISA masking + attestation, then `run_benchmark.sh` | adapt | `slurm/run-cell.sbatch` | Hard-coded `/lpor1/...` paths (32, 59); `awk` parse of YAML (33-34). §8. — done (WP-6.2: replaced by `slurm/run-cell.sbatch`; removed. The ISA masking and attestation blocks are not carried over: ISA control and its proof belong to the builds and the PMU attestation (brief §2.3, §4.5), not to the job script) |
+| `slurm/benchmark.sbatch` | job script with ISA masking + attestation, then `run_benchmark.sh` | adapt | `slurm/run-cell.sbatch` | Hard-coded `<redacted: cluster value; see the git-ignored env file>` paths (32, 59); `awk` parse of YAML (33-34). §8. — done (WP-6.2: replaced by `slurm/run-cell.sbatch`; removed. The ISA masking and attestation blocks are not carried over: ISA control and its proof belong to the builds and the PMU attestation (brief §2.3, §4.5), not to the job script) |
 | `src/llm_bench/__init__.py` | `__version__` from `sapienza-llm-bench` | adapt | `src/bench/__init__.py` | Distribution name change. — renamed to src/bench (WP-1.0) — done (WP-1.2: distribution name `bench`) |
 | `src/llm_bench/api_client.py` | async OpenAI streaming text client | adapt (heavily) | `drivers/vllm_driver.py` (+ `src/bench/engines/vllm.py`) | Not token-ID, not per-token, not batch 1. §5. — renamed to src/bench (WP-1.0) — done (WP-1.2: removed) — replacement done (WP-3.3: `drivers/vllm_driver.py`, token-id prompts, one stamp per stream item, `--vllm-mode server` cross-check) |
 | `src/llm_bench/backends.py` | `VllmAdapter`, `LlamaCppAdapter` command builders + validators | adapt | `src/bench/engines/{base,vllm,llamacpp}.py` | §7. — renamed to src/bench (WP-1.0) — done (WP-1.2: removed) — vLLM part done (WP-3.3: `src/bench/engines/vllm.py`) |
@@ -123,28 +123,28 @@ They must not be re-invented later. In the new tree they live only in the git-ig
 
 | file:line | value |
 |---|---|
-| `scripts/submit_cresco8.sh:12` | `REPO=/afs/enea.it/por/user/crainic/dev/benchmark` |
+| `scripts/submit_cresco8.sh:12` | `REPO=<redacted: cluster value; see the git-ignored env file>` |
 | `scripts/submit_cresco8.sh:13` | `CONFIG=${REPO}/configs/cluster/cresco8.env` |
-| `scripts/submit_cresco8.sh:14` | `LOGS=/lpor1/store_0/usr/crainic/slurm-logs` |
-| `scripts/submit_cresco8.sh:20` | `PARTITION=cresco8_hbm_dbg` |
-| `scripts/submit_cresco8.sh:21` | `NODELIST=cresco8-hbm15` |
+| `scripts/submit_cresco8.sh:14` | `LOGS=<redacted: cluster value; see the git-ignored env file>` |
+| `scripts/submit_cresco8.sh:20` | `PARTITION=<redacted: cluster value; see the git-ignored env file>` |
+| `scripts/submit_cresco8.sh:21` | `NODELIST=<redacted: cluster value; see the git-ignored env file>` |
 | `scripts/submit_cresco8.sh:22` | `TIME_LIMIT=01:00:00` |
 | `scripts/submit_cresco8.sh:27` | `CPUS_PER_TASK=112` |
-| `scripts/submit_cresco8.sh:114` | `--account=enea` |
+| `scripts/submit_cresco8.sh:114` | `--account=<redacted: cluster value; see the git-ignored env file>` |
 | `scripts/submit_cresco8.sh:115-116` | `--nodelist`, `--nodes=1 --ntasks=1 --cpus-per-task --exclusive` |
-| `scripts/submit_cresco8.sh:9-10` (comment) | partitions: `cresco8_hbm_dbg` holds `cresco8-hbm[15-16]` (1 h); `cresco8_hbm` holds `cresco8-hbm[01-14]` (1 day) |
+| `scripts/submit_cresco8.sh:9-10` (comment) | partitions: `<redacted: cluster value; see the git-ignored env file>` holds `<redacted: cluster value; see the git-ignored env file>` (1 h); `<redacted: cluster value; see the git-ignored env file>` holds `<redacted: cluster value; see the git-ignored env file>` (1 day) |
 | `scripts/submit_cresco8.sh:23-26` (comment) | Slurm gives 1 CPU unless `--cpus-per-task`; `--exclusive` does not change it |
-| `scripts/submit_cresco8_bf16_campaign.sh:11-16` | `REPO` (same AFS path), `CAMPAIGN=/lpor1/store_0/usr/crainic/results/bf16-xbackend`, `PARTITION=cresco8_hbm`, `NODELIST="cresco8-hbm[01-13]"`; comment "hbm14 has been DOWN since 2026-09-10; hbm[15-16] are the one-hour debug pair" |
+| `scripts/submit_cresco8_bf16_campaign.sh:11-16` | `REPO` (same AFS path), `CAMPAIGN=<redacted: cluster value; see the git-ignored env file>`, `PARTITION=<redacted: cluster value; see the git-ignored env file>`, `NODELIST="<redacted: cluster value; see the git-ignored env file>"`; comment "<redacted: cluster value; see the git-ignored env file> has been DOWN since 2026-09-10; <redacted: cluster value; see the git-ignored env file> are the one-hour debug pair" |
 | `scripts/submit_cresco8_bf16_campaign.sh:38-53` | QOS caps this user at 5 nodes; walltimes 06:00:00 to 23:00:00 per workload; shortest-first order |
 | `scripts/run_cresco8_bf16_flat_campaign.sh:10` | `configs/cluster/cresco8.env` |
 | `scripts/run_cresco8_bf16_flat_campaign.sh:19-23` | required env: `BF16_FLAT_STAGE_REPO`, `BF16_FLAT_CAMPAIGN`, `BF16_FLAT_LOG_ROOT`, `BF16_FLAT_NODE`, `BF16_FLAT_ISA_SHIM` |
-| `scripts/run_cresco8_bf16_flat_campaign.sh:31,235-256` | tmux session `llm-bf16-flat`; `ssh <node>`; rsync staging; comment "x001 -> hbm14", AFS-token reliance (252-254) |
-| `slurm/benchmark.sbatch:32` | `ISA_SHIM=/lpor1/store_0/usr/crainic/isa-shim` |
-| `slurm/benchmark.sbatch:59` | `ATTEST=${LLM_BENCH_ISA_ATTESTATION:-/lpor1/store_0/usr/crainic/slurm-logs/isa-<jobid>.txt}` |
+| `scripts/run_cresco8_bf16_flat_campaign.sh:31,235-256` | tmux session `llm-bf16-flat`; `ssh <node>`; rsync staging; comment "x001 -> <redacted: cluster value; see the git-ignored env file>", AFS-token reliance (252-254) |
+| `slurm/benchmark.sbatch:32` | `ISA_SHIM=<redacted: cluster value; see the git-ignored env file>` |
+| `slurm/benchmark.sbatch:59` | `ATTEST=${LLM_BENCH_ISA_ATTESTATION:-<redacted: cluster value; see the git-ignored env file>}` |
 | `slurm/benchmark.sbatch:17-22` | env inputs `BENCH_CONFIG`, `MODEL_CONFIG`, `WORKLOAD_CONFIG`, `PROFILE_CONFIG`, `BENCH_PROVIDER`, `MODEL_VARIANT`, `BENCH_REPO_ROOT` |
-| `configs/profiles/llamacpp_cpu_*_hbm_cache.yaml:22` (comment) | "Measured on cresco8-hbm[01-16]" |
-| `docs/investigations/llamacpp-placement-instability.md:46-47,242-249` | `/lpor1/store_0/usr/crainic/{isa-probe,images,artifacts,results,slurm-logs}`, container `llamacpp-full-b-df03399b.sif`, jobs 5026480/5026483/5026753-5026776, node `hbm01` |
-| `docs/03:44-48,73`, `docs/05:69-71` | `cresco8-hbm15` (cache), `cresco8-hbm14` (flat), `BF16_FLAT_*` |
+| `configs/profiles/llamacpp_cpu_*_hbm_cache.yaml:22` (comment) | "Measured on <redacted: cluster value; see the git-ignored env file>" |
+| `docs/investigations/llamacpp-placement-instability.md:46-47,242-249` | `<redacted: cluster value; see the git-ignored env file>`, container `<redacted: cluster value; see the git-ignored env file>`, jobs 5026480/5026483/5026753-5026776, node `<redacted: cluster value; see the git-ignored env file>` |
+| `docs/03:44-48,73`, `docs/05:69-71` | `<redacted: cluster value; see the git-ignored env file>` (cache), `<redacted: cluster value; see the git-ignored env file>` (flat), `BF16_FLAT_*` |
 
 Generic `slurm/benchmark.sbatch` has **no** `#SBATCH` directives (the sbatch options are passed by the submit scripts, and `sapienza.example.env` says "Slurm values are deliberately blank", lines 53-58). `SLURM_PARTITION/ACCOUNT/QOS/GPU_REQUEST/TIME_LIMIT` in the env example are never read by any script (`git grep SLURM_PARTITION` finds only the example and docs).
 
@@ -343,6 +343,7 @@ Edits outside the owned list: `tests/test_cli.py`, `tests/test_config.py`, `test
 | WP-3.2 | — | `tests/drivers/test_llamacpp_driver.py` | driver and build tests on synthetic GGUFs; skipped without cmake, a C++ compiler, `gguf`/`numpy` or a llama.cpp tree |
 | WP-5.1 | — | `src/bench/metrics.py`, `tests/test_metrics.py`, `tests/golden/` (`make_fixtures.py`, `README.md`, `requests_r5/`, `special/`, `phases_2s/`) | metrics from the trace and the sliced series (§8; ADR-037); fixtures are hand-made, expected values computed by hand in the READMEs |
 | ADR-034 amendment | — | `tests/test_control_pipe_bye.py` | driver contract 1.1: `bye` after `done n` (`ControlPipe`, `drivers/common/bench.c`, `drivers/vllm_driver.py`, `src/bench/engines/fake_driver.py`); no file removed |
+| R-4 | `tests/test_topology.py::test_no_node_literals_in_source` (parametrized over `topology.py`, `placement.py`) | same test, no parameter | widened to every `src/bench/**/*.py` and `slurm/*.py`, with an explicit allowlist (review F20) |
 | F-1 | `store._by_group_null_notes`, mean × n derivation in `store._amx_busy_cycles` | removed / replaced | `bench.metrics` names empty `metrics_by_perf_group` Stats and exposes `MetricsResult.amx_busy_cycles` (exact sums); placement/RAPL/process text warnings carry `[fields]` |
 | WP-6.1 | — | `src/bench/campaign.py`, `tests/test_campaign.py`, `tests/fixtures/campaign/fake.yaml` | `bench campaign`: ordered, resumable campaign runner, idle baseline per node, `campaign.yaml`, skipped rows (ADR-039) |
 | WP-7.2 | — | `tools/check_docs.py`, `tests/test_docs.py`, `tests/fixtures/docs/` | docs link, path, CLI and reference checker (PLAN Phase 7); the fixtures are a small repository for its tests, not documentation |
