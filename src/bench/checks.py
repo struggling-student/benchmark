@@ -634,13 +634,21 @@ def _check_amx(
     if not watched:
         return prefill, _check(PASS, "AMX is expected in every phase; nothing to report")
     known = {p: _amx_cycles(amx, p) for p in watched}
+    decode_note, below = _decode_outside_prefill(amx, known)
     measured = {p: c for p, c in known.items() if c is not None}
     if not measured:
+        if below:
+            why = (
+                "decode has no perf interval that does not overlap prefill (the decode window "
+                "lies inside intervals it shares with prefill; review F6)"
+            )
+            return prefill, ctx.skip("amx_unexpected", "window_below_resolution", why)
         code, why = _amx_unknown_reason(perf, watched)
         return prefill, ctx.skip("amx_unexpected", code, why)
     busy = {p: c for p, c in measured.items() if c > 0}
     unknown = [p for p in watched if p not in measured]
     note = f" (not measured: {', '.join(unknown)})" if unknown else ""
+    note += decode_note
     if busy:
         message = f"AMX busy where it is not expected (ADR-012): {busy}{note}"
         ctx.warnings.append(
@@ -648,6 +656,36 @@ def _check_amx(
         )
         return prefill, _check(WARN, message, measured)
     return prefill, _check(PASS, f"AMX idle in {', '.join(measured)}{note}", measured)
+
+
+def _decode_outside_prefill(
+    amx: Mapping[str, Any] | None, known: dict[str, float | None]
+) -> tuple[str, bool]:
+    """Decode AMX counted only from intervals that do not overlap prefill (review F6).
+
+    A perf interval that straddles `first_token` is split between prefill and decode by time, so
+    AMX spent in prefill leaks into decode. When `amx` carries `decode_outside_prefill`
+    (`bench.metrics`), it replaces `known["decode"]`. Returns the text for the check's detail and
+    whether decode had no such interval at all."""
+    if "decode" not in known or not isinstance(amx, Mapping) or "decode_outside_prefill" not in amx:
+        if "decode" in known and known["decode"] is not None:
+            return (
+                "; decode includes perf intervals shared with prefill, prorated by time "
+                "(no decode_outside_prefill given)",
+                False,
+            )
+        return "", False
+    all_intervals = known["decode"]
+    known["decode"] = _amx_cycles(amx, "decode_outside_prefill")
+    if known["decode"] is None:
+        if all_intervals is None:
+            return "", False
+        return "; decode has no perf interval that does not overlap prefill", True
+    return (
+        "; decode counts only perf intervals that do not overlap prefill "
+        f"(with the shared intervals, prorated by time: {all_intervals})",
+        False,
+    )
 
 
 def _check_multiplexing(
