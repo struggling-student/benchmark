@@ -443,7 +443,8 @@ def detect_variant(
     - `per_process`: entries shaped like `placement.json` `measured.<moment>.per_process[]`
       (WP-4.3): `role`, `rank` (int or null), `bytes_by_node` (node -> bytes; string keys
       accepted). The `main` process (the driver, where vLLM's worker code does not run) is left
-      out. A process with `rank: null` counts for the only rank of a one-rank placement and is
+      out, and so is a process with `scored: false` (a helper: the monitor found the workers).
+      A process with `rank: null` counts for the only rank of a one-rank placement and is
       left out (and named) otherwise.
     - `min_share`: the share of a rank's bytes that must lie on one signature's nodes, in
       (0.5, 1]. There is no default: no threshold has been calibrated (V-VLLM-9 measures the
@@ -469,6 +470,9 @@ def detect_variant(
         pid = process.get("pid")
         if process.get("role") == "main":
             reasons.append(f"pid {pid}: the main (driver) process is not a worker; left out")
+            continue
+        if process.get("scored") is False:  # the monitor found the workers and this is not one
+            reasons.append(f"pid {pid}: not a worker process (not scored by the monitor); left out")
             continue
         by_node = _bytes_by_node(process)
         if by_node is None:

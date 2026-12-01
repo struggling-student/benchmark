@@ -7,6 +7,15 @@ llama.cpp first-touches its weights onto one socket). This monitor measures the 
 workers) and stores the raw text plus the aggregates a check needs (brief §4.4, §4.6; format:
 `docs/results-format.md` §7.8).
 
+**Which processes are scored.** The totals (`bytes_total`, by node, tier and socket) are over every
+process of the tree. The shares (`share_on_requested_nodes`, `share_on_requested_tier` and the bytes
+behind them) are over the *scored* processes: the engine's workers. An engine declares the process
+names of its workers (`worker_comms`, prefixes of `/proc/<pid>/comm`; vLLM's are `VLLM::Worker...`).
+A process that is not a worker (vLLM's frontend and EngineCore float over all CPUs and hold a couple
+of GB wherever they happen to run) is listed with `scored: false`. With no declared names every
+process is scored (llama.cpp and TinyLlama.c run as one process). When names are declared and none
+is found, every process is scored and the warning `placement_workers_not_found` says so (ADR-042).
+
 Moments (see ADR-034):
 
 - `after_load`: the first `on_ready`. The driver writes `ready 0` after load and prewarm
@@ -509,6 +518,8 @@ class PlacementMonitor:
     the run directory of the engine's own placement report (TinyLlama.c verifies its page placement,
     brief §6.2); `expect_engine_report=True` makes a missing report a warning. `wrapper_argv` is the
     `numactl`/`taskset` prefix of the run, copied into `placement.json` (`requested`).
+    `worker_comms` are prefixes of the `comm` of the engine's worker processes; the shares are taken
+    over those processes only (none declared: every process).
     """
 
     name = "placement"
@@ -523,8 +534,10 @@ class PlacementMonitor:
         engine_report_paths: Sequence[str] = DEFAULT_ENGINE_REPORTS,
         expect_engine_report: bool = False,
         wrapper_argv: Sequence[str] | None = None,
+        worker_comms: Sequence[str] = (),
     ) -> None:
         self.proc_root = Path(proc_root)
+        self.worker_comms = tuple(worker_comms)
         self._numastat = numastat if numastat is not None else _default_numastat
         self._clock = clock
         self._page_size = page_size
@@ -903,6 +916,23 @@ class PlacementMonitor:
             return None
         return min(candidates, key=lambda m: (order.get(m.source, 9), m.index))
 
+    def _scored(self, readable: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], str]:
+        """The processes the shares are taken over, and the scope: `all_processes` (no worker names
+        declared, or none of them found: then a warning) or `workers`."""
+        if not self.worker_comms:
+            return readable, "all_processes"
+        workers = [p for p in readable if (p["comm"] or "").startswith(self.worker_comms)]
+        if workers:
+            return workers, "workers"
+        self._warn_once(
+            "placement_workers_not_found",
+            "no process whose name starts with "
+            + " or ".join(repr(name) for name in self.worker_comms)
+            + ": the shares are over every process, helpers included",
+            ["measured"],
+        )
+        return readable, "all_processes"
+
     def _measured_block(self, ctx: MonitorContext, moment: _Moment | None) -> dict[str, Any] | None:
         if moment is None:
             return None
@@ -915,12 +945,15 @@ class PlacementMonitor:
             for node, size in process["bytes_by_node"].items():
                 by_node[node] = by_node.get(node, 0) + size
         total = sum(by_node.values())
-        # total vs the request: each process against its own rank's nodes (union when unknown)
-        on_requested = sum(p["comparison"]["bytes_on_requested_nodes"] for p in readable)
-        on_tier_values = [p["comparison"]["bytes_on_requested_tier"] for p in readable]
+        scored, scope = self._scored(readable)
+        scored_ids = {id(p) for p in scored}
+        scored_total = sum(sum(p["bytes_by_node"].values()) for p in scored)
+        # shares vs the request: each scored process against its own rank's nodes (union if unknown)
+        on_requested = sum(p["comparison"]["bytes_on_requested_nodes"] for p in scored)
+        on_tier_values = [p["comparison"]["bytes_on_requested_tier"] for p in scored]
         on_tier = None if any(v is None for v in on_tier_values) else sum(on_tier_values)
         others: dict[int, int] = {}
-        for process in readable:
+        for process in scored:
             requested = set(process["requested_mem_nodes"])
             for node, size in process["bytes_by_node"].items():
                 if node not in requested:
@@ -941,11 +974,13 @@ class PlacementMonitor:
                 "mem_nodes": list(ctx.placement.mem_nodes),
                 "policy": ctx.placement.policy,
             },
+            "scope": scope,
+            "bytes_scored": scored_total,
             "bytes_on_requested_nodes": on_requested,
-            "share_on_requested_nodes": (on_requested / total) if total else None,
+            "share_on_requested_nodes": (on_requested / scored_total) if scored_total else None,
             "bytes_on_requested_tier": on_tier,
-            "share_on_requested_tier": (on_tier / total)
-            if (total and on_tier is not None)
+            "share_on_requested_tier": (on_tier / scored_total)
+            if (scored_total and on_tier is not None)
             else None,
             "bytes_on_other_nodes_by_tier": aggregate_by_tier(others, ctx.topology),
             "per_process": [
@@ -954,6 +989,7 @@ class PlacementMonitor:
                     "role": p["role"],
                     "rank": p["rank"],
                     "comm": p["comm"],
+                    "scored": id(p) in scored_ids,
                     "basis": p["basis"],
                     "requested_mem_nodes": p["requested_mem_nodes"],
                     "bytes_by_node": dict(sorted(p["bytes_by_node"].items())),

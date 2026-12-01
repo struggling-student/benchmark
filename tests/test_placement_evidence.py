@@ -439,6 +439,86 @@ def test_monitor_vllm_parent_and_two_workers(tmp_path: Path) -> None:
     assert block["bytes_total"] == sum(p["bytes_total"] for p in block["per_process"])
 
 
+def _proc(
+    root: Path, pid: int, ppid: int, comm: str, cpus: str, node_pages: dict[int, int]
+) -> None:
+    """One process of a hand-made /proc tree: `node_pages` is pages per NUMA node (4 KiB)."""
+    directory = root / str(pid)
+    directory.mkdir(parents=True)
+    (directory / "comm").write_text(comm + "\n")
+    (directory / "stat").write_text(
+        f"{pid} ({comm}) S {ppid} {pid} {pid} 0 -1 4194560 1000 0 0 0 10 5 0 0 20 0 8 0 100 "
+        "1000000 1000 18446744073709551615\n"
+    )
+    (directory / "status").write_text(
+        f"Name:\t{comm}\nState:\tS (sleeping)\nPid:\t{pid}\nPPid:\t{ppid}\n"
+        f"Cpus_allowed_list:\t{cpus}\n"
+    )
+    counts = " ".join(f"N{n}={pages}" for n, pages in sorted(node_pages.items()))
+    total = sum(node_pages.values())
+    (directory / "numa_maps").write_text(
+        f"7f2a14000000 default anon={total} dirty={total} {counts} kernelpagesize_kB=4\n"
+    )
+
+
+def _vllm_like_tree(root: Path) -> None:
+    """The failing 1B q8 run, scaled: a placed worker with 95% of its memory on the requested HBM
+    node, and two helpers that float over every CPU and hold memory on another socket's DDR."""
+    _proc(root, 10, 1, "python3", "0-7", {1: 250_000})  # the driver / frontend (DDR of socket 1)
+    _proc(root, 11, 10, "VLLM::Worker_TP0", "0", {0: 15_000, 1: 50_000, 2: 1_200_000})
+    _proc(root, 12, 10, "VLLM::EngineCor", "0-7", {1: 200_000})  # comm is cut at 15 characters
+
+
+def test_shares_are_over_the_worker_processes_not_the_helpers(tmp_path: Path) -> None:
+    """vLLM's frontend and EngineCore hold memory wherever they happen to float; counting them
+    made a worker that was 95% on HBM look like 0.665 and fail `placement_match` (ADR-042)."""
+    tree = tmp_path / "proc"
+    _vllm_like_tree(tree)
+    ctx = context(tmp_path)
+    mon = PlacementMonitor(
+        proc_root=tree, numastat=lambda pid: None, page_size=PAGE, worker_comms=("VLLM::Worker",)
+    )
+    run_lifecycle(mon, ctx, 10)
+    block = document(ctx)["measured"]["after_load"]
+
+    assert block["scope"] == "workers"
+    scored = {p["pid"]: p["scored"] for p in block["per_process"]}
+    assert scored == {10: False, 11: True, 12: False}
+    worker_bytes = (15_000 + 50_000 + 1_200_000) * PAGE
+    assert block["bytes_scored"] == worker_bytes
+    assert block["share_on_requested_tier"] == pytest.approx(1_200_000 / 1_265_000)
+    assert block["share_on_requested_nodes"] == pytest.approx(1_200_000 / 1_265_000)
+    # the totals still describe the whole tree
+    assert block["bytes_total"] == (250_000 + 1_265_000 + 200_000) * PAGE
+    assert block["bytes_by_node"]["1"] == (250_000 + 50_000 + 200_000) * PAGE
+
+    # the same tree with no worker names (every process scored) shows the dilution
+    other = tmp_path / "all"
+    other.mkdir()
+    ctx_all = context(other)
+    plain = PlacementMonitor(proc_root=tree, numastat=lambda pid: None, page_size=PAGE)
+    run_lifecycle(plain, ctx_all, 10)
+    diluted = document(ctx_all)["measured"]["after_load"]
+    assert diluted["scope"] == "all_processes"
+    assert diluted["share_on_requested_tier"] == pytest.approx(1_200_000 / 1_715_000)
+    assert diluted["share_on_requested_tier"] < 0.70 < block["share_on_requested_tier"]
+    assert {p["scored"] for p in diluted["per_process"]} == {True}
+
+
+def test_worker_names_that_match_nothing_score_every_process_and_warn(tmp_path: Path) -> None:
+    tree = tmp_path / "proc"
+    _vllm_like_tree(tree)
+    ctx = context(tmp_path)
+    mon = PlacementMonitor(
+        proc_root=tree, numastat=lambda pid: None, page_size=PAGE, worker_comms=("NoSuchWorker",)
+    )
+    result = run_lifecycle(mon, ctx, 10)
+    block = document(ctx)["measured"]["after_load"]
+    assert block["scope"] == "all_processes"
+    assert all(p["scored"] for p in block["per_process"])
+    assert any("placement_workers_not_found" in w for w in result.warnings)
+
+
 def test_monitor_requested_nodes_are_per_rank(tmp_path: Path) -> None:
     """A worker on another rank's HBM node is on the right tier but not on its requested node."""
 

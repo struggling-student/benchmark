@@ -825,6 +825,24 @@ def test_variant_mixed_memory_is_undetermined_and_the_threshold_is_the_callers()
         vp.detect_variant(placement, procs)  # type: ignore[call-arg]  # no default threshold
 
 
+def test_variant_leaves_out_helpers_the_monitor_did_not_score() -> None:
+    """A helper (vLLM's frontend or EngineCore) with `scored: false` is not a worker: its memory
+    on the other socket's DDR must not turn a patched worker into `undetermined` (ADR-042)."""
+    placement = _placement("quadrant-flat", "hbm-1s")
+    rank = placement.ranks[0]
+    on_tiers = {rank.mem_nodes[0]: 95 * GIB // 10, rank.cpu_nodes[0]: GIB // 2}
+    worker = {**_process(1, "child", None, on_tiers), "scored": True}
+    helper = {**_process(2, "child", None, {rank.cpu_nodes[0]: 4 * GIB}), "scored": False}
+    assert vp.detect_variant(placement, [worker], min_share=0.9).variant == vp.VARIANT_HBM
+    mixed = vp.detect_variant(placement, [worker, helper], min_share=0.9)
+    assert mixed.variant == vp.VARIANT_HBM
+    assert any("pid 2" in reason and "not scored" in reason for reason in mixed.reasons)
+    # without the flag (older placement.json) the helper still counts, as before
+    legacy = {k: v for k, v in helper.items() if k != "scored"}
+    undecided = vp.detect_variant(placement, [worker, legacy], min_share=0.9)
+    assert undecided.variant == vp.VARIANT_UNDETERMINED
+
+
 def test_variant_ddr_placement_cannot_tell_the_variants_apart() -> None:
     placement = _placement("snc4-flat", "ddr-2s")
     check = vp.detect_variant(placement, _landing(placement, "mem"), min_share=0.9)

@@ -77,6 +77,10 @@ PATCHED_MODULE = "vllm.v1.worker.cpu_worker"
 PATCH_TARGET_PLACEHOLDER = "<image site-packages>/vllm/v1/worker/cpu_worker.py"
 PATCH_SOURCE_PLACEHOLDER = "<patched cpu_worker.py>"
 IMAGE_PLACEHOLDER = "<vllm-image.sif>"
+#: Prefixes of the `comm` of vLLM's worker processes (`VLLM::Worker_TP0`, ...): the placement shares
+#: are taken over these. The frontend and `VLLM::EngineCore` float over all CPUs and hold a couple
+#: of GB wherever they run.
+WORKER_COMMS = ("VLLM::Worker",)
 HOME_PLACEHOLDER = "<container-home>"  # the node-local home exists only in a real run
 OFFLINE_ENV = {
     "HF_HUB_OFFLINE": "1",  # weights and tokenizer come from the local snapshot only

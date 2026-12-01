@@ -666,6 +666,7 @@ def default_monitors(setup: MonitorSetup) -> list[Any]:
     """The Phase 4 monitors: perf (probed here, before the driver command exists, ADR-032), RAPL,
     process RSS and placement evidence. Without perf, powercap or `/proc` (macOS) each one returns
     `None` fields plus warnings that name the reason."""
+    from .engines.vllm import WORKER_COMMS as VLLM_WORKER_COMMS
     from .monitor.perf import PerfMonitor, probe_perf
     from .monitor.placement import PlacementMonitor
     from .monitor.process import ProcessMonitor
@@ -680,6 +681,8 @@ def default_monitors(setup: MonitorSetup) -> list[Any]:
             # TinyLlama.c reports its own page placement (brief §6.2): a missing report warns
             expect_engine_report=setup.plan.engine.family == "tinyllama",
             wrapper_argv=list(setup.wrapper),
+            # vLLM's frontend and EngineCore float; its workers are the placed processes (ADR-042)
+            worker_comms=VLLM_WORKER_COMMS if setup.plan.engine.family == "vllm" else (),
         ),
     ]
 

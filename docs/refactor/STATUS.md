@@ -23,7 +23,8 @@ the store file system has a 95 GB project quota (models live on scratch, `BENCH_
 resolved the 1B revision (`9213176…`, committed). Still open: Q-10, the 70B models, the
 campaign beyond the smoke cells. `placement_threshold` is 0.70 in the shipped campaigns (ADR-042, Lucian, 2026-12-01), chosen from the shares in V-VLLM-9
 and V-CHK-2. Its first re-measurement failed the patched vLLM 1B q8 cell (0.665: the share counts auxiliary processes on
-socket 1; the worker is 95%): the value or the way the share is taken is open again (ADR-042 amendment).
+socket 1; the worker is 95%): fixed by taking the share over the worker processes (ADR-042 amendment 2, Lucian: "Fix
+measurement"; the value stays 0.70; checked on hardware: see V-CHK-2).
 
 **Phase 7 — done (2026-12-01; started 2026-11-30; Lucian: "Start Phase 7 when Phase 6 is merged").** WP-7.1 is split in two
 with disjoint files: WP-7.1a (README, `docs/README.md`, overview, running, metrics, VALIDATION §2 runbook) and WP-7.1b

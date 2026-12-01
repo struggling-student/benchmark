@@ -599,11 +599,17 @@ Keys of `placement.json` that the table above does not list (added 2026-12-01; p
   `bytes_by_tier` (`hbm`, `ddr`), `bytes_by_socket` (all objects or `null`). `role` can also be `child`.
 - `measured.after_load` and `measured.after_run` are each an object or `null`: `when`, `source`, `request_index`,
   `t_ns`, `basis`, `bytes_total`, `bytes_by_node`, `bytes_by_tier`, `bytes_by_socket`, `requested`
-  (`tier`, `mem_nodes`, `policy`), `bytes_on_requested_nodes`, `share_on_requested_nodes`, `bytes_on_requested_tier`,
-  `share_on_requested_tier`, `bytes_on_other_nodes_by_tier`, `per_process` (list: `pid`, `role`, `rank`, `comm`,
-  `basis`, `requested_mem_nodes`, the per-process byte and share fields, and `landing`: `dominant_tier`,
-  `dominant_node`, `share_on_cpu_nodes`) and `processes_without_evidence`. The `bytes_by_tier` and
-  `share_on_requested_tier` of the row `measured` above are the fields of these two objects.
+  (`tier`, `mem_nodes`, `policy`), `scope`, `bytes_scored`, `bytes_on_requested_nodes`, `share_on_requested_nodes`,
+  `bytes_on_requested_tier`, `share_on_requested_tier`, `bytes_on_other_nodes_by_tier`, `per_process` (list: `pid`,
+  `role`, `rank`, `comm`, `scored`, `basis`, `requested_mem_nodes`, the per-process byte and share fields, and
+  `landing`: `dominant_tier`, `dominant_node`, `share_on_cpu_nodes`) and `processes_without_evidence`. The
+  `bytes_by_tier` and `share_on_requested_tier` of the row `measured` above are the fields of these two objects.
+  The totals (`bytes_total`, `bytes_by_node`, `bytes_by_tier`, `bytes_by_socket`) are over every process; the shares
+  and `bytes_on_*` are over the **scored** processes only (`bytes_scored` is their total). `scope` is `workers` when
+  the engine declared its worker process names and at least one was found (vLLM: `VLLM::Worker…`; the frontend and
+  EngineCore have `scored: false`), else `all_processes` (llama.cpp and TinyLlama.c run as one process; if names were
+  declared and none found, the warning `placement_workers_not_found` says so). Added 2026-12-01 (ADR-042 amendment;
+  additive, pending Q-10).
 - `variant_detected` here is always `null`; the decision is `summary.json` `variant_detected` (§7.5).
   `variant_detected_note` (string) says so.
 - `engine_reports_parsed` (object: engine report path → parsed content, for reports up to 256 KiB).

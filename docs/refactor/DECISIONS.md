@@ -1254,3 +1254,20 @@ a margin of 0.065 on the lowest); (b) keep 0.70 and take the share over the work
 processes; the auxiliary processes are what R-21 asks about), which needs the monitor or the check to tell the worker
 from the helpers; (c) keep both and accept the 1B vLLM cells as `invalid`. Not decided; 0.70 stays in the campaigns until
 Lucian decides. The 8B and 70B trees are dominated by the weights, so the dilution should shrink there (not measured).
+
+*Amendment 2 (Lucian: "Fix measurement", 2026-12-01): option (b), the share is taken over the workers.* The
+placement monitor keeps the totals over every process but computes the shares (`share_on_requested_tier`,
+`share_on_requested_nodes`) over the **scored** processes: the engine's workers. An engine declares the `comm` prefixes of its
+workers (`PlacementMonitor(worker_comms=...)`; the store passes `VLLM::Worker` for the vLLM family, from
+`bench.engines.vllm.WORKER_COMMS`); every other process is listed with `scored: false`. With no names declared (llama.cpp,
+TinyLlama.c, one process each) every process is scored; if names are declared and none is found, every process is scored and
+the warning `placement_workers_not_found` says so. `placement.json` gains `scope`, `bytes_scored` and a per-process `scored`
+(additive, pending Q-10). `detect_variant` leaves out a process with `scored: false`, so the variant check and
+`placement_match` use the same processes. The value stays 0.70. Why names and not CPU affinity: on a two-socket placement the
+free-floating helpers' allowed CPUs (all of them) equal the placement's, and llama.cpp's single process spans both sockets;
+only the engine knows which processes are workers. Measured on a flat node during the same session: the vLLM worker is pinned
+to one CPU while the frontend and `VLLM::EngineCore` are allowed on all 112, and the all-process share of the same cell was
+nondeterministic (it failed at 0.665 and, minutes later, passed), because the helpers' memory lands on whichever socket they
+float to. Not verified yet: the new shares on hardware (see V-CHK-2); two-rank and SNC4 placements; vLLM versions that rename
+their workers (the warning would fire).
+
