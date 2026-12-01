@@ -186,9 +186,10 @@ def test_model_facts_and_revisions() -> None:
     # recorded by the first real `bench prepare --record-revision` (CRESCO8, 2026-12-01)
     assert small.revision == "9213176726f574b556790deb65791e0c5aa438b6"
     assert not any("revision is null" in w for w in small.warnings)
-    unresolved = c.load_model("llama-3.1-8b")  # gated, not prepared yet: null with a warning
-    assert unresolved.revision is None
-    assert any("revision is null" in w for w in unresolved.warnings)
+    assert small.warnings == ()
+    medium = c.load_model("llama-3.1-8b")  # recorded by the same preparation, 2026-12-01
+    assert medium.revision == "0e9e39f249a16976918f6564b8830bc894c89659"
+    assert medium.warnings == ()
     assert small.fact("tied_embeddings") is True
     assert small.fact("head_dim") == 64
     assert all(fact.source for fact in small.architecture.values())
@@ -205,6 +206,24 @@ def test_model_facts_and_revisions() -> None:
     assert vllm_q8.source_revision == "024e24cbe4153670f747383ea3265d0fb197c727"
     tl_q8 = c.load_model("llama-3.1-8b").artifact("q8", "tinyllama")
     assert (tl_q8.weight_format, tl_q8.group_size, tl_q8.scale_dtype) == ("q8_0", 32, "f16")
+
+
+def test_null_revision_loads_with_a_warning(tmp_path: Path) -> None:
+    """A gated model that has not been prepared yet has `revision: null` and a warning (ADR-008).
+    Uses a private copy, so the test does not depend on which revisions the repository pins."""
+    root = _copy_configs(tmp_path)
+    path = root / "configs" / "models" / "llama-3.1-8b.yaml"
+    path.write_text(  # the model, tokenizer and five source revisions must agree
+        re.sub(
+            r"0e9e39f249a16976918f6564b8830bc894c89659[ \t]*# recorded by[^\n]*",
+            "null",
+            path.read_text(encoding="utf-8"),
+        ),
+        encoding="utf-8",
+    )
+    model = c.load_model("llama-3.1-8b", root)
+    assert model.revision is None
+    assert any("revision is null" in w for w in model.warnings)
 
 
 def test_artifact_from_another_repo_needs_base_revision(tmp_path: Path) -> None:

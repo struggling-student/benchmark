@@ -206,7 +206,7 @@ def test_check_configs_passes_on_the_shipped_configs(capsys: pytest.CaptureFixtu
     out = capsys.readouterr().out
     assert "0 error(s)" in out and "campaign pilot: 24 cells expand" in out
     assert "0 legacy v2 files skipped" in out  # the v2 files were removed in WP-3.5
-    assert "warning:" in out  # null revisions are reported
+    assert "0 warning(s)" in out  # every shipped model has a resolved revision since 2026-12-01
 
 
 def test_check_configs_reports_a_broken_file(
