@@ -11,7 +11,7 @@ with disjoint files: WP-7.1a (README, `docs/README.md`, overview, running, metri
 consistency checker (`tools/check_docs.py`) in parallel; the manager runs it on the new docs after 7.1 merges. WP-7.3
 (fresh Opus review with only the brief and the repository) follows. WP-7.1a/b, WP-7.2 and WP-7.3 are done; the review's 20 findings
 (`docs/refactor/REVIEW.md`) are being fixed in R-1..R-4: all four are merged (`REVIEW.md` has the fix of each
-finding). Final state after follow-ups (a)/(b): 1281 passed, 6 skipped; ruff and `tools/check_docs.py` clean. F2 is plumbing only: the
+finding). Final state after follow-ups (a)/(b) and `bench publish`: 1291 passed, 6 skipped; ruff and `tools/check_docs.py` clean. F2 is plumbing only: the
 threshold is `null` until Lucian chooses it. Everything is local; nothing is cluster-validated.
 
 **Phase 6 — done (2026-11-30).** WP-6.1 (`bench campaign`), WP-6.2 (Slurm scripts, `cresco8.example.env`,
@@ -139,8 +139,9 @@ Store changes no single WP owns; done by the manager once their inputs have merg
   `protocol.placement_threshold`, the `BENCH_*` redaction rule, checks `prewarm` and `amx_build`, `terminated:` harness
   reason, `shared_fraction`, `energy_source`, null partial windows, new warning codes; driver contract 1.2.
 - Follow-ups from R-2/R-3: (a) [done, `db4a8dc`, ADR-019 amendment] `run.yaml` writes site roots as `${NAME}` tokens
-  (`environment.path_tokens`); still holding site paths, kept byte-exact on purpose: `engine/driver.json` `argv`, the
-  engine logs, raw `placement/numa_maps-*` (Lucian: scrub or refuse at commit time?); (b) [done, `db4a8dc`] campaign
+  (`environment.path_tokens`); `engine/driver.json` `argv`, the engine logs and raw `placement/numa_maps-*` stay
+  byte-exact in the results root and are scrubbed on the way into git (Lucian: "Scrub them"; `bench publish`,
+  `87ec981`; cluster check V-PUB-1 / R-22); (b) [done, `db4a8dc`] campaign
   directory names must match the key pattern: `--protocol-from PATH` files under the campaign key, `--campaign-id` is
   checked (it could also escape the root); (c) a SIGTERM during the idle baseline leaves the hidden recording directory
   behind (never a result); (d) `window_shared_interval` will fire on nearly every real run while `shared_fraction`
@@ -171,7 +172,7 @@ Store changes no single WP owns; done by the manager once their inputs have merg
 
 ## Local environment notes
 
-- `scripts/setup-venv.sh` creates `.venv` (Python 3.14.2 locally); `.venv/bin/python -m pytest -q` → 1281 passed, 6 skipped on 2026-12-01 (Linux-only affinity test, 5 need `shellcheck`; TinyLlama.c driver tests need `BENCH_TINYLLAMA_REPO=<local clone>`, else they skip).
+- `scripts/setup-venv.sh` creates `.venv` (Python 3.14.2 locally); `.venv/bin/python -m pytest -q` → 1291 passed, 6 skipped on 2026-12-01 (Linux-only affinity test, 5 need `shellcheck`; TinyLlama.c driver tests need `BENCH_TINYLLAMA_REPO=<local clone>`, else they skip).
 - `slurm/benchmark.sbatch` and `scripts/_common.sh` were removed by WP-6.2 (INVENTORY); the Slurm entry points are
   `slurm/run-cell.sbatch`, `run-campaign.sbatch` and `submit-campaign.sh`.
 - Local machine: macOS arm64. Engine runs here prove function only (brief §6.2, §12).
