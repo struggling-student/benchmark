@@ -960,6 +960,17 @@ placement threshold, "short" FP32 agreement, how exact "no multiplexing" is). Co
 cluster-validated: V-CHK-1 to V-CHK-4.
 *Manager review (2026-11-30).* `run.yaml` `amx_expected` must be the adapter's refined value (`engine.amx_expected(plan)`, ADR-030), fixed in I-1. `variant_detected`/`variant_check` go into `summary.json` (I-3); `placement.json` stays as the monitor wrote it (rule 4). `variant_mismatch` stays a warning: in the harmful case (labelled patched, stock memory) `placement_match` already fails on the HBM share. Agreement keeps every cross-engine pair, including `vllm` vs `vllm-hbm`, whose tokens should be identical. The store keeps adding its `harness` check.
 
+*Amendment (R-2, review F2 and F5, 2026-12-01).* `placement_threshold` is now an optional field of the campaign
+protocol (`bench.config.Protocol`, null by default, (0, 1] when set), recorded in `run.yaml` `protocol` and passed by
+the store to `evaluate_run`, which also falls back to `run.yaml` `protocol.placement_threshold`. No shipped campaign sets
+it: the key is present only as a comment until a value is sourced from R-08/R-09 data (Lucian's decision); until then
+`placement_match` and the variant check stay `skipped` with `placement_threshold_unset`. `index.csv` has no column that
+names skipped checks (only `warnings_count`), so the skip is visible there only as a warning count. New check
+`prewarm` (after `request_count` in `CHECK_NAMES`): for real engines it fails when `prewarm_end - prewarm_start` in
+`markers.jsonl` is below `run.yaml` `protocol.prewarm_seconds` (value: the measured seconds); `skipped` with
+`not_applicable` for the fake engine and `trace_unavailable` when the two markers are not both present once. The brief's
+30 s minimum stays the config-load warning. Local tests only (V-RUN-2, V-RUN-4).
+
 ### ADR-039 — Campaign runner (WP-6.1) — **accepted** (manager, 2026-11-30) (local tests only; cluster check pending)
 
 *Context.* WP-6.2 writes the Slurm scripts against `bench campaign`; brief §4.2, §4.5, §5.4, results-format §5 and
@@ -1045,6 +1056,20 @@ Open for Lucian with Q-10: `skip_reason` carries only `capacity`/`placement:<rea
 `idle/summary.json` adds `power` and `perf`, `idle.yaml` adds `requested_s`; `campaign.yaml` `nodes` lists only the
 creating node.
 
+*Amendment (R-2, review F3, F5, F16, 2026-12-01).* SIGTERM and SIGHUP take the `KeyboardInterrupt` path
+(`store.Terminated`, a `KeyboardInterrupt` subclass; handlers installed by `bench` and by `execute_cell` in the main
+thread): the driver and every descendant are killed (psutil; the driver shares the harness's process group, so there is
+no group to signal), the monitors stop, the run is finalized `invalid` with the `harness` reason
+`terminated: <SIGNAL>`, its index row is appended, the control-pipe directory is removed, and `bench` exits 128 + the
+signal number. A signal that arrives during teardown or finalization is held and raised after the index row, so a run
+whose driver had already finished keeps its own status. `bench campaign` stops after the terminated cell (`bench run`
+after the terminated shape). A run directory without `summary.json` now means a SIGKILL (or a job still running).
+`bench run --protocol-from` refuses `--warmup`, `--measured` and `--prewarm-seconds` (exit 2): such a run would count
+as the campaign's cell. Dry runs (`bench run`, `bench campaign`) resolve the model artifact through the adapter's
+`model_path` and the build program through the adapter's build lookup when the stores hold them; otherwise the
+placeholder stays with a `# note:` line; `<results>` and `<control-pipe>` stay placeholders and say so once.
+Local tests only (V-RUN-1, V-RUN-4, V-CAMP-5).
+
 ### ADR-040 — Slurm job shape, cluster env file and submission order (WP-6.2) — **accepted** (manager, 2026-11-30) (local tests only; cluster check pending)
 
 *Context.* Cluster values (partition, account, QOS, paths, modules) must never enter the repository (rule 5), and two
@@ -1081,3 +1106,14 @@ forwarded to every `bench` call and as an optional last argument of both `.sbatc
 every physical core of the placement's sockets; the resolver (`placement.py`) uses those cores minus the placement's
 `reserve`, so the guard is stricter when `reserve` > 0. It is an early, logged refusal: the resolver itself refuses
 CPUs outside `Cpus_allowed_list` (`cpus_not_allowed`), so a narrow cgroup cannot slip through either way.
+
+*Amendment (R-2, review F3, F15, 2026-12-01).* Each job is named `bench-<campaign id>-<cell id>`; `submit-campaign.sh`
+skips a cell whose name `squeue --me -h -t PENDING,CONFIGURING,RUNNING -o %j` lists (a real submission stops when
+`squeue` is missing or fails; `--dry-run` prints which cells it would skip), so re-running it while jobs are queued or
+running submits only the rest; `bench campaign --pending` is unchanged (index.csv only). The dependency chain of
+`--max-concurrent` links submitted jobs only. A warning (never a failure) names each cell whose estimate × 1.35
+(ADR-024) exceeds `BENCH_SLURM_TIME_LIMIT`, parsed in sbatch's forms `MM`, `MM:SS`, `HH:MM:SS`, `D-HH`, `D-HH:MM`,
+`D-HH:MM:SS` (other values: one warning, no comparison). The optional `BENCH_SLURM_SIGNAL_GRACE` (seconds, no default;
+a useful value depends on the site's KillWait, not verified) adds `--signal=B:TERM@<grace>`; the batch shell is `bench`
+(run-cell.sbatch execs it), so it finalizes the cell in flight. Not verified: `--me` support, that `%j` prints names of
+up to 6 + campaign id + 56 characters untruncated, that sbatch accepts `--signal=B:TERM@S` (V-SLURM-6).
