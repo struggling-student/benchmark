@@ -335,7 +335,9 @@ The preflight is read-only and logs, in this order:
 - the topology (`bench check --topology`): `source`, `cpu_model`, `hbm_mode` (`flat` or `cache`), `snc_per_socket`, `smt`,
   `allowed_cpus`, `allowed_mems`, and the physical cores per socket;
 - the campaign's `prewarm_seconds`;
-- `perf_event_paranoid`, whether `perf` exists, whether `sudo -n` works;
+- `perf_event_paranoid`, whether `perf` exists, and `system_wide_counters=plain|sudo|none|no-perf`: whether a system-wide
+  `perf stat -a -e cycles` opens plain or only through `sudo -n` (tried in that order, like the monitor's probe; not
+  `sudo -n true`, because a site may allow sudo only for `perf stat`);
 - how many powercap `energy_uj` files are readable;
 - a note that the one-CPU-cgroup and node-cap lessons are prior observations, not verified now.
 

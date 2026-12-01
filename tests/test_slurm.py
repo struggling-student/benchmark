@@ -377,6 +377,42 @@ def test_cpuset_guard_passes_and_job_reaches_bench(env: dict[str, str]) -> None:
     )
 
 
+STUB_PERF = "#!/bin/sh\n[ \"$STUB_PERF\" = plain ] && exit 0\nexit 1\n"
+# a site that allows sudo only for `perf stat` (CRESCO8's sudoers): `sudo -n true` is refused
+STUB_SUDO = (
+    "#!/bin/sh\nshift\n"
+    '[ "$STUB_PERF" = sudo ] && [ "$1" = perf ] && [ "$2" = stat ] && exit 0\n'
+    'echo "sudo: a password is required" >&2\nexit 1\n'
+)
+
+
+def with_perf_stubs(env: dict[str, str], mode: str) -> dict[str, str]:
+    stubs = Path(env["PATH"].split(":")[0])
+    for name, body in (("perf", STUB_PERF), ("sudo", STUB_SUDO)):
+        (stubs / name).write_text(body)
+        (stubs / name).chmod(0o755)
+    return {**env, "STUB_PERF": mode}
+
+
+@pytest.mark.parametrize("mode", ["plain", "sudo", "none"])
+def test_preflight_reports_how_system_wide_counters_open(env: dict[str, str], mode: str) -> None:
+    """Not `sudo -n true`: with sudo allowed only for `perf stat`, `true` is refused although the
+    counters work through sudo, and the old line said `sudo_n=no` (CRESCO8, 2026-12-01)."""
+    done = run_cell(with_perf_stubs(env, mode))
+    assert done.returncode == 0, done.stderr
+    assert f"system_wide_counters={mode}" in done.stdout
+    assert "sudo_n=" not in done.stdout
+
+
+def test_preflight_says_so_when_perf_is_missing(env: dict[str, str]) -> None:
+    if shutil.which("perf", path=env["PATH"]) is not None:
+        pytest.skip("a real perf sits on PATH next to the tools the script needs")
+    path = ":".join(p for p in env["PATH"].split(":") if shutil.which("perf", path=p) is None)
+    done = run_cell({**env, "PATH": path})
+    assert done.returncode == 0, done.stderr
+    assert "perf=missing system_wide_counters=no-perf" in done.stdout
+
+
 def test_run_campaign_checks_every_cell_then_runs_all(env: dict[str, str]) -> None:
     env["BENCH_REPO_ROOT"] = str(REPO)
     done = run(["bash", REPO / "slurm" / "run-campaign.sbatch", "pilot"], env)

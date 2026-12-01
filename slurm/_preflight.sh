@@ -5,8 +5,22 @@
 #
 # Everything here is read-only. It logs: job and node, the allowed CPUs, the memory mode and sockets from topology
 # discovery (Flat vs Cache: a placement that needs Flat on a Cache node must fail inside `bench`, not here), the
-# campaign's prewarm, perf access (perf_event_paranoid, perf binary, `sudo -n` availability) and RAPL powercap
-# readability. Then it runs the cpuset guard and returns 2 when the allowed CPUs are fewer than the placement needs.
+# campaign's prewarm, perf access (perf_event_paranoid, perf binary, whether system-wide counters open plain or
+# through `sudo -n`) and RAPL powercap readability. Then it runs the cpuset guard and returns 2 when the allowed CPUs are fewer than the placement needs.
+
+# How system-wide hardware counters can be opened, tried the way the monitor's probe does (plain, then
+# `sudo -n`): "plain", "sudo", "none", or "no-perf". `sudo -n true` is not the test: a site may allow sudo only
+# for `perf stat` (CRESCO8 does), and then `true` is refused although the counters work through sudo.
+bench_perf_system_wide() {
+    command -v perf >/dev/null 2>&1 || { printf 'no-perf'; return 0; }
+    if perf stat -a -x, -e cycles -- true >/dev/null 2>&1; then
+        printf 'plain'
+    elif sudo -n perf stat -a -x, -e cycles -- true >/dev/null 2>&1; then
+        printf 'sudo'
+    else
+        printf 'none'
+    fi
+}
 
 bench_preflight() {
     local campaign="$1" cell="${2:-}" f readable=0 total=0
@@ -28,8 +42,9 @@ print({k: t.get(k) for k in keys}, "sockets:", [(s["socket"], s["physical_cores"
 import json, sys
 print(json.load(sys.stdin).get("protocol", {}).get("prewarm_seconds"))
 ' || printf 'unavailable\n'
-    printf 'perf_event_paranoid=%s perf=%s sudo_n=%s\n' "$(cat /proc/sys/kernel/perf_event_paranoid 2>/dev/null || echo unreadable)" \
-        "$(command -v perf || echo missing)" "$(sudo -n true >/dev/null 2>&1 && echo yes || echo no)"
+    printf 'perf_event_paranoid=%s perf=%s system_wide_counters=%s\n' \
+        "$(cat /proc/sys/kernel/perf_event_paranoid 2>/dev/null || echo unreadable)" \
+        "$(command -v perf || echo missing)" "$(bench_perf_system_wide)"
     for f in /sys/class/powercap/*/energy_uj; do
         [[ -e "${f}" ]] || continue
         total=$((total + 1))
