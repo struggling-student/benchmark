@@ -87,7 +87,11 @@ Integration branch: `refactor/three-engine` (from `develop` at `0ed09ae`). Nothi
 | WP-7.1a | Docs: README, index, overview, running, metrics, cluster runbook | Sonnet | merged (`4ebec06`) | done | 2026-12-01 |
 | WP-7.1b | Docs: setup, hardware, workloads, engines; retire legacy guides | Sonnet | merged (`bb74b7a`) | done | 2026-12-01 |
 | WP-7.2 | Docs link, path, CLI, ADR and V-row checker | Haiku | merged (`b17e333`); manager: record-file rule, strict repo test | done | 2026-12-01 |
-| WP-7.3 | Fresh independent review (read-only; brief + repository only) | Opus | `refactor/wp-7.3-review`, `../benchmark-wt/wp-7.3` | running (Lucian: "Start WP-7.3 when 7.1 and 7.2 are merged") | 2026-12-01 |
+| WP-7.3 | Fresh independent review (read-only; brief + repository only) | Opus | done; report in `docs/refactor/REVIEW.md` (1 blocker, 8 major, 11 minor/nit) | done | 2026-12-01 |
+| R-1 | Review fixes: TinyLlama.c 2-socket threads (F1), vLLM prefix-cache hit (F11), AMX build check (F14), NaN logits (F17) | Opus | `refactor/r-1-engines`, `../benchmark-wt/r-1` | running | 2026-12-01 |
+| R-2 | Review fixes: placement threshold plumbing (F2), SIGTERM (F3), private env values (F4), protocol overrides + prewarm check (F5), in-flight resubmits (F15), dry-run paths (F16) | Opus | `refactor/r-2-run-path`, `../benchmark-wt/r-2` | running | 2026-12-01 |
+| R-3 | Review fixes: phase leakage (F6), perf RAPL energy fallback (F7), not-counted rows (F12), partial cover (F13) | Opus | `refactor/r-3-monitors`, `../benchmark-wt/r-3` | running | 2026-12-01 |
+| R-4 | Review fixes: results-format completeness (F9), cluster values in inventories (F10), comments (F18), SNC null (F19), guard tests (F20), vLLM frontend runbook step (F8) | Sonnet | `refactor/r-4-docs`, `../benchmark-wt/r-4` | running | 2026-12-01 |
 
 ## Manager integration backlog
 
