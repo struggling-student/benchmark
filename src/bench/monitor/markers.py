@@ -15,9 +15,19 @@ Design: ADR-032. Normative: brief §4.3 (markers), §4.5 (per-phase hardware),
 **Slicing.** perf prints, per interval, the count between the previous time stamp and this one. A
 window `[a, b]` gets, from every interval `[s, e]` that overlaps it, `value × overlap / (e − s)`:
 partial intervals at both window edges are prorated, assuming a uniform rate inside one interval
-(the prior-art rule, `TL@6647545:tools/xengine_summary.py:11-17,111-125`). Nothing is extrapolated:
-a window that perf did not cover completely keeps the sum over the covered part and reports its
-`cover` fraction with a warning.
+(the prior-art rule, `TL@6647545:tools/xengine_summary.py:11-17,111-125`). Nothing is extrapolated
+and nothing is estimated (brief §4.5): a window that perf did not cover completely (or covered
+partly with `<not counted>` rows) gives `None` for that event, with its `cover` fraction in the
+warning (`perf_partial_cover`, `event_not_counted`); a partial sum is never returned (review F13).
+
+**Attribution limit** (review F6). Prorating assumes a uniform rate inside one sampling interval.
+An interval that also overlaps another phase window (prefill/decode at `first_token`, idle/prefill,
+decode/idle) splits its count by time, not by where the work happened. Each window therefore
+reports, per event, `shared_fraction`: the part of its value that comes from such shared
+intervals (0: every count comes from intervals in no other window; a value of 0 has fraction 0),
+with a `window_shared_interval` warning when it is above 0, and a `window_below_resolution`
+warning when the window is shorter than the longest sampling interval overlapping it. No threshold
+is applied: the values are kept and the fractions say how much of each is attributed by time only.
 
 **Derived values** (`derive_window`): every derivation is listed in `DERIVATIONS`; a value that
 cannot be derived is `None` plus a warning that names the field and the reason (brief §4.5), never
@@ -54,6 +64,7 @@ __all__ = [
     "default_calibration",
     "derive_window",
     "load_phase_windows",
+    "other_spans",
     "phase_windows",
     "read_clock",
     "read_markers",
@@ -315,35 +326,76 @@ class Slice:
     window_ns: int
     intervals: int  # overlapping intervals with a value
     uncounted_ns: int = 0  # window time covered by intervals perf printed without a value
-    min_running_pct: float | None = None
+    min_running_pct: float | None = None  # over the counted intervals only (review F12)
+    #: Part of `value` from intervals that also overlap one of the `others` windows (F6).
+    shared_value: float | None = None
+    #: `value` without those intervals, summed directly; None when no such interval has a value.
+    exclusive_value: float | None = None
+    #: Longest counted interval overlapping the window (the sampling resolution here), ns.
+    longest_interval_ns: int | None = None
 
     @property
     def cover(self) -> float | None:
         return None if self.window_ns <= 0 else self.covered_ns / self.window_ns
 
     @property
+    def complete(self) -> bool:
+        """Every ns of the window is covered by counted intervals (integer ns: exact)."""
+        return self.value is not None and self.covered_ns >= self.window_ns
+
+    @property
+    def shared_fraction(self) -> float | None:
+        """`shared_value / value`; 0 for a value of 0 (no part of it is shared); None without a
+        value."""
+        if self.value is None or self.shared_value is None:
+            return None
+        return 0.0 if self.value == 0 else self.shared_value / self.value
+
+    @property
     def multiplexed(self) -> bool:
         return self.min_running_pct is not None and self.min_running_pct < 100.0
 
 
-def slice_intervals(intervals: Iterable[Interval], start_ns: int, end_ns: int) -> Slice:
-    """Prorated sum of one event's intervals over `[start_ns, end_ns]` (module docstring)."""
-    total = 0.0
-    covered = uncounted = count = 0
+def _overlap(a0: int, a1: int, b0: int, b1: int) -> int:
+    return min(a1, b1) - max(a0, b0)
+
+
+def slice_intervals(
+    intervals: Iterable[Interval],
+    start_ns: int,
+    end_ns: int,
+    others: Sequence[tuple[int, int]] = (),
+) -> Slice:
+    """Prorated sum of one event's intervals over `[start_ns, end_ns]` (module docstring).
+
+    `others`: `(start_ns, end_ns)` of the other phase windows; an interval that overlaps one of
+    them by a positive length is *shared*, and its prorated part goes into `shared_value`.
+    `running_pct` of a `<not counted>` interval (perf prints 0) is not a multiplexing ratio and is
+    left out of `min_running_pct` (review F12)."""
+    total = shared = exclusive = 0.0
+    covered = uncounted = count = exclusive_count = 0
+    longest: int | None = None
     pct: float | None = None
     for row in intervals:
         length = row.t_end_ns - row.t_start_ns
-        overlap = min(end_ns, row.t_end_ns) - max(start_ns, row.t_start_ns)
+        overlap = _overlap(start_ns, end_ns, row.t_start_ns, row.t_end_ns)
         if length <= 0 or overlap <= 0:
             continue
-        if row.running_pct is not None:
-            pct = row.running_pct if pct is None else min(pct, row.running_pct)
         if row.value is None:
             uncounted += overlap
             continue
-        total += row.value * overlap / length
+        if row.running_pct is not None:
+            pct = row.running_pct if pct is None else min(pct, row.running_pct)
+        part = row.value * overlap / length
+        total += part
         covered += overlap
         count += 1
+        longest = length if longest is None else max(longest, length)
+        if any(_overlap(a, b, row.t_start_ns, row.t_end_ns) > 0 for a, b in others):
+            shared += part
+        else:
+            exclusive += part
+            exclusive_count += 1
     return Slice(
         value=total if count else None,
         covered_ns=covered,
@@ -351,17 +403,33 @@ def slice_intervals(intervals: Iterable[Interval], start_ns: int, end_ns: int) -
         intervals=count,
         uncounted_ns=uncounted,
         min_running_pct=pct,
+        shared_value=shared if count else None,
+        exclusive_value=exclusive if exclusive_count else None,
+        longest_interval_ns=longest,
     )
 
 
 def slice_series(
-    intervals: Iterable[Interval], start_ns: int, end_ns: int
+    intervals: Iterable[Interval],
+    start_ns: int,
+    end_ns: int,
+    others: Sequence[tuple[int, int]] = (),
 ) -> dict[tuple[int | None, str], Slice]:
     """`slice_intervals` per `(socket, event)` key of a mixed series."""
     grouped: dict[tuple[int | None, str], list[Interval]] = {}
     for row in intervals:
         grouped.setdefault((row.socket, row.event), []).append(row)
-    return {key: slice_intervals(rows, start_ns, end_ns) for key, rows in grouped.items()}
+    return {key: slice_intervals(rows, start_ns, end_ns, others) for key, rows in grouped.items()}
+
+
+def other_spans(window: Window, windows: Iterable[Window]) -> list[tuple[int, int]]:
+    """`(start_ns, end_ns)` of every window in `windows` other than `window` with a positive
+    length (a zero-length window shares nothing)."""
+    return [
+        (w.start_ns, w.end_ns)
+        for w in windows
+        if w.duration_ns > 0 and (w.phase, w.request_index) != (window.phase, window.request_index)
+    ]
 
 
 # --------------------------------------------------------------------------------------------------
@@ -422,9 +490,6 @@ _RATE_FIELDS = {
     "hbm_write_gbps": "hbm_write_bytes",
 }
 _POWER_FIELDS = {"power_pkg_w": "energy_pkg_j", "power_dram_w": "energy_dram_j"}
-
-#: Below this covered fraction a window gets a `perf_partial_cover` warning (stamp rounding).
-FULL_COVER = 0.999
 
 
 class _Notes:
@@ -508,6 +573,17 @@ def _derive_fields(
     return out
 
 
+#: Warning texts of the attribution limit (review F6); stable, so that they merge across requests.
+SHARED_MESSAGE = (
+    "includes counts prorated by time from sampling intervals that also overlap another phase "
+    "window; the part is in shared_fraction (attribution by time only, not measured)"
+)
+BELOW_RESOLUTION_MESSAGE = (
+    "the window is shorter than the sampling interval overlapping it: its value is prorated by "
+    "time from intervals that extend past it (attribution by time only, not measured)"
+)
+
+
 def derive_window(
     window: Window,
     intervals: Sequence[Interval],
@@ -516,6 +592,7 @@ def derive_window(
     calibration: Mapping[str, Any] | None = None,
     unavailable: Mapping[str, str] | None = None,
     group: str | None = None,
+    others: Sequence[Window] = (),
 ) -> dict[str, Any]:
     """Per-socket and total values of one window (results-format §8.3 field names).
 
@@ -523,23 +600,33 @@ def derive_window(
     seen in the series. `unavailable`: normalized event → reason it was not counted on this machine
     (`event_unavailable`, or `perf_unavailable` for every event when perf itself is missing).
     `group`: the perf group that ran during this window (`mem`, `compute`, `none` or `None`), for
-    the warnings only.
+    the warnings only. `others`: the run's other phase windows (`PhaseWindows.windows`; the window
+    itself is ignored there), for `shared_fraction` (module docstring, "Attribution limit").
+
+    A count is `None` unless counted intervals cover the whole window (review F13; the warning
+    names the field and the cover fraction).
     """
     calibration = default_calibration() if calibration is None else calibration
     unavailable = unavailable or {}
     notes = _Notes()
     record = window.to_dict()
     record["perf_group"] = group
-    slices = slice_series(intervals, window.start_ns, window.end_ns)
+    slices = slice_series(intervals, window.start_ns, window.end_ns, other_spans(window, others))
     seen_sockets = sorted({s for (s, _) in slices if s is not None})
     socket_list = list(sockets) if sockets is not None else seen_sockets
     for extra in sorted(set(seen_sockets) - set(socket_list)):
         message = f"perf reported socket {extra}, not in the topology"
         notes.add("socket_unexpected", message, "per_socket")
     duration = window.duration_s
+    shared: dict[int, dict[str, tuple[float, float] | None]] = {}
+    flagged: dict[str, set[str]] = {
+        "window_below_resolution": set(),
+        "window_shared_interval": set(),
+    }
 
     def count_of(socket: int, field_name: str, event: str) -> float | None:
         where = f"per_socket.{socket}.{field_name}"
+        shared.setdefault(socket, {})[field_name] = None
         if window.duration_ns <= 0:
             notes.add("not_applicable", "the window is empty (zero length)", where)
             return None
@@ -548,8 +635,8 @@ def derive_window(
             return None
         piece = slices.get((socket, event))
         if piece is None:
-            others = any(e == event for (_, e) in slices)
-            if others:
+            others_seen = any(e == event for (_, e) in slices)
+            if others_seen:
                 message = f"perf reported no {event} rows for socket {socket}"
                 notes.add("socket_missing", message, where)
             else:
@@ -562,15 +649,31 @@ def derive_window(
         if piece.value is None:
             notes.add("event_not_counted", f"perf printed {event} without a count here", where)
             return None
-        if piece.cover is not None and piece.cover < FULL_COVER:
-            notes.add(
-                "perf_partial_cover",
-                f"perf covered {piece.cover:.4f} of the window for {event}; the value is the sum "
-                "over the covered part",
-                where,
-            )
+        if not piece.complete:
+            cover = f"{piece.cover:.4f}" if piece.cover is not None else "unknown"
+            if piece.uncounted_ns:
+                notes.add(
+                    "event_not_counted",
+                    f"perf printed {event} as <not counted> for part of the window (counted "
+                    f"cover {cover}); a partial sum is not a value",
+                    where,
+                )
+            else:
+                notes.add(
+                    "perf_partial_cover",
+                    f"perf covered {cover} of the window for {event}; a partial sum is not a value",
+                    where,
+                )
+            return None
         if piece.multiplexed:
             notes.add("multiplexed", f"{event} ran {piece.min_running_pct}% of an interval", where)
+        if piece.longest_interval_ns is not None and window.duration_ns < piece.longest_interval_ns:
+            notes.add("window_below_resolution", BELOW_RESOLUTION_MESSAGE, where)
+            flagged["window_below_resolution"].add(field_name)
+        if piece.shared_fraction:
+            notes.add("window_shared_interval", SHARED_MESSAGE, where)
+            flagged["window_shared_interval"].add(field_name)
+        shared[socket][field_name] = (piece.shared_value or 0.0, piece.value)
         return piece.value
 
     per_socket = []
@@ -591,12 +694,47 @@ def derive_window(
         message = "no socket to report (no topology and no perf rows)"
         notes.add("perf_no_data", message, "per_socket")
     total = _derive_fields(sums, duration, calibration, notes, "total")
+    for code, names in flagged.items():  # a total holds what any of its sockets holds
+        for name in (n for n in COUNT_FIELDS if n in names):
+            message = (
+                SHARED_MESSAGE if code == "window_shared_interval" else BELOW_RESOLUTION_MESSAGE
+            )
+            notes.add(code, message, f"total.{name}")
     record["per_socket"] = per_socket
     record["total"] = total
+    record["shared_fraction"] = _shared_fractions(shared, socket_list)
     record["cover"] = _cover_by_event(slices)
     record["min_running_pct"] = _min_pct(slices)
     record["warnings"] = notes.to_list()
     return record
+
+
+def _fraction(shared: float, value: float) -> float:
+    return 0.0 if value == 0 else shared / value
+
+
+def _shared_fractions(
+    shared: Mapping[int, Mapping[str, tuple[float, float] | None]], sockets: Sequence[int]
+) -> dict[str, Any]:
+    """`{"per_socket": [{socket, field: fraction}], "total": {field: fraction}}` for the counted
+    fields; a fraction is `None` exactly where its value is `None` (the value's warning explains
+    both). The total is Σ shared / Σ value over the sockets, `None` if any socket is `None`."""
+    per_socket = []
+    total: dict[str, float | None] = {}
+    for socket in sockets:
+        entry: dict[str, Any] = {"socket": socket}
+        for name in COUNT_FIELDS:
+            pair = shared.get(socket, {}).get(name)
+            entry[name] = None if pair is None else _fraction(*pair)
+        per_socket.append(entry)
+    for name in COUNT_FIELDS:
+        pairs = [shared.get(socket, {}).get(name) for socket in sockets]
+        known = [pair for pair in pairs if pair is not None]
+        if not pairs or len(known) < len(pairs):
+            total[name] = None
+        else:
+            total[name] = _fraction(sum(p[0] for p in known), sum(p[1] for p in known))
+    return {"per_socket": per_socket, "total": total}
 
 
 def _cover_by_event(slices: Mapping[tuple[int | None, str], Slice]) -> dict[str, float | None]:

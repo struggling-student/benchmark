@@ -20,6 +20,10 @@ wrapped once between two samples is unwrapped with `max_energy_range_uj`; two wr
 interval cannot be detected (the range is ~262 kJ on server parts, about 10 minutes at 400 W, so
 this needs a sampling interval of minutes).
 
+Attribution: an interval that also overlaps another phase window splits its joules by time, not by
+where they were spent; `PowerSeries.window_attribution` gives that shared part and the longest
+interval, so `bench.metrics` can report it (review F6).
+
 Windows: `PowerSeries.window` prorates the intervals that a window only partly covers, assuming
 constant power inside an interval. A window that starts before the first or ends after the last
 sample, or touches an interval with a `None` value, gives `None` (never a partial sum).
@@ -240,6 +244,33 @@ class PowerSeries:
         if covered != t_end_ns - t_start_ns:
             return None, "gap between power samples inside the window"
         return total, None
+
+    def window_attribution(
+        self,
+        socket: int,
+        domain: str,
+        t_start_ns: int,
+        t_end_ns: int,
+        others: Sequence[tuple[int, int]] = (),
+    ) -> tuple[float | None, int | None]:
+        """Attribution limit of one window (review F6): `(shared_j, longest_ns)`, the joules of
+        `window_energy` that come from intervals also overlapping one of `others` (other phase
+        windows, `(start_ns, end_ns)`) and the longest interval overlapping the window. Both are
+        `None` when `window_energy` is."""
+        energy, _ = self.window_energy(socket, domain, t_start_ns, t_end_ns)
+        if energy is None:
+            return None, None
+        shared = 0.0
+        longest = 0
+        for row in self._keyed(socket, domain):
+            lo, hi = max(row.t_start_ns, t_start_ns), min(row.t_end_ns, t_end_ns)
+            if hi <= lo or row.energy_j is None:
+                continue
+            span = row.t_end_ns - row.t_start_ns
+            longest = max(longest, span)
+            if any(min(b, row.t_end_ns) - max(a, row.t_start_ns) > 0 for a, b in others):
+                shared += row.energy_j * (hi - lo) / span
+        return shared, longest
 
     def idle_power_w(self, socket: int, domain: str) -> tuple[float | None, str | None]:
         """Mean power over the whole series (the idle baseline use): total joules / total time."""

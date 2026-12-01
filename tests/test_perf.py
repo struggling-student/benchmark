@@ -874,3 +874,100 @@ def test_real_subprocess_runner_reads_rows_and_stops_on_sigint(tmp_path: Path) -
     assert len(rows) >= 4
     assert all(a.t_end_ns == b.t_start_ns for a, b in zip(rows, rows[1:], strict=False))
     assert result.summary["perf"]["sessions"][0]["exit_code"] == 0
+
+
+# --------------------------------------------------------------------------------------------------
+# Review fixes R-3: not-counted rows (F12), partial cover (F13), shared intervals (F6)
+# --------------------------------------------------------------------------------------------------
+
+
+def test_not_counted_rows_are_missing_values_not_multiplexing(tmp_path: Path) -> None:
+    """F12: `compute-not-counted.csv` has one `<not counted>` row (S0 instructions, 0.2-0.4 s,
+    perf prints 0.00 %) and no multiplexed row."""
+    clock = FakeClock()
+    outputs = {"mem": fixture("mem-2s.csv"), "compute": fixture("compute-not-counted.csv")}
+    runner = FakeRunner(clock, outputs=outputs)
+    monitor = pf.PerfMonitor(runner, clock=clock, sleep=clock.sleep)
+    monitor.start(context(tmp_path))
+    monitor.on_ready(0, "compute")
+    clock.advance(0.5)
+    monitor.on_ready(1, "none")
+    (session,) = monitor.sessions
+    t0 = session.spawn_ns + STARTUP_NS
+    write_markers(tmp_path, request_markers(0, t0, (0.1, 0.25, 0.3, 0.45)))
+    result = monitor.stop()
+
+    perf = result.summary["perf"]
+    assert perf["min_running_pct"] == 100.0  # the 0.00 of the not-counted row is not a ratio
+    records = [w for w in perf["warnings"] if w["code"] == "event_not_counted"]
+    assert len(records) == 1 and "instructions" in records[0]["message"]
+    assert records[0]["fields"] == ["perf.events.compute.instructions", "perf.min_running_pct"]
+    assert "multiplexed" not in {w["code"] for w in perf["warnings"]}
+    series = gunzip(tmp_path / "perf" / "compute.csv.gz").splitlines()
+    row = f"{t0 + 200 * MS},{t0 + 400 * MS},0,0,instructions,instructions,,,0.0"
+    assert row in series  # value empty (never 0); running_pct as perf printed it
+
+    windows = json.loads((tmp_path / "perf" / "windows.json").read_text())["windows"]
+    by = {(w["phase"], w["request_index"]): w for w in windows}
+    prefill, decode = by[("prefill", 0)], by[("decode", 0)]
+    assert prefill["per_socket"][0]["instructions"] is None  # inside the not-counted interval
+    assert decode["per_socket"][0]["instructions"] is None  # partly inside: no partial sum
+    assert prefill["per_socket"][1]["instructions"] == pytest.approx(2000 * 0.25)
+    assert prefill["min_running_pct"] == 100.0
+    texts = {w["code"]: w for w in decode["warnings"]}
+    assert "per_socket.0.instructions" in texts["event_not_counted"]["fields"]
+    assert "part of the window" in texts["event_not_counted"]["message"]
+
+
+def test_partly_covered_window_is_null_with_the_cover_fraction() -> None:
+    """F13: a window that perf covered only partly gives no value (it used to keep the partial
+    sum and divide it by the full window length)."""
+    window = mk.Window("decode", 2, 900 * MS, 1_100 * MS)  # the series ends at 1.0 s
+    record = mk.derive_window(window, compute_intervals(), sockets=[0, 1], group="compute")
+    s0 = record["per_socket"][0]
+    assert s0["cycles"] is None and s0["ipc"] is None and s0["power_pkg_w"] is None
+    assert record["total"]["cycles"] is None
+    assert record["cover"]["cycles"] == pytest.approx(0.5)
+    partial = [w for w in record["warnings"] if w["code"] == "perf_partial_cover"]
+    assert partial and "0.5000" in partial[0]["message"]
+    assert "per_socket.0.cycles" in partial[0]["fields"]
+    assert any("per_socket.1.amx_busy_cycles" in w["fields"] for w in partial)
+    assert record["shared_fraction"]["per_socket"][0]["cycles"] is None
+
+
+def test_shared_intervals_and_windows_below_resolution_are_reported() -> None:
+    """F6: prefill [0.3, 0.35] s lies inside the 200 ms interval [0.2, 0.4] that decode
+    [0.35, 0.7] also overlaps. Values are kept; the fractions and warnings say what is shared."""
+    prefill = mk.Window("prefill", 2, 300 * MS, 350 * MS)
+    decode = mk.Window("decode", 2, 350 * MS, 700 * MS)
+    rows = compute_intervals()
+    pre = mk.derive_window(prefill, rows, sockets=[0, 1], others=[prefill, decode])
+    dec = mk.derive_window(decode, rows, sockets=[0, 1], others=[prefill, decode])
+    # socket 0 cycles per interval: 100, 200, 300, 400, 500 ([0, 0.2], [0.2, 0.4], ...)
+    assert pre["per_socket"][0]["cycles"] == pytest.approx(200 * 0.25)
+    assert pre["shared_fraction"]["per_socket"][0]["cycles"] == 1.0
+    assert dec["per_socket"][0]["cycles"] == pytest.approx(200 * 0.25 + 300 + 400 * 0.5)
+    assert dec["shared_fraction"]["per_socket"][0]["cycles"] == pytest.approx(50 / 550)
+    # socket 1 cycles: 1000, 2000, 3000, ...; total = Σ shared / Σ value
+    assert dec["shared_fraction"]["total"]["cycles"] == pytest.approx((50 + 500) / (550 + 5500))
+    # a value of 0 has fraction 0: socket 0 AMX is 0 in [0.2, 0.4]
+    assert pre["per_socket"][0]["amx_busy_cycles"] == 0
+    assert pre["shared_fraction"]["per_socket"][0]["amx_busy_cycles"] == 0.0
+    codes = {w["code"]: w["fields"] for w in pre["warnings"]}
+    assert "total.cycles" in codes["window_below_resolution"]
+    assert "per_socket.0.cycles" in codes["window_shared_interval"]
+    assert "per_socket.0.amx_busy_cycles" not in codes["window_shared_interval"]
+    assert "window_below_resolution" not in {w["code"] for w in dec["warnings"]}
+    alone = mk.derive_window(decode, rows, sockets=[0, 1])  # no other window: nothing shared
+    assert alone["shared_fraction"]["total"]["cycles"] == 0.0
+    assert "window_shared_interval" not in {w["code"] for w in alone["warnings"]}
+
+
+def test_slice_keeps_exclusive_and_shared_parts_apart() -> None:
+    cycles0 = [r for r in compute_intervals() if r.socket == 0 and r.event == "cycles"]
+    piece = mk.slice_intervals(cycles0, 300 * MS, 700 * MS, [(100 * MS, 350 * MS)])
+    assert piece.value == pytest.approx(100 + 300 + 200)
+    assert piece.shared_value == pytest.approx(100)  # [0.2, 0.4] overlaps the other window
+    assert piece.exclusive_value == pytest.approx(500) and piece.longest_interval_ns == 200 * MS
+    inside = mk.slice_intervals(cycles0, 300 * MS, 350 * MS, [(100 * MS, 300 * MS)])
+    assert inside.exclusive_value is None and inside.shared_fraction == 1.0

@@ -36,6 +36,11 @@ start of counting `t0` is at least the spawn time and at most `arrival − stamp
 estimate is the smallest `arrival − stamp` (method `row_arrival`); `skew_ns = t0 − spawn` is perf's
 start-up time. Without arrival times the spawn time is used (method `spawn`).
 
+**Not counted.** A `<not counted>` / `<not supported>` row is a missing value: its `value` is empty
+in the series (never 0), its `running_pct` (perf prints 0) is kept as printed but is not a
+multiplexing ratio, so `min_running_pct` is taken over counted rows only, and the run gets one
+`event_not_counted` warning per event naming it (review F12).
+
 **Missing perf.** No perf binary, no permission (no sudo, `perf_event_paranoid`), or a failed probe
 give `available: false` with the reason, and every hardware field is `None`. On macOS this is the
 expected result.
@@ -1004,6 +1009,7 @@ class PerfMonitor:
                 summary["perf"]["windows_file"] = str(self._relative(ctx, path))
             except FileExistsError:
                 self._warn("file_exists", f"{path} exists; not overwritten")
+        self._warn_not_counted()
         lowest = self._min_running_pct()
         summary["perf"]["min_running_pct"] = lowest
         if lowest is not None and lowest < 100:
@@ -1179,6 +1185,7 @@ class PerfMonitor:
                     calibration=calibration,
                     unavailable=unavailable,
                     group=group,
+                    others=phases.windows,
                 )
             )
         return {
@@ -1239,8 +1246,36 @@ class PerfMonitor:
         }
 
     def _min_running_pct(self) -> float | None:
-        values = [r.running_pct for r in self._all_intervals() if r.running_pct is not None]
+        """Lowest `running_pct` over the counted rows. A `<not counted>` row (perf prints 0) is a
+        missing value, not multiplexing (review F12): `_warn_not_counted` names it."""
+        values = [
+            r.running_pct
+            for r in self._all_intervals()
+            if r.running_pct is not None and r.value is not None
+        ]
         return min(values) if values else None
+
+    def _warn_not_counted(self) -> None:
+        """One `event_not_counted` warning per (group, event) with rows perf printed without a
+        count, naming the requests; the values stay empty in the series."""
+        seen: dict[tuple[str, str], list[str]] = {}
+        for session in self.sessions:
+            for row in session.intervals:
+                if row.value is None:
+                    labels = seen.setdefault((session.group, row.event), [])
+                    if session.label not in labels:
+                        labels.append(session.label)
+        for (group, event), labels in seen.items():
+            where = ", ".join(labels)
+            message = (
+                f"{group}: perf printed {event} as <not counted> in request(s) {where}; those "
+                "intervals are null in the series and left out of min_running_pct"
+            )
+            self._warn(
+                "event_not_counted",
+                message,
+                [f"perf.events.{group}.{event}", "perf.min_running_pct"],
+            )
 
     def _warn(self, code: str, message: str, fields: Sequence[str] = ()) -> None:
         record = warning(code, message, fields)
