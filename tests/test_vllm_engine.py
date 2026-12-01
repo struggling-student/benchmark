@@ -1169,7 +1169,14 @@ STUB = """#!/bin/sh
 echo "$@" >> "$STUB_LOG"
 case "$1" in
   --version) echo "apptainer version 0.0-stub" ;;
-  pull) printf 'stub image for %s' "$3" > "$2" ;;
+  pull)
+    # Apptainer 1.4.0 refuses "REPO:TAG@sha256:..." (seen on the cluster, 2026-12-01)
+    case "${3#docker://}" in
+      *:*@sha256:*)
+        echo "FATAL: Docker references with both a tag and digest are not supported" >&2
+        exit 255 ;;
+    esac
+    printf 'stub image for %s' "$3" > "$2" ;;
 esac
 """
 
@@ -1209,7 +1216,8 @@ def test_build_script_writes_the_sif_and_the_facts(tmp_path: Path) -> None:
     result, log = _build(tmp_path, "--image", f"{PIN_IMAGE}@sha256:{DIGEST}", "--out", str(out))
     assert result.returncode == 0, result.stderr
     pulls = [line for line in log.read_text().splitlines() if line.startswith("pull")]
-    assert pulls == [f"pull {out}/vllm.sif docker://{PIN_IMAGE}@sha256:{DIGEST}"]
+    # the pull names the image by digest alone (Apptainer refuses tag and digest together)
+    assert pulls == [f"pull {out}/vllm.sif docker://{PIN_IMAGE.rsplit(':', 1)[0]}@sha256:{DIGEST}"]
     facts = json.loads((out / "build-facts.json").read_text())
     assert facts["commit"] == PIN_COMMIT
     assert facts["compiler"] is facts["compiler_version"] is facts["flags"] is None

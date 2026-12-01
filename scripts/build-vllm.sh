@@ -41,6 +41,10 @@ REF="${IMAGE#docker://}"
 [[ "${REF}" =~ ^[^[:space:]@]+@sha256:[0-9a-f]{64}$ ]] \
     || die "--image must be REF@sha256:<64 hex characters>; got: ${IMAGE}"
 DIGEST="${REF##*@}"
+# Apptainer (1.4.0 on the cluster) refuses a reference that has both a tag and a digest. The digest alone
+# names the same image, so the pull uses NAME@DIGEST; the full pinned REF is still what the facts record.
+PULL_REF="${REF%@*}"
+PULL_REF="${PULL_REF%:*}@${DIGEST}"
 
 # The image must be the one the engine config pins (the digest is the build key, ADR-026).
 PIN="$("${PYTHON}" - "${ENGINE}" <<'PY'
@@ -69,8 +73,8 @@ FACTS="${OUT}/build-facts.json"
 command -v apptainer >/dev/null 2>&1 || die "apptainer is not on PATH"
 
 mkdir -p "${OUT}"
-if ! apptainer pull "${SIF}" "docker://${REF}"; then
-    printf 'ERROR: apptainer pull failed for docker://%s\n' "${REF}" >&2
+if ! apptainer pull "${SIF}" "docker://${PULL_REF}"; then
+    printf 'ERROR: apptainer pull failed for docker://%s\n' "${PULL_REF}" >&2
     exit 3
 fi
 [[ -f "${SIF}" ]] || { printf 'ERROR: apptainer pull wrote no %s\n' "${SIF}" >&2; exit 3; }
