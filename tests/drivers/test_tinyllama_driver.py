@@ -494,6 +494,50 @@ def test_greedy_tokens_equal_tinyllama_cli(
     assert len(cli["generated"]) >= 1
 
 
+def _adapter_threads(sockets: int, cores: int) -> str:
+    """`--threads` exactly as the TinyLlama.c adapter computes it for a `ddr` placement on the
+    harness's own virtual topology (the twin of LLAMA_TOPOLOGY=virtual:SxT), never hand-written."""
+    from datetime import datetime, timezone
+
+    from bench.engines import tinyllama
+    from bench.engines.base import CellPlan, RunPaths
+    from bench.placement import resolve
+    from bench.topology import virtual
+
+    engine = tinyllama.ENGINE(ENGINE)
+    model, suite = c.load_model("llama-3.2-1b"), c.load_workload("smoke")
+    shape = suite.shape("32x8")
+    cell = c.Cell("tinyllama", model.key, "fp32", f"ddr-{sockets}s", suite.key, shape.id, 32, 8)
+    plan = CellPlan(
+        cell=cell,
+        run_id=cell.run_id(datetime(2026, 11, 30, tzinfo=timezone.utc)),
+        engine=ENGINE,
+        model=model,
+        shape=shape,
+        protocol=c.Protocol(),
+        manifest_sha256="ab" * 32,
+    )
+    placement = resolve("ddr", sockets, topology=virtual(sockets, cores), ranks=engine.rank_mode)
+    argv = engine.driver_arguments(plan, placement, RunPaths.placeholder(plan.run_id))
+    return argv[argv.index("--threads") + 1]
+
+
+def test_two_socket_threads_from_the_adapter_are_the_team_size_per_socket(
+    tl_build: Build, tmp_path: Path
+) -> None:
+    """F1: with two sockets of 2 CPUs the adapter passes 2, and TinyLlama.c starts two teams of 2
+    (LLAMA_THREADS is per socket at the pin); the old union count (4) would start teams of 4."""
+    threads = _adapter_threads(2, 2)
+    assert threads == "2"
+    run = _driver(tl_build, tmp_path, env=_engine_env(2, 2), overrides={"--threads": threads})
+    assert run.code == 0, run.stderr
+    assert _validate(run) == []
+    resolved = run.driver["resolved"]
+    assert resolved["sockets"] == 2 and resolved["threads"] == 2
+    assert resolved["llama_env"]["LLAMA_THREADS"] == "2"
+    assert not any("threads per team" in n or "different sizes" in n for n in run.driver["notes"])
+
+
 # --------------------------------------------------------------------------------------------------
 # refusals and exit codes
 # --------------------------------------------------------------------------------------------------

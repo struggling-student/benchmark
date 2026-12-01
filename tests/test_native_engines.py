@@ -78,10 +78,11 @@ def _plan(
     )
 
 
-def _resolve(placement_key: str, topology: Topology):
+def _resolve(placement_key: str, topology: Topology, ranks: str = "single"):
+    """As the harness does (`bench.cli._placement`): `ranks` is the adapter's `rank_mode`."""
     config = c.load_placement(placement_key)
     resolved = resolve(
-        config.tier, config.sockets, config.socket or 0, topology=topology, ranks="single"
+        config.tier, config.sockets, config.socket or 0, topology=topology, ranks=ranks
     )
     return dataclasses.replace(resolved, treatment=placement_key)
 
@@ -100,7 +101,7 @@ def dump(engine_key: str, fixture: str) -> str:
         for checkpoint in c.CHECKPOINT_CLASSES:
             lines.append(f"## {placement_key} {checkpoint}")
             try:
-                placement = _resolve(placement_key, topology)
+                placement = _resolve(placement_key, topology, engine.rank_mode)
             except PlacementError as exc:
                 lines.append(f"refused: {exc.reason}")
                 continue
@@ -151,7 +152,7 @@ def _command(
     engine_config = config or c.load_engine(engine_key)
     engine = ENGINES[engine_key](engine_config)
     plan = _plan(engine_key, checkpoint, placement_key, engine_config)
-    return engine, plan, engine.dry_run(plan, _resolve(placement_key, topology))
+    return engine, plan, engine.dry_run(plan, _resolve(placement_key, topology, engine.rank_mode))
 
 
 def _option(argv: tuple[str, ...], name: str) -> str:
@@ -240,6 +241,56 @@ def test_tinyllama_environment_and_wrapper() -> None:
     _, _, ddr = _command("tinyllama", "fp32", "ddr-2s")
     assert ddr.env["LLAMA_PLACEMENT"] == "ddr" and ddr.env["LLAMA_SOCKETS"] == "2"
     assert ddr.argv[2] == "<build:tinyllama/tinyllama_driver_fp32>"
+
+
+@pytest.mark.parametrize("fixture", ["quadrant-flat", "quadrant-flat-interleaved", "snc4-flat"])
+def test_tinyllama_threads_are_per_socket(fixture: str) -> None:
+    """F1: at the pin LLAMA_THREADS is the team size of each socket (TL-config:92), so a 2-socket
+    cell gets the CPUs of ONE socket; the numactl CPU set stays the union of both sockets."""
+    topology = discover(TOPOLOGIES / fixture)
+    for key in ("ddr-2s", "hbm-2s"):
+        placement = _resolve(key, topology, tinyllama.ENGINE.rank_mode)
+        assert len(placement.ranks) == 2
+        per_socket = {len(rank.cpus) for rank in placement.ranks}
+        assert len(per_socket) == 1
+        _, _, command = _command("tinyllama", "q8", key, fixture=fixture)
+        assert int(_option(command.argv, "--threads")) == per_socket.pop()
+        union = sorted(cpu for rank in placement.ranks for cpu in rank.cpus)
+        assert command.argv[1] == f"--physcpubind={format_cpulist(union)}"
+        assert command.env["LLAMA_SOCKETS"] == "2"
+    for key in ("ddr-1s", "hbm-1s"):  # one socket: unchanged, the socket's CPUs
+        placement = _resolve(key, topology, tinyllama.ENGINE.rank_mode)
+        _, _, command = _command("tinyllama", "fp32", key, fixture=fixture)
+        assert int(_option(command.argv, "--threads")) == len(placement.ranks[0].cpus)
+
+
+def test_tinyllama_refuses_unequal_sockets_and_a_collapsed_two_socket_placement() -> None:
+    topology = discover(TOPOLOGIES / "quadrant-flat")
+    engine = tinyllama.ENGINE(c.load_engine("tinyllama"))
+    plan = _plan("tinyllama", "fp32", "ddr-2s")
+    placement = _resolve("ddr-2s", topology, "per-socket")
+    first, second = placement.ranks
+    unequal = dataclasses.replace(
+        placement, ranks=(first, dataclasses.replace(second, cpus=second.cpus[:-1]))
+    )
+    with pytest.raises(EngineError, match="unequal CPU counts"):
+        engine.dry_run(plan, unequal)
+    with pytest.raises(EngineError, match="one rank per socket"):
+        engine.dry_run(plan, placement.union())
+
+
+def test_llamacpp_threads_stay_the_cpus_of_both_sockets() -> None:
+    """llama.cpp runs one ggml threadpool over the process's allowed CPUs (ADR-036): its 2-socket
+    thread count is the union, unlike TinyLlama.c's per-socket teams."""
+    topology = discover(TOPOLOGIES / "quadrant-flat")
+    for key in ("ddr-2s", "hbm-2s"):
+        placement = _resolve(key, topology, llamacpp.ENGINE.rank_mode)
+        _, _, command = _command("llamacpp", "q8", key)
+        assert (
+            int(_option(command.argv, "--threads"))
+            == len(placement.ranks[0].cpus)
+            == len(placement.union().ranks[0].cpus)
+        )
 
 
 def test_tinyllama_settings_variations() -> None:

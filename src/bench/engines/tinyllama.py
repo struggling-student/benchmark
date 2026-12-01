@@ -29,10 +29,18 @@ first element). Memory is bound by the engine: every region is one `mmap` bound 
 (`architecture.md:158-162`; TL-config:138-141). A `--membind` or `--interleave` policy underneath
 would add nothing and could hide a TinyLlama.c planning failure, so none is set.
 
+**Threads are per socket.** At the pin `LLAMA_THREADS` is the team size of each socket ("team
+size (default: ... each socket's allowed physical cores with two sockets)", TL-config:92); one value
+serves every socket, and with a planned placement a value above one socket's allowed CPUs is fatal
+(`src/kernels/kernels_simd.c:295-332`). The adapter therefore resolves its placement with one
+rank per socket (`rank_mode = "per-socket"`), passes `--threads` = the CPUs of one socket (the
+driver sets `LLAMA_THREADS` from it, ADR-027) and refuses a placement whose sockets have unequal
+CPU counts. The process itself is still one, wrapped with the union of the sockets' CPUs.
+
 Deliberately not set (all recorded in `docs/engines/tinyllama.md`): `LLAMA_BENCH_PREWARM_SECONDS`
 (only with the CLI's `--benchmark`, TL-config:110, which the driver does not use; the driver does
 its own prewarm from `--prewarm-seconds`, ADR-013, C10), `LLAMA_THREADS` (the driver receives
-`--threads`), `LLAMA_TOPOLOGY` (auto), `LLAMA_PRECISION` (FP32 stays FP32).
+`--threads`, per socket), `LLAMA_TOPOLOGY` (auto), `LLAMA_PRECISION` (FP32 stays FP32).
 """
 
 from __future__ import annotations
@@ -57,7 +65,9 @@ class TinyLlamaEngine(Engine):
     """Adapter for the TinyLlama.c drivers (stock engine at the pin of tinyllama.yaml)."""
 
     family = "tinyllama"
-    rank_mode = "single"  # one process; two sockets are the engine's own tensor parallelism
+    # One process, but one worker team per socket (the engine's own tensor parallelism): the
+    # per-socket ranks give the team size, `union()` the process's CPU set.
+    rank_mode = "per-socket"
 
     def __init__(self, config: EngineConfig) -> None:
         super().__init__(config)
@@ -114,6 +124,28 @@ class TinyLlamaEngine(Engine):
     # -- placement and environment
     # ---------------------------------------------------------------------------------------------
 
+    def threads_per_rank(self, placement: ResolvedPlacement) -> int:
+        """`--threads` = the team size of ONE socket (`LLAMA_THREADS`, TL-config:92), never the
+        CPUs of all sockets: a planned placement refuses a team larger than one socket's allowed
+        CPUs (`TinyLlama.c@c5c73e3:src/kernels/kernels_simd.c:295-332`). Needs one rank per
+        socket; sockets with unequal CPU counts are refused, because one `LLAMA_THREADS` serves
+        every socket."""
+        ranks = placement.ranks
+        if len(ranks) != placement.sockets:
+            raise EngineError(
+                f"TinyLlama.c sets LLAMA_THREADS per socket (TL-config:92), but the placement has "
+                f"{len(ranks)} rank(s) for {placement.sockets} socket(s): resolve it with one rank "
+                "per socket (ranks='per-socket')"
+            )
+        counts = [len(rank.cpus) for rank in ranks]
+        if len(set(counts)) != 1:
+            raise EngineError(
+                f"the sockets of this placement have unequal CPU counts {counts}: TinyLlama.c "
+                "takes one LLAMA_THREADS for every socket (TL-config:92) and a planned placement "
+                "refuses a team larger than a socket's allowed CPUs (src/kernels/kernels_simd.c)"
+            )
+        return super().threads_per_rank(placement)
+
     def placement_wrapper(self, cell: CellPlan, placement: ResolvedPlacement) -> list[str]:
         """`numactl --physcpubind=<explicit list>` only: the engine binds its own memory."""
         del cell
@@ -166,11 +198,13 @@ class TinyLlamaEngine(Engine):
     # ---------------------------------------------------------------------------------------------
 
     def command(self, cell: CellPlan, placement: ResolvedPlacement, paths: RunPaths) -> Command:
+        """One process on the union of the sockets' CPUs; `--threads` from the per-socket ranks
+        (`threads_per_rank`)."""
         single = placement.union()
         argv = [
             *self.placement_wrapper(cell, single),
             str(self.program_path(cell)),
-            *self.driver_arguments(cell, single, paths),
+            *self.driver_arguments(cell, placement, paths),
         ]
         return Command(argv=argv, env=self.environment(cell, single), cwd=paths.run_dir)
 
