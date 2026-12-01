@@ -10,8 +10,8 @@ with disjoint files: WP-7.1a (README, `docs/README.md`, overview, running, metri
 (setup, hardware, workloads, engines; retires `docs/02_*`/`docs/03_*` to `docs/history/`). WP-7.2 builds the link and
 consistency checker (`tools/check_docs.py`) in parallel; the manager runs it on the new docs after 7.1 merges. WP-7.3
 (fresh Opus review with only the brief and the repository) follows. WP-7.1a/b, WP-7.2 and WP-7.3 are done; the review's 20 findings
-(`docs/refactor/REVIEW.md`) are being fixed in R-1..R-4: R-1 and R-4 merged, R-2 (run path) and R-3 (monitors,
-metrics) running. Phase 7 is done when R-2 and R-3 are merged and the suite, lint and docs checker are clean.
+(`docs/refactor/REVIEW.md`) are being fixed in R-1..R-4: R-1, R-3 and R-4 merged, R-2 (run path) running. Phase 7 is
+done when R-2 is merged and the suite, lint and docs checker are clean.
 
 **Phase 6 — done (2026-11-30).** WP-6.1 (`bench campaign`), WP-6.2 (Slurm scripts, `cresco8.example.env`,
 `scripts/_env.sh`), F-1 and the manager integration I-4 merged. `slurm/submit-campaign.sh --dry-run` ran end to end
@@ -92,7 +92,7 @@ Integration branch: `refactor/three-engine` (from `develop` at `0ed09ae`). Nothi
 | WP-7.3 | Fresh independent review (read-only; brief + repository only) | Opus | done; report in `docs/refactor/REVIEW.md` (1 blocker, 8 major, 11 minor/nit) | done | 2026-12-01 |
 | R-1 | Review fixes: TinyLlama.c 2-socket threads (F1), vLLM prefix-cache hit (F11), AMX build check (F14), NaN logits (F17) | Opus | merged (`3f97469`) | done (driver contract 1.2, ADR-003 amendment) | 2026-12-01 |
 | R-2 | Review fixes: placement threshold plumbing (F2), SIGTERM (F3), private env values (F4), protocol overrides + prewarm check (F5), in-flight resubmits (F15), dry-run paths (F16) | Opus | `refactor/r-2-run-path`, `../benchmark-wt/r-2` | running | 2026-12-01 |
-| R-3 | Review fixes: phase leakage (F6), perf RAPL energy fallback (F7), not-counted rows (F12), partial cover (F13) | Opus | `refactor/r-3-monitors`, `../benchmark-wt/r-3` | running | 2026-12-01 |
+| R-3 | Review fixes: phase leakage (F6), perf RAPL energy fallback (F7), not-counted rows (F12), partial cover (F13) | Opus | merged (`08b6923`) | done (ADR-032/033/037/038 amendments) | 2026-12-01 |
 | R-4 | Review fixes: results-format completeness (F9), cluster values in inventories (F10), comments (F18), SNC null (F19), guard tests (F20), vLLM frontend runbook step R-21 (F8) | Sonnet | merged (`46b6c6e`, `fbc37d2`) | done | 2026-12-01 |
 
 ## Manager integration backlog
