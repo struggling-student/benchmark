@@ -5,13 +5,14 @@ Last update: 2026-12-01.
 
 ## Phase
 
-**Phase 7 — running (started 2026-11-30; Lucian: "Start Phase 7 when Phase 6 is merged").** WP-7.1 is split in two
+**Phase 7 — done (2026-12-01; started 2026-11-30; Lucian: "Start Phase 7 when Phase 6 is merged").** WP-7.1 is split in two
 with disjoint files: WP-7.1a (README, `docs/README.md`, overview, running, metrics, VALIDATION §2 runbook) and WP-7.1b
 (setup, hardware, workloads, engines; retires `docs/02_*`/`docs/03_*` to `docs/history/`). WP-7.2 builds the link and
 consistency checker (`tools/check_docs.py`) in parallel; the manager runs it on the new docs after 7.1 merges. WP-7.3
 (fresh Opus review with only the brief and the repository) follows. WP-7.1a/b, WP-7.2 and WP-7.3 are done; the review's 20 findings
-(`docs/refactor/REVIEW.md`) are being fixed in R-1..R-4: R-1, R-3 and R-4 merged, R-2 (run path) running. Phase 7 is
-done when R-2 is merged and the suite, lint and docs checker are clean.
+(`docs/refactor/REVIEW.md`) are being fixed in R-1..R-4: all four are merged (`REVIEW.md` has the fix of each
+finding). Final state: 1257 passed, 6 skipped; ruff and `tools/check_docs.py` clean. F2 is plumbing only: the
+threshold is `null` until Lucian chooses it. Everything is local; nothing is cluster-validated.
 
 **Phase 6 — done (2026-11-30).** WP-6.1 (`bench campaign`), WP-6.2 (Slurm scripts, `cresco8.example.env`,
 `scripts/_env.sh`), F-1 and the manager integration I-4 merged. `slurm/submit-campaign.sh --dry-run` ran end to end
@@ -91,7 +92,7 @@ Integration branch: `refactor/three-engine` (from `develop` at `0ed09ae`). Nothi
 | WP-7.2 | Docs link, path, CLI, ADR and V-row checker | Haiku | merged (`b17e333`); manager: record-file rule, strict repo test | done | 2026-12-01 |
 | WP-7.3 | Fresh independent review (read-only; brief + repository only) | Opus | done; report in `docs/refactor/REVIEW.md` (1 blocker, 8 major, 11 minor/nit) | done | 2026-12-01 |
 | R-1 | Review fixes: TinyLlama.c 2-socket threads (F1), vLLM prefix-cache hit (F11), AMX build check (F14), NaN logits (F17) | Opus | merged (`3f97469`) | done (driver contract 1.2, ADR-003 amendment) | 2026-12-01 |
-| R-2 | Review fixes: placement threshold plumbing (F2), SIGTERM (F3), private env values (F4), protocol overrides + prewarm check (F5), in-flight resubmits (F15), dry-run paths (F16) | Opus | `refactor/r-2-run-path`, `../benchmark-wt/r-2` | running | 2026-12-01 |
+| R-2 | Review fixes: placement threshold plumbing (F2), SIGTERM (F3), private env values (F4), protocol overrides + prewarm check (F5), in-flight resubmits (F15), dry-run paths (F16) | Opus | merged (`f07ff7f`) | done (ADR-038/039/040 amendments; V-RUN-1..4, V-SLURM-6, V-CAMP-5) | 2026-12-01 |
 | R-3 | Review fixes: phase leakage (F6), perf RAPL energy fallback (F7), not-counted rows (F12), partial cover (F13) | Opus | merged (`08b6923`) | done (ADR-032/033/037/038 amendments) | 2026-12-01 |
 | R-4 | Review fixes: results-format completeness (F9), cluster values in inventories (F10), comments (F18), SNC null (F19), guard tests (F20), vLLM frontend runbook step R-21 (F8) | Sonnet | merged (`46b6c6e`, `fbc37d2`) | done | 2026-12-01 |
 
@@ -132,14 +133,25 @@ Store changes no single WP owns; done by the manager once their inputs have merg
   core per socket spare); the ADR-014 `D/1` skip is not implemented; `bench run --dry-run` of a per-length long-prompt
   shape writes its content-addressed prompt file into `$BENCH_CACHE/prompts/` (cache, not results) while printing
   that nothing was written.
-- Results-format points from Phase 7 for the Q-10 review: §9 lists 14 checks, the store also writes `harness`; the
-  size budget is 20 MiB in code (`20*1024*1024`), "20 MB" in §1/§9.
+- Results-format points from Phase 7 for the Q-10 review: [documented by R-4 as additions pending Q-10] §9 lists 14
+  checks, the store also writes `harness`; the size budget is 20 MiB in code (`20*1024*1024`), "20 MB" in §1/§9.
+- Results-format additions of R-1..R-3 (manager, `f078bff`, pending Q-10): `engine.build.amx_compiled`,
+  `protocol.placement_threshold`, the `BENCH_*` redaction rule, checks `prewarm` and `amx_build`, `terminated:` harness
+  reason, `shared_fraction`, `energy_source`, null partial windows, new warning codes; driver contract 1.2.
+- Follow-ups from R-2/R-3 (not done): (a) `run.yaml` `command.argv`/`command.env` and `HF_HUB_*` variables still hold
+  absolute site paths (model, build, run dir, cache) that would be committed with a campaign; (b) `bench run
+  --protocol-from PATH` builds the results directory from the raw argument, so an absolute path escapes the results
+  root (pre-existing); (c) a SIGTERM during the idle baseline leaves the hidden recording directory behind (never a
+  result); (d) `window_shared_interval` will fire on nearly every real run while `shared_fraction` already carries the
+  number: keep as a warning or make it data only (Lucian); (e) `index.csv` cannot name skipped checks (a column means a
+  schema bump); (f) one unidentified test failure in 1 of 5 full runs in R-2 and one `test_rapl.py` thread test failure
+  while edits landed mid-run in R-1 integration; neither reproduced: possibly load-sensitive tests.
 - F8 (vLLM frontend on the worker cores), Lucian 2026-12-01: "Go with the runbook step for F8". No core is reserved
   now (`reserve_cores_per_socket` stays 0 for every engine); VALIDATION's runbook step decides with cluster data.
 - Calibration: `roofline_gbps`/`ref_ghz` stay null (`calibration_missing`). Candidate for the Xeon Max node profile:
   552 GB/s HBM and 262 GB/s DDR read per socket (prior art, `docs/hardware.md` §8, not re-measured on the pinned stack);
   decide with WP-6.x whether a node profile may fill them, labelled.
-- Results-format additions to put to Lucian with Q-10 (not applied: the format is under his review): `process.csv.gz`;
+- Results-format additions to put to Lucian with Q-10 (applied by R-4 as additions marked pending Q-10, F9): `process.csv.gz`;
   `summary.power.sockets`/`notes`; §7.8 additive placement fields and raw files `placement/numa_maps-*.txt.gz`,
   `placement/numastat-*.txt`; new warning codes from WP-4.2/4.3 (`process_unavailable`, `numa_maps_*`, `process_vanished`,
   `numastat_*`, `placement_*`, `topology_unavailable`, `topology_not_provable`, `rank_attribution_unverified`).
@@ -155,7 +167,7 @@ Store changes no single WP owns; done by the manager once their inputs have merg
 
 ## Local environment notes
 
-- `scripts/setup-venv.sh` creates `.venv` (Python 3.14.2 locally); `.venv/bin/python -m pytest -q` → 1015 passed, 1 skipped (Linux-only affinity test; TinyLlama.c driver tests need `BENCH_TINYLLAMA_REPO=<local clone>`, else they skip).
-- Still on old code, replaced later: `slurm/benchmark.sbatch` + `scripts/_common.sh` (WP-6.2, currently broken: they call
-  removed scripts).
+- `scripts/setup-venv.sh` creates `.venv` (Python 3.14.2 locally); `.venv/bin/python -m pytest -q` → 1257 passed, 6 skipped on 2026-12-01 (Linux-only affinity test, 5 need `shellcheck`; TinyLlama.c driver tests need `BENCH_TINYLLAMA_REPO=<local clone>`, else they skip).
+- `slurm/benchmark.sbatch` and `scripts/_common.sh` were removed by WP-6.2 (INVENTORY); the Slurm entry points are
+  `slurm/run-cell.sbatch`, `run-campaign.sbatch` and `submit-campaign.sh`.
 - Local machine: macOS arm64. Engine runs here prove function only (brief §6.2, §12).
