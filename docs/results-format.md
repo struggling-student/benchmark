@@ -36,6 +36,8 @@ file's `warnings` list (or, for CSV files, the run's `summary.json`) has a warni
 
 **Size.** Series are gzip-compressed. A run directory above 20 MB gets a `size_budget` warning (ADR-019). No Git LFS.
 
+The budget is 20 MiB, that is 20 · 1024 · 1024 bytes (`SIZE_BUDGET_BYTES` in `src/bench/checks.py`), not 20 · 10⁶ (added 2026-12-01; pending Lucian's review, Q-10).
+
 **Compatibility.** Readers must ignore fields and files they do not know (§11). Enumerated values listed here are
 complete for 1.0, except warning codes (§4.1), which may grow without a version bump.
 
@@ -74,6 +76,18 @@ results/
 
 Local and test runs use the same layout under `results/_local/` (git-ignored).
 
+Files and directories the store writes that the tree above does not show (added 2026-12-01; pending Lucian's review, Q-10):
+
+- `<run id>/process.csv.gz`: RSS samples of the engine process tree (§7.10).
+- `<run id>/perf/windows.json`: per-window values derived from the perf series (§7.6).
+- `<run id>/perf/<group>-<request_index>.raw.txt.gz` and `<run id>/perf/<group>-load.raw.txt.gz`: raw perf output
+  per request, and of the session that covers the load window (for example `perf/mem-load.raw.txt.gz`) (§7.6).
+- `<run id>/placement/numa_maps-<tag>.txt.gz`, `<run id>/placement/numastat-<tag>.txt`: raw placement evidence (§7.8).
+- `<run id>/engine/driver.json` (§7.9).
+- `<campaign id>/idle/nodes/<hostname>/`: the idle baseline of a second and later node of the campaign (§6.3).
+- Ad-hoc runs (`bench run` without `--protocol-from`) are filed under `<results root>/adhoc/` with an `index.csv`
+  and no `campaign.yaml`; their `index.csv` `campaign` column and `run.yaml` `campaign` are empty.
+
 ## 4. Common objects
 
 ### 4.1 Warning
@@ -94,6 +108,32 @@ node), `multiplexed` (an event ran less than 100% of an interval), `rapl_unavail
 metrics when `output_tokens = 1`), `revision_unresolved`, `manifest_not_built`, `unknown_setting`, `amx_unexpected`
 (AMX busy where not expected, ADR-012: reported, not a failure), `cv_above_threshold`, `short_fp32_agreement`,
 `size_budget`, `clock_drift`, `perf_overhead`. Readers must accept unknown codes.
+
+Codes the code base emits that the list above does not name (added 2026-12-01; pending Lucian's review, Q-10). The meaning is taken from the message the code
+writes; the list is not claimed to be complete.
+
+| Code | Where | Meaning |
+| --- | --- | --- |
+| `process_unavailable` | `process.csv.gz`, `summary.process_tree`, `peak_rss_bytes` | the process tree could not be listed or read (no `psutil`, access denied, the driver pid was never reported); RSS values are missing or partial |
+| `process_vanished` | placement | a process exited before its `numa_maps` could be read |
+| `numa_maps_unavailable`, `numa_maps_permission_denied`, `numa_maps_partial` | placement | `/proc/<pid>/numa_maps` missing (not Linux), not readable, or readable for only some processes |
+| `numastat_unavailable`, `numastat_partial` | placement | `numastat -p` gave no table, or a table for only some processes |
+| `placement_pid_unknown` | placement | the harness never reported the driver pid, so no process was observed |
+| `placement_after_run_missing` | placement | no after-run snapshot: `after_load` is the only evidence |
+| `placement_report_not_embedded` | placement | an engine placement report larger than 256 KiB is kept as a file, not embedded |
+| `placement_unavailable` | `placement.json`, `summary.json` | no process could be measured, or no placement monitor wrote `placement.json` |
+| `rank_attribution_unverified` | placement | worker pids could not be tied to a rank; their requested nodes are the union over ranks |
+| `topology_unavailable` | placement | no topology: bytes are per node but not per tier or socket |
+| `topology_not_provable` | `run.yaml`, `summary.json`, `placement.json` | the topology is not read from NUMA sysfs (laptop fallback or a virtual topology): placement cannot be proved |
+| `calibration_missing` | `summary.json` | a calibration factor (`roofline_gbps`, `ref_ghz`) is `null`, so the derived field is `null` |
+| `monitor_error`, `monitor_conflict`, `monitor_missing`, `monitor_no_value`, `monitor_file_missing`, `monitor_file_outside_run` | `summary.json` | a monitor failed to start or to deliver: the factory raised, a monitor tried to set a store-owned or already-owned field, no monitor produced a field, a monitor produced a `null` field, or a listed file is absent or outside the run directory |
+| `finalize_error` | `summary.json` | the metrics or checks stage raised; the run is `invalid` with a failed `harness` check |
+| `perf_list_failed`, `perf_start_failed`, `perf_stop_timeout`, `perf_group_empty`, `perf_group_unknown`, `perf_no_data`, `perf_unknown_event`, `perf_alignment`, `event_fallback` | perf | `perf list` or a perf session failed, did not stop, had no usable event, printed nothing or an unrequested event, was aligned by a fallback method, or an event fell back to another one |
+| `marker_malformed`, `marker_duplicate`, `window_missing`, `window_order`, `clock_unavailable`, `markers_unavailable` | perf slicing | `markers.jsonl` or `clock.json` is missing or inconsistent, so a window was not built |
+| `idle_baseline_not_taken` | `campaign.yaml` | no idle baseline existed when the campaign started |
+| `campaign_config_warning`, `campaign_block_unavailable` | `campaign.yaml` | a warning of the campaign config or planner, or the engine or model block of a cell could not be built (the entry is `null`) |
+| `placement_threshold_unset` | `summary.json` | `placement_match` is `skipped`: no threshold has been chosen (ADR) |
+| `variant_detection_unavailable`, `agreement_run_skipped`, `source_tree_dirty`, `build_fact_missing`, `build_not_recorded`, `build_script_warning`, `gguf_not_inspected` | various | the vLLM variant could not be decided; a run was left out of `agreement.csv`; a build or a model artifact lacks a fact |
 
 ### 4.2 Reason
 
@@ -132,6 +172,18 @@ Written when the campaign starts; later updates append to `notes` and `warnings`
 | `notes` | list[string] | |
 | `warnings` | list[Warning] | |
 
+Details of the fields above (added 2026-12-01; pending Lucian's review, Q-10):
+
+- `config.matrix` is a list of blocks `{engines, models, checkpoints, placements, suites: [{suite, shapes}]}`
+  (`shapes` is `null` for every non-optional shape). `config.protocol` is the campaign protocol as loaded.
+- `engines.<key>` and `models.<key>` are `null` (with a `campaign_block_unavailable` warning) when the block of a
+  cell could not be built.
+- `nodes` lists only the node that created the campaign. Later nodes are visible in each run's `run.yaml`
+  `environment.hostname` and in `idle/nodes/<hostname>/`.
+- `idle_baseline` is the baseline of the creating node; `path` is `idle/` or `idle/nodes/<hostname>/`.
+- The identity fields `key`, `tier`, `config` and `cells_planned` must match on every later `bench campaign`
+  invocation for the same campaign id; otherwise the invocation is refused and the file is not rewritten.
+
 ## 6. Campaign-level files
 
 ### 6.1 `index.csv`
@@ -147,6 +199,13 @@ One row per run, and one row per cell skipped by the planner. Append-only; a re-
 | `status` | string | `valid`, `invalid` or `skipped` |
 | `reasons` | string? | `;`-separated check names (invalid) |
 | `skip_reason` | string? | `capacity` (ADR-017) or another planner reason (skipped only) |
+
+`skip_reason` values (added 2026-12-01; pending Lucian's review, Q-10): `capacity` (ADR-017: the planner says the cell does not fit; if its text has a `:`, the part
+before the first `:` is used), or `placement:<reason>` when the placement cannot be resolved on the node. `<reason>`
+is a `PlacementError.reason` of `src/bench/placement.py`: `no_sockets`, `invalid_sockets`, `no_such_socket`,
+`not_enough_sockets`, `partial_multi_socket`, `no_cpu_nodes`, `no_hbm_nodes`, `hbm_pairing_unknown`, `unknown_tier`,
+`invalid_ranks`, `invalid_reserve`, `reserve_exhausts_cores`, `cpus_not_allowed`, `mems_not_allowed`,
+`multi_rank_numactl`. The full text of a skip is only printed by `bench campaign`; no column holds it.
 | `engine`, `variant`, `patched` | string, string, bool | engine key, variant label, `true`/`false` |
 | `model`, `checkpoint`, `weight_format`, `kv_dtype` | string | §7.1 |
 | `placement`, `tier`, `sockets` | string, string, int | placement key, `hbm`/`ddr`, 1/2 |
@@ -187,6 +246,21 @@ Idle baseline: at least 10 s on the same node with no engine running, once per c
 | `perf-<group>.csv.gz` | as §7.6 |
 | `power.csv.gz` | as §7.7 |
 | `summary.json` | `schema_version`, `per_socket`: list of `{socket, package_w, dram_w}` (float?), `warnings` |
+
+Additions (added 2026-12-01; pending Lucian's review, Q-10):
+
+- `idle.yaml` also has `requested_s` (the length asked for, per source), and its `duration_s` is the measured length
+  (`float?`; the longest source), which can differ from `requested_s`. `idle.yaml` is written last: a directory
+  that has it is complete.
+- `summary.json` also has `node` (string), `power` (`source`, `duration_s` (float?), `notes`: RAPL `dram` does not
+  include HBM) and `perf` (the perf block of the idle recording: availability and, per group, whole-window values per
+  socket; `null` if perf was not run). `per_socket` has one entry per socket of the topology or of RAPL, with `null`
+  watts and a `rapl_unavailable` warning when RAPL gave nothing.
+- `perf-<group>.raw.txt.gz`: the unmodified perf output of the idle recording of that group. Rows of idle and load
+  series have an empty `request_index` (§7.6).
+- `idle/nodes/<hostname>/` holds the same files for a second and later node of the campaign (`<hostname>` with every
+  character outside `A-Za-z0-9._-` replaced by `_`); `idle/` is the first node's. A run uses the baseline of its own
+  node (`summary.power.idle_baseline`).
 
 ## 7. Run directory
 
@@ -267,6 +341,26 @@ the little-endian uint32 bytes of `ids[:input_tokens]`).
 variables with the prefixes `LLAMA_`, `GGML_`, `VLLM_`, `OMP_`, `KMP_`, `MKL_`, `ONEDNN_`, `DNNL_`, `TORCH`, `HF_HUB_`,
 `BENCH_`, and `CPU_VISIBLE_MEMORY_NODES`), `redacted` (list[string]: names of variables dropped because they look
 secret; their values are never written).
+
+Keys of `run.yaml` that the tables above do not list (added 2026-12-01; pending Lucian's review, Q-10):
+
+- `bench` (top level): `git_commit` (string), `git_dirty` (bool), `version` (string) of this repository, as in
+  `campaign.yaml` (§5).
+- `engine.synthetic` (bool: `true` for the fake engine, whose pin is a placeholder) and `engine.options` (object:
+  adapter options; `{}` when none).
+- `workload.manifest.synthetic` (bool).
+- `placement.resolved` also has `treatment` (the placement key) and `notes` (list[string]); each `ranks[]` entry also
+  has `socket` (int).
+- `topology` (the snapshot of `bench.topology`; field meaning in `docs/hardware.md`) has: `schema`
+  (`bench.topology/1`), `source` (`sysfs`, `fallback` or `virtual`), `root`, `cpu_model` (string?), `xeon_max` (bool),
+  `isa` (object of bools `avx512f`, `amx_tile`, `amx_int8`, `amx_bf16`, or `null`), `isa_source` (string?), `hbm_mode`
+  (`flat`, `cache` or `null`), `snc_per_socket` (int?; `null` on the `fallback` topology, where it is unknown),
+  `smt` (bool?), `sockets` (list of `{socket, cpu_nodes, memory_only_nodes, physical_cores, logical_cpus,
+  first_sibling_cpus}`), `nodes` (list of `{node, kind, cpus, socket, mem_total_kib}`), `pairing`, `distance_matrix`
+  (`null` without NUMA sysfs), `allowed_cpus`, `allowed_mems` (`null` when unknown) and `warnings` (list[string]).
+- `engine.build` is `null` for the fake engine; `model.revision`, `model.tokenizer.revision` and
+  `model.tokenizer.tokenizer_json_sha256` are `null` until `bench prepare` resolved them, with a
+  `revision_unresolved` warning (the statement above that a run never has `null` there holds only for real runs).
 
 ### 7.2 `requests.jsonl`
 
@@ -362,6 +456,27 @@ Written once, when the run is finalized (Phase 5).
 | `power` | object | `available` (bool), `source` (`powercap` or `perf`), `domains` (list), `idle_baseline` (path to `idle/summary.json` or `null`) |
 | `size_bytes` | int | size of the run directory when finalized |
 
+Keys of `summary.json` that the table above does not list (added 2026-12-01; pending Lucian's review, Q-10):
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `variant_detected` | string? | vLLM only: the variant the placement evidence shows (`stock`, `hbm-patched` or `undetermined`); `null` when not decided |
+| `variant_check` | object? | detail of that decision: `variant`, `reasons` (list[string]), `min_share` (float?), `ranks` (list of objects, one per rank), `moment` (which placement snapshot was used), `labelled` (the variant the run was labelled with); `null` when not decided |
+| `driver_signal` | string? | present with `driver_exit_code: null` when a signal ended the driver |
+| `process_tree` | object | `interval_ms` (int), `samples` (int), `processes` (list of `{pid, name, peak_rss_bytes, first_seen_ns, last_seen_ns}`), `peak_rss_sum_of_process_peaks_bytes` (int: the upper bound that sums the per-process peaks; `peak_rss_bytes` is the peak of the summed samples). Source: the process monitor, which also writes `process.csv.gz` (§7.10). Absent or partial with a `process_unavailable` warning |
+| `monitors` | list[object] | one per monitor of the run: `name`, `output_dir` (string?, relative to the run directory), `files` (list[string], relative), `errors` (list[string]); `[]` when no monitor ran |
+| `perf.reason` | string? | why perf is unavailable (`null` when available) |
+| `perf.command_prefix` | list[string]? | the prefix put before `perf` (for example `sudo`), `null` when unavailable |
+| `perf.events` | object | group → event name → the probe's description of the event (as resolved on this node; `{}` when unavailable) |
+| `perf.sessions` | list[object] | one per perf process: `request_index` (int?; `null` for the load session), `group`, `command` (list), `spawn_ns`, `t0_ns`, `alignment` (method), `skew_ns`, `stop_ns`, `exit_code`, `raw_file` (name of the raw output under `perf/`) |
+| `perf.windows_file` | string | `perf/windows.json` |
+| `perf.warnings` | list[Warning] | the perf monitor's warnings |
+| `power.sockets` | list[int] | sockets with a RAPL domain |
+| `power.notes` | list[string] | for example that RAPL `dram` covers DDR only and HBM energy is inside the package domain |
+
+`perf.groups` is `null` and `perf.alignment` is `null` when perf was not run. `metrics_by_perf_group` has the group
+`none` when perf is unavailable. `checks` has one more entry, `harness` (§9), than the checks listed there.
+
 ### 7.6 `perf/<group>.csv.gz`
 
 Interval counter series of one perf group (`mem` or `compute`), covering the requests of that group. Gzip CSV with a
@@ -379,6 +494,23 @@ header row. Times are already mapped to the trace clock.
 | `running_pct` | float? | enabled/running percentage (100 = no multiplexing) |
 
 The unmodified perf output is kept as `perf/<group>-<request_index>.raw.txt.gz`.
+
+Additions (added 2026-12-01; pending Lucian's review, Q-10):
+
+- The perf session that covers the load window writes `perf/<group>-load.raw.txt.gz` (for example
+  `perf/mem-load.raw.txt.gz`), and its rows have an empty `request_index`.
+- `perf/windows.json` is written whenever the perf monitor ran, also when perf is unavailable (then every value is
+  `null`). Fields: `schema_version`, `clock` (`CLOCK_MONOTONIC`), `calibration` (the factors of §7.1 `calibration`,
+  each `{value, source}`), `warnings` (list[Warning]) and `windows`: one object per window of `markers.jsonl`
+  (§7.3) with `phase` (`load`, `prefill` or `decode`), `request_index` (int?; `null` for load), `start_ns`, `end_ns`,
+  `duration_s`, `perf_group` (string?), `per_socket` (list of objects with `socket`, `duration_s` and the values
+  below), `total` (`duration_s` and the same values), `cover` (object; `{}` when no series covers the window),
+  `min_running_pct` (float?) and `warnings`. The values, each `null` when not measured: `cycles`, `ref_cycles`,
+  `instructions`, `amx_busy_cycles`, `llc_misses`, `ddr_cas_rd`, `ddr_cas_wr`, `hbm_cas_rd`, `hbm_cas_wr`,
+  `upi_rx_flits`, `upi_tx_flits`, `energy_pkg_j`, `energy_dram_j`, `ipc`, `amx_busy_share`, `ghz_effective`,
+  `ddr_read_bytes`, `ddr_write_bytes`, `hbm_read_bytes`, `hbm_write_bytes`, `upi_rx_bytes`, `upi_tx_bytes`,
+  `ddr_read_gbps`, `ddr_write_gbps`, `hbm_read_gbps`, `hbm_write_gbps`, `power_pkg_w`, `power_dram_w`. The `total` and
+  `per_socket` values of §8.3 are aggregated from these windows.
 
 ### 7.7 `power.csv.gz`
 
@@ -410,13 +542,51 @@ RAPL `dram` does not include HBM on Xeon Max (brief §3): HBM energy is not visi
 
 Node ids here are measured data, read from the system, never configured.
 
+Keys of `placement.json` that the table above does not list (added 2026-12-01; pending Lucian's review, Q-10) (the shape below is what
+`src/bench/monitor/placement.py` writes; the rows above name fewer fields than it writes):
+
+- `requested` also has `treatment`, `notes` (list[string]) and, per `ranks[]`, `socket`.
+- `snapshots[]` also has `moment` (int), `source` (`on_ready_first`, `on_ready_last`, `on_done` or `stop`: which
+  call took it), `request_index` (int?), `rank` (int?), `role_source` (`driver_pid`, `assigned`, `cpus_allowed` or
+  `null`), `comm` (string?), `numastat_rows_bytes`, `policy_bytes`, `raw_files` (`numa_maps` and `numastat`: paths of
+  the raw text under `placement/`, or `null`), `basis` (which source the bytes come from), `error` (`{code, message}`
+  when the process could not be read, else absent), `requested_mem_nodes` (list[int]), `bytes_by_node`,
+  `bytes_by_tier` (`hbm`, `ddr`), `bytes_by_socket` (all objects or `null`). `role` can also be `child`.
+- `measured.after_load` and `measured.after_run` are each an object or `null`: `when`, `source`, `request_index`,
+  `t_ns`, `basis`, `bytes_total`, `bytes_by_node`, `bytes_by_tier`, `bytes_by_socket`, `requested`
+  (`tier`, `mem_nodes`, `policy`), `bytes_on_requested_nodes`, `share_on_requested_nodes`, `bytes_on_requested_tier`,
+  `share_on_requested_tier`, `bytes_on_other_nodes_by_tier`, `per_process` (list: `pid`, `role`, `rank`, `comm`,
+  `basis`, `requested_mem_nodes`, the per-process byte and share fields, and `landing`: `dominant_tier`,
+  `dominant_node`, `share_on_cpu_nodes`) and `processes_without_evidence`. The `bytes_by_tier` and
+  `share_on_requested_tier` of the row `measured` above are the fields of these two objects.
+- `variant_detected` here is always `null`; the decision is `summary.json` `variant_detected` (§7.5).
+  `variant_detected_note` (string) says so.
+- `engine_reports_parsed` (object: engine report path → parsed content, for reports up to 256 KiB).
+- Raw files: `placement/numa_maps-<tag>.txt.gz` and `placement/numastat-<tag>.txt`, one pair per snapshot and
+  process.
+
 ### 7.9 `engine/`
 
 | File | Content |
 | --- | --- |
-| `driver.json` | driver self-description: `schema_version`, `driver`, `engine`, `argv`, `resolved`, `notes` (`drivers/README.md` §4) |
+| `driver.json` | driver self-description: `schema_version`, `driver`, `engine`, `argv`, `resolved`, `notes` (`drivers/README.md` §4); `driver` is `{name, version, source, contract}` (`contract` is the driver contract version, `1.1` today), `engine` is a string or `null` (as the driver reports it), `argv` the driver's own command line, `resolved` the values actually used (copied to `run.yaml` `engine.resolved`), `notes` list[string] (added 2026-12-01; pending Lucian's review, Q-10) |
 | `stdout.log`, `stderr.log` | the driver's output streams |
 | other files | raw engine self-reports, kept as produced (TinyLlama.c `--json` report, llama.cpp system info and buffer lines, vLLM worker logs, `llama-bench` cross-check output); never used in place of the trace |
+
+### 7.10 `process.csv.gz` (added 2026-12-01; pending Lucian's review, Q-10)
+
+RSS samples of the engine process tree (the driver and its descendants, for example vLLM workers), written by the
+process monitor. Gzip CSV with a header row. Summary values are in `summary.json` `process_tree` and
+`peak_rss_bytes` (§7.5).
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `t_ns` | int | sample time on the trace clock |
+| `pid` | int | process id |
+| `rss_bytes` | int | resident set size of that process at `t_ns` |
+
+The file is written even when it holds only a few rows; an unreadable process is missing from the rows and has a
+`process_unavailable` warning.
 
 ## 8. Metrics (definitions; computed in Phase 5)
 
@@ -491,6 +661,16 @@ A `fail` makes the run `invalid` with a Reason; `warn` adds a warning only.
 | `prefix_cache_off` | vLLM reports a prefix-cache hit | brief §4.1 |
 | `cv` | never fails: `warn` above `cv_threshold` | brief §4.4 |
 | `size_budget` | never fails: `warn` above 20 MB | ADR-019 |
+
+Additions (added 2026-12-01; pending Lucian's review, Q-10):
+
+- The budget of `size_budget` is 20 MiB = 20 · 1024 · 1024 bytes (`SIZE_BUDGET_BYTES`), not 20 · 10⁶ bytes.
+- `summary.json` `checks` has one more entry, `harness`, written by the store, not by `bench.checks`. It is `pass`
+  when the harness got through the run and its finalization, and `fail` (with a Reason `harness`) when the metrics or
+  checks stage raised (`finalize_error` warning). It is listed first in `checks`.
+- A check can be `skipped` (for example `amx_prefill` and `no_multiplexing` without perf, `prefix_cache_off` for
+  engines other than vLLM, `placement_match` without placement evidence or without a threshold); the `detail` says
+  why.
 
 ## 10. Where provenance lives
 

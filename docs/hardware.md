@@ -61,7 +61,8 @@ Derived facts:
   them; otherwise `null`. Memory-only nodes on a CPU that is not a Xeon Max are still treated as the HBM tier and produce
   a warning (they could be CXL or PMEM).
 - **`snc_per_socket`.** The number of CPU nodes per socket: 1 on Quadrant, 4 on SNC4; `null` with a warning if the sockets
-  disagree.
+  disagree, and `null` with a warning on the laptop fallback topology (`source: fallback`), where the one node is synthetic
+  and the clustering is unknown.
 - **`smt`.** True if any core has more than one online hardware thread; `null` if sibling lists are missing.
 - **Physical cores.** One logical CPU per core: the lowest-numbered online sibling.
 

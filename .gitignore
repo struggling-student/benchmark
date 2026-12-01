@@ -28,7 +28,9 @@ huggingface-cache/
 *.gguf
 *.sif
 
-# Local benchmark products (rule 4); cluster results never live in git
+# Local benchmark products (rule 4): runs on a laptop go to results/_local/ and are not committed.
+# Cluster results are written outside the checkout; a reviewed campaign is then copied into results/<campaign>/
+# and committed (brief §7, ADR-019, docs/running.md §5).
 results/_local/
 
 # Local scratch: extracted paper text, PDFs, and other working material

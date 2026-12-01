@@ -69,7 +69,7 @@ Verdicts: **keep** = move as is. **adapt** = new path plus changes. **delete** =
 | `scripts/submit_cresco8.sh` | sbatch wrapper with hard-coded repo, logs, partition, node | delete | none (replaced by `slurm/run-cell.sbatch` + env file) | Environment-variable lessons (lines 56-98) move to `docs/engines/*.md`. §8. |
 | `scripts/submit_cresco8_bf16_campaign.sh` | 10 workloads x 4 profiles sbatch loop | delete | none (replaced by `bench campaign`) | Old campaign script (brief §8 removal list). Submission-order lesson (lines 38-41) to docs. |
 | `scripts/run_cresco8_bf16_flat_campaign.sh` | resumable serial campaign on one node via tmux+ssh (260 lines) | delete | none (idea: resumable skip-completed = `completed_cell`, lines 69-83) | Old campaign script. The ISA attestation block (122-162) is worth re-implementing in `bench check`. |
-| `slurm/benchmark.sbatch` | job script with ISA masking + attestation, then `run_benchmark.sh` | adapt | `slurm/run-cell.sbatch` | Hard-coded `/lpor1/...` paths (32, 59); `awk` parse of YAML (33-34). §8. |
+| `slurm/benchmark.sbatch` | job script with ISA masking + attestation, then `run_benchmark.sh` | adapt | `slurm/run-cell.sbatch` | Hard-coded `<redacted: cluster value; see the git-ignored env file>` paths (32, 59); `awk` parse of YAML (33-34). §8. |
 | `src/llm_bench/__init__.py` | `__version__` from `sapienza-llm-bench` | adapt | `src/bench/__init__.py` | Distribution name change. |
 | `src/llm_bench/api_client.py` | async OpenAI streaming text client | adapt (heavily) | `drivers/vllm_driver.py` (+ `src/bench/engines/vllm.py`) | Not token-ID, not per-token, not batch 1. §5. |
 | `src/llm_bench/backends.py` | `VllmAdapter`, `LlamaCppAdapter` command builders + validators | adapt | `src/bench/engines/{base,vllm,llamacpp}.py` | §7. |
@@ -302,7 +302,7 @@ Per run directory `<RESULTS_ROOT>/<YYYY-MM-DD>/<YYYYmmddTHHMMSSZ>-<experiment_na
 - `slurm/benchmark.sbatch:36-52`: for `cpu_isa: avx512` (read with `awk` from the profile YAML),
   - llama.cpp: `APPTAINER_BIND=<shim>/empty.so:/app/libggml-cpu-sapphirerapids.so,<shim>/empty.so:/app/libggml-cpu-zen4.so`. This leaves the `cooperlake` variant, with AVX-512 and BF16 but no AMX;
   - vLLM: `APPTAINER_BIND=<shim>:/opt/isa-shim`, `APPTAINERENV_PYTHONPATH=/opt/isa-shim` (a `sitecustomize` shim reports AMX absent) and `APPTAINERENV_ONEDNN_MAX_CPU_ISA=AVX512_CORE_BF16`.
-- The shim files are not tracked in this repo (they live at `/lpor1/store_0/usr/crainic/isa-shim`).
+- The shim files are not tracked in this repo (they live at `<redacted: cluster value; see the git-ignored env file>`).
 - Attestation (54-85): runs `llama-bench -h | grep -m1 load_backend`, or a vLLM python probe printing `torch.cpu._is_amx_tile_supported()`, `_is_avx512_bf16_supported()` and `check_cpu_sgl_kernel(...)`, plus oneDNN verbose lines. Output goes to `ISA attestation` log.
 - Whether the brief wants this is open: §2.3 asks AMX builds, with AMX proven by `EXE.AMX_BUSY`.
 
@@ -312,28 +312,28 @@ Per run directory `<RESULTS_ROOT>/<YYYY-MM-DD>/<YYYYmmddTHHMMSSZ>-<experiment_na
 
 | file:line | value |
 |---|---|
-| `scripts/submit_cresco8.sh:12` | `REPO=/afs/enea.it/por/user/crainic/dev/benchmark` |
+| `scripts/submit_cresco8.sh:12` | `REPO=<redacted: cluster value; see the git-ignored env file>` |
 | `scripts/submit_cresco8.sh:13` | `CONFIG=${REPO}/configs/cluster/cresco8.env` |
-| `scripts/submit_cresco8.sh:14` | `LOGS=/lpor1/store_0/usr/crainic/slurm-logs` |
-| `scripts/submit_cresco8.sh:20` | `PARTITION=cresco8_hbm_dbg` |
-| `scripts/submit_cresco8.sh:21` | `NODELIST=cresco8-hbm15` |
+| `scripts/submit_cresco8.sh:14` | `LOGS=<redacted: cluster value; see the git-ignored env file>` |
+| `scripts/submit_cresco8.sh:20` | `PARTITION=<redacted: cluster value; see the git-ignored env file>` |
+| `scripts/submit_cresco8.sh:21` | `NODELIST=<redacted: cluster value; see the git-ignored env file>` |
 | `scripts/submit_cresco8.sh:22` | `TIME_LIMIT=01:00:00` |
 | `scripts/submit_cresco8.sh:27` | `CPUS_PER_TASK=112` |
-| `scripts/submit_cresco8.sh:114` | `--account=enea` |
+| `scripts/submit_cresco8.sh:114` | `--account=<redacted: cluster value; see the git-ignored env file>` |
 | `scripts/submit_cresco8.sh:115-116` | `--nodelist`, `--nodes=1 --ntasks=1 --cpus-per-task --exclusive` |
-| `scripts/submit_cresco8.sh:9-10` (comment) | partitions: `cresco8_hbm_dbg` holds `cresco8-hbm[15-16]` (1 h); `cresco8_hbm` holds `cresco8-hbm[01-14]` (1 day) |
+| `scripts/submit_cresco8.sh:9-10` (comment) | partitions: `<redacted: cluster value; see the git-ignored env file>` holds `<redacted: cluster value; see the git-ignored env file>` (1 h); `<redacted: cluster value; see the git-ignored env file>` holds `<redacted: cluster value; see the git-ignored env file>` (1 day) |
 | `scripts/submit_cresco8.sh:23-26` (comment) | Slurm gives 1 CPU unless `--cpus-per-task`; `--exclusive` does not change it |
-| `scripts/submit_cresco8_bf16_campaign.sh:11-16` | `REPO` (same AFS path), `CAMPAIGN=/lpor1/store_0/usr/crainic/results/bf16-xbackend`, `PARTITION=cresco8_hbm`, `NODELIST="cresco8-hbm[01-13]"`; comment "hbm14 has been DOWN since 2026-09-10; hbm[15-16] are the one-hour debug pair" |
+| `scripts/submit_cresco8_bf16_campaign.sh:11-16` | `REPO` (same AFS path), `CAMPAIGN=<redacted: cluster value; see the git-ignored env file>`, `PARTITION=<redacted: cluster value; see the git-ignored env file>`, `NODELIST="<redacted: cluster value; see the git-ignored env file>"`; comment "<redacted: cluster value; see the git-ignored env file> has been DOWN since 2026-09-10; <redacted: cluster value; see the git-ignored env file> are the one-hour debug pair" |
 | `scripts/submit_cresco8_bf16_campaign.sh:38-53` | QOS caps this user at 5 nodes; walltimes 06:00:00 to 23:00:00 per workload; shortest-first order |
 | `scripts/run_cresco8_bf16_flat_campaign.sh:10` | `configs/cluster/cresco8.env` |
 | `scripts/run_cresco8_bf16_flat_campaign.sh:19-23` | required env: `BF16_FLAT_STAGE_REPO`, `BF16_FLAT_CAMPAIGN`, `BF16_FLAT_LOG_ROOT`, `BF16_FLAT_NODE`, `BF16_FLAT_ISA_SHIM` |
-| `scripts/run_cresco8_bf16_flat_campaign.sh:31,235-256` | tmux session `llm-bf16-flat`; `ssh <node>`; rsync staging; comment "x001 -> hbm14", AFS-token reliance (252-254) |
-| `slurm/benchmark.sbatch:32` | `ISA_SHIM=/lpor1/store_0/usr/crainic/isa-shim` |
-| `slurm/benchmark.sbatch:59` | `ATTEST=${LLM_BENCH_ISA_ATTESTATION:-/lpor1/store_0/usr/crainic/slurm-logs/isa-<jobid>.txt}` |
+| `scripts/run_cresco8_bf16_flat_campaign.sh:31,235-256` | tmux session `llm-bf16-flat`; `ssh <node>`; rsync staging; comment "x001 -> <redacted: cluster value; see the git-ignored env file>", AFS-token reliance (252-254) |
+| `slurm/benchmark.sbatch:32` | `ISA_SHIM=<redacted: cluster value; see the git-ignored env file>` |
+| `slurm/benchmark.sbatch:59` | `ATTEST=${LLM_BENCH_ISA_ATTESTATION:-<redacted: cluster value; see the git-ignored env file>}` |
 | `slurm/benchmark.sbatch:17-22` | env inputs `BENCH_CONFIG`, `MODEL_CONFIG`, `WORKLOAD_CONFIG`, `PROFILE_CONFIG`, `BENCH_PROVIDER`, `MODEL_VARIANT`, `BENCH_REPO_ROOT` |
-| `configs/profiles/llamacpp_cpu_*_hbm_cache.yaml:22` (comment) | "Measured on cresco8-hbm[01-16]" |
-| `docs/investigations/llamacpp-placement-instability.md:46-47,242-249` | `/lpor1/store_0/usr/crainic/{isa-probe,images,artifacts,results,slurm-logs}`, container `llamacpp-full-b-df03399b.sif`, jobs 5026480/5026483/5026753-5026776, node `hbm01` |
-| `docs/03:44-48,73`, `docs/05:69-71` | `cresco8-hbm15` (cache), `cresco8-hbm14` (flat), `BF16_FLAT_*` |
+| `configs/profiles/llamacpp_cpu_*_hbm_cache.yaml:22` (comment) | "Measured on <redacted: cluster value; see the git-ignored env file>" |
+| `docs/investigations/llamacpp-placement-instability.md:46-47,242-249` | `<redacted: cluster value; see the git-ignored env file>`, container `<redacted: cluster value; see the git-ignored env file>`, jobs 5026480/5026483/5026753-5026776, node `<redacted: cluster value; see the git-ignored env file>` |
+| `docs/03:44-48,73`, `docs/05:69-71` | `<redacted: cluster value; see the git-ignored env file>` (cache), `<redacted: cluster value; see the git-ignored env file>` (flat), `BF16_FLAT_*` |
 
 Generic `slurm/benchmark.sbatch` has **no** `#SBATCH` directives (the sbatch options are passed by the submit scripts, and `sapienza.example.env` says "Slurm values are deliberately blank", lines 53-58). `SLURM_PARTITION/ACCOUNT/QOS/GPU_REQUEST/TIME_LIMIT` in the env example are never read by any script (`git grep SLURM_PARTITION` finds only the example and docs).
 
@@ -372,7 +372,7 @@ cd /Users/lucian/University/benchmark && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=sr
 | `02_ENVIRONMENT_AND_MODEL_SETUP.md` | venv, native/Docker/Apptainer provider variables, HF gated access, GGUF preparation, preflight | llama.cpp build variables, ISA-specific builds ("the AVX-512 build must have AMX disabled", 40-49), GGUF manifest description (143-151); Docker/GPU obsolete |
 | `03_RUNNING_THE_BENCHMARKS.md` | composition model, profiles list, flat binding contract, logging, fixed workloads table, Slurm submission, result dir, comparison rules | flat-binding contract (44-58), logging (104-121); the rest obsolete; stale statement on `number_of_prompts` (176-179, see §7) |
 | `04_METRICS_AND_RESULTS.md` | schema 2.0, shared API versus backend-native, telemetry scope, provenance list, comparison validity | superseded by brief §4/§7; telemetry-scope wording and "null with warning" principle carry over |
-| `05_CPU_HBM_ROADMAP.md` | what is implemented, CPU-DDR then CPU-HBM campaign plan, platform facts (112 cores, flags, hbm14 flat / hbm15 cache) | platform facts (69-76) and "placement is part of the experiment" paragraph; plan obsolete; it admits no page-residency or bandwidth proof (60-64) |
+| `05_CPU_HBM_ROADMAP.md` | what is implemented, CPU-DDR then CPU-HBM campaign plan, platform facts (112 cores, flags, <redacted: cluster value; see the git-ignored env file> flat / <redacted: cluster value; see the git-ignored env file> cache) | platform facts (69-76) and "placement is part of the experiment" paragraph; plan obsolete; it admits no page-residency or bandwidth proof (60-64) |
 | `06_LITERATURE_RESULTS.md` | published per-shape numbers (Shen, Na, FlexGen, Kurt, THInfer, Fang) with caveats | history (brief §5.2). The shape sources may feed `docs/workloads.md` citations |
 | `investigations/llamacpp-placement-instability.md` | see below | placement conclusions valid for llama.cpp, with the OpenMP caveat below |
 | `refactor/BRIEF.md` | the brief | normative |
@@ -389,7 +389,7 @@ cd /Users/lucian/University/benchmark && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=sr
   3. `-lm none` (`load_mode: none`, read weights into anonymous memory).
 - **Result.** CV across 10 launches: AMX pp512 3.4 %, tg32 3.6 %, harness-shape 3.3 %. AVX-512 1.9 %, 2.2 %, 2.6 %. Throughput up 1.6 to 3.5x. Command rendered at lines 217-224.
 - **Consequence** (141-166): the AMX versus AVX-512 ISA ordering **inverts** once placement is controlled. AVX-512 prefill 1980.5 versus AMX 1083.2 tok/s (non-AMX 1.83x faster on F16); decode AMX 81.8 versus 63.9. The 7.0x AMX-prefill figure "must not be published". The mechanism hypothesis (AMX keeps two copies of the weights) is stated as a hypothesis.
-- **Open items** (180-195): thread sweep not re-run; ISA inversion unconfirmed on quantized/larger models; flat mode blocked (`hbm14` down); serving path unverified; `numa_policy: null` makes `check_compatibility` report `partial`.
+- **Open items** (180-195): thread sweep not re-run; ISA inversion unconfirmed on quantized/larger models; flat mode blocked (`<redacted: cluster value; see the git-ignored env file>` down); serving path unverified; `numa_policy: null` makes `check_compatibility` report `partial`.
 - **Doc defects.**
   - It cites `runner.py:232` (line 29), while the offline `run` is at `runner.py:235` today.
   - It says the telemetry CSVs historically contain `cpu_utilization_percent = 0.0` (211-215).

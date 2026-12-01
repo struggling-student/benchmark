@@ -219,6 +219,11 @@ def test_missing_sysfs_falls_back_to_one_node(
     assert topo.hbm_mode is None
     assert topo.isa is None
     assert any("not provable" in w for w in topo.warnings)
+    # the clustering is unknown here: null with a warning, never a guessed 1 (review F19)
+    assert topo.snc_per_socket is None
+    assert topo.snapshot()["snc_per_socket"] is None
+    assert any("snc_per_socket is unknown" in w for w in topo.warnings)
+    assert not any("different CPU node counts" in w for w in topo.warnings)
     json.dumps(topo.snapshot())
 
 
@@ -292,8 +297,47 @@ def test_format_cpulist() -> None:
     assert format_cpulist([4, 5]) == "4-5"
 
 
-@pytest.mark.parametrize("module", ["topology.py", "placement.py"])
-def test_no_node_literals_in_source(module: str) -> None:
-    text = (SRC / module).read_text(encoding="utf-8")
-    assert not re.findall(r"node[s]?\s*=\s*\[?[0-9]", text)
-    assert not re.findall(r"\b(?:node|nodes)\b.*=.*\b[0-9]+\b", text)
+_REPO = SRC.parents[1]
+
+# Patterns of the earlier narrow guards (topology.py/placement.py and perf.py/markers.py),
+# now applied to every module of the package and to slurm/*.py (review F20).
+_LITERAL_PATTERNS = (
+    r"node[s]?\s*=\s*\[?[0-9]",
+    r"\b(?:node|nodes)\b.*=.*\b[0-9]+\b",
+    r"\b(?:node|nodes|socket|sockets)\s*=\s*\[?\(?[0-9]",
+    r"\b(?:cores|cores_per_socket|physical_cores|cpu_count|n_cores|num_cores)\s*=\s*[0-9]{2,}",
+)
+
+# (file relative to the repository, stripped source line) -> why it is not a hard-coded
+# node id or core count.
+_LITERAL_ALLOWLIST = {
+    (
+        "src/bench/config.py",
+        "socket = 0",
+    ): "default socket ordinal of a one-socket placement config, not a NUMA node id",
+    (
+        "src/bench/engines/vllm_patch.py",
+        "per_rank[rank][node] = per_rank[rank].get(node, 0) + size",
+    ): "byte accumulator: 0 is the initial sum, `node` is a measured key",
+    (
+        "src/bench/monitor/placement.py",
+        "by_node[node] = by_node.get(node, 0) + size",
+    ): "byte accumulator: 0 is the initial sum, `node` is a measured key",
+    (
+        "src/bench/monitor/placement.py",
+        "others[node] = others.get(node, 0) + size",
+    ): "byte accumulator: 0 is the initial sum, `node` is a measured key",
+}
+
+
+def test_no_node_literals_in_source() -> None:
+    files = sorted((_REPO / "src" / "bench").rglob("*.py")) + sorted((_REPO / "slurm").glob("*.py"))
+    assert len(files) > 15
+    found = []
+    for path in files:
+        relative = path.relative_to(_REPO).as_posix()
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if any(re.search(p, line) for p in _LITERAL_PATTERNS):
+                if (relative, line.strip()) not in _LITERAL_ALLOWLIST:
+                    found.append(f"{relative}:{number}: {line.strip()}")
+    assert not found, found
