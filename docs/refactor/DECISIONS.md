@@ -1231,9 +1231,9 @@ unset on purpose ("never invented") until cluster data existed. The first cluste
 variant for `min_share` up to 0.75 and stock up to 0.8; both only for values in (0.5, 0.75]. The patched vLLM's share is
 diluted by the non-worker child processes (about 2 GB of 11.5 GB on the other socket's DDR); its worker alone is 97%.
 *Decision.* `protocol.placement_threshold: 0.70` in `pilot`, `core` and `full`. It is both the share below which
-`placement_match` fails and the `min_share` of `detect_variant`. It sits 0.1 under the lowest healthy share seen
-(patched vLLM, 0.797) and far under the 0.999 of the other engines, so a run whose memory really missed the tier
-(stock vLLM in an HBM cell, 0.0) fails and one with a few GB of auxiliary processes elsewhere does not. A run with no
+`placement_match` fails and the `min_share` of `detect_variant`. At the time of the decision it sat 0.1 under the
+lowest share seen (patched vLLM fp32, 0.797) and far under the 0.999 of the other engines, so a run whose memory really
+missed the tier (stock vLLM in an HBM cell, 0.0) fails; the amendment below shows that the margin did not hold for the q8 cell. A run with no
 campaign (`bench run` without `--protocol-from`) keeps `null`: the key stays optional and nothing is invented for
 ad-hoc runs.
 *Consequences.* `placement_match` is now `pass` or `fail` in campaign runs, and `placement_threshold_unset` and
@@ -1241,3 +1241,16 @@ ad-hoc runs.
 use `vllm-hbm` there. The value rests on one data point (1B, one rank, no SNC4): recheck it with the 8B (R-08), a
 two-rank placement and an SNC4 node, and amend this ADR when a value below 0.70 is measured on a healthy run. Whether
 the auxiliary processes should be left out of the share (they hold about 2 GB on socket 1, R-21) is not decided.
+
+*Amendment (first re-measurement under 0.70, 2026-12-01, same day).* Two pilot cells ran through Slurm on a flat node
+with the threshold set. llama.cpp 1B q8 `hbm-1s`: `placement_match` pass (0.998). Patched vLLM 1B q8 `hbm-1s`:
+**`placement_match` fail, share 0.665 (after load and after run), the run `invalid`, variant `undetermined`**. The
+share is taken over every process of the tree: the worker holds 4.74 of its 5.01 GB on HBM (95%), and two auxiliary
+child processes (1.12 and 0.88 GB) sit on the other socket's DDR, which is a large part of a 7.1 GB tree when the model
+is small (W8A8 1B). The fp32 cell (11.5 GB tree) gave 0.797 and passes. So 0.70 is below what the 1B vLLM q8 cell
+measures for reasons that are not a placement failure of the worker, and every 1B vLLM q8 pilot cell would be
+`invalid` until the value or the way the share is taken changes. Options: (a) a lower value (0.60 passes both cells with
+a margin of 0.065 on the lowest); (b) keep 0.70 and take the share over the worker processes only (the ranks'
+processes; the auxiliary processes are what R-21 asks about), which needs the monitor or the check to tell the worker
+from the helpers; (c) keep both and accept the 1B vLLM cells as `invalid`. Not decided; 0.70 stays in the campaigns until
+Lucian decides. The 8B and 70B trees are dominated by the weights, so the dilution should shrink there (not measured).

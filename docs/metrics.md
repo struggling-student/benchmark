@@ -324,7 +324,9 @@ Three checks depend on numbers that have no source yet:
 
 - **`placement_match` needs a threshold.** `placement_threshold` is a campaign protocol parameter: 0.70 in `pilot`, `core`
   and `full` (ADR-042, from the first cluster shares). With it the check fails when any moment (`after_load`,
-  `after_run`) is below it, and the same value is the `min_share` of the vLLM variant check (V-CHK-2). Without it (a run
+  `after_run`) is below it, and the same value is the `min_share` of the vLLM variant check (V-CHK-2). The share is taken
+  over every process of the tree, so a small model with auxiliary processes on the other socket can fall below it while
+  its worker is on the tier (patched vLLM 1B q8: 0.665, worker 95%; ADR-042 amendment). Without it (a run
   with no campaign) the check is `skipped` with the warning `placement_threshold_unset`, and the measured shares are
   still stored as the check's `value`.
 - **`no_multiplexing`** uses 100 exactly, as the spec says. Whether perf prints a rounded 99.x on a healthy run is not
