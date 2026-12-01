@@ -1,0 +1,8 @@
+{"name": "load_start", "t_ns": 100000000000, "request_index": null}
+{"name": "load_end", "t_ns": 100500000000, "request_index": null}
+{"name": "prewarm_start", "t_ns": 100500000000, "request_index": null}
+{"name": "prewarm_end", "t_ns": 100900000000, "request_index": null}
+{"name": "request_start", "t_ns": 101050000000, "request_index": 0}
+{"name": "prefill_start", "t_ns": 101100000000, "request_index": 0}
+{"name": "first_token", "t_ns": 101160000000, "request_index": 0}
+{"name": "decode_end", "t_ns": 101950000000, "request_index": 0}

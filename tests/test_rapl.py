@@ -173,6 +173,21 @@ def test_window_energy_prorates_partial_intervals() -> None:
     assert w.reason is None and w.energy_net_j is None and w.net_reason is None
 
 
+def test_window_attribution_names_the_shared_joules_and_the_resolution() -> None:
+    """Review F6: [0.5, 1.5] s shares [0, 1] with a window [0.2, 0.5] and [1, 2] with none."""
+    series = PowerSeries(
+        [
+            PowerInterval(0, S, 0, "package", 100.0),
+            PowerInterval(S, 2 * S, 0, "package", 200.0),
+        ]
+    )
+    others = [(S // 5, S // 2)]
+    shared, longest = series.window_attribution(0, "package", S // 2, 3 * S // 2, others)
+    assert shared == pytest.approx(50.0) and longest == S  # 50 J of the window's 150 J
+    assert series.window_attribution(0, "package", S // 2, 3 * S // 2) == (0.0, S)
+    assert series.window_attribution(0, "package", S, 3 * S) == (None, None)  # not covered
+
+
 def test_window_outside_coverage_or_with_null_interval_is_null() -> None:
     rows = [
         PowerInterval(0, S, 0, "package", 100.0),

@@ -557,6 +557,25 @@ def test_amx_build_isa_phrases_are_the_build_scripts_own() -> None:
         assert phrase in tl and phrase in lc
 
 
+def test_amx_unexpected_counts_decode_outside_prefill_only(run: Run) -> None:  # review F6
+    q8(run)
+    leak = {"prefill": 9.0, "decode": 6.0, "decode_outside_prefill": 0}
+    outcome = evaluate(run, perf=PERF_OK, amx_busy_cycles=leak)
+    check = outcome.checks["amx_unexpected"]
+    assert check["result"] == "pass" and check["value"] == {"decode": 0.0}
+    assert "do not overlap prefill" in check["detail"] and "6.0" in check["detail"]
+    busy = {"prefill": 9.0, "decode": 6.0, "decode_outside_prefill": 4}
+    outcome = evaluate(run, perf=PERF_OK, amx_busy_cycles=busy)
+    assert result_of(outcome, "amx_unexpected") == "warn"
+    assert outcome.checks["amx_unexpected"]["value"] == {"decode": 4.0}
+    fp32 = Run(run.path.parent / "fp32")
+    below = {"prefill": 0, "decode": 6.0, "decode_outside_prefill": None}
+    outcome = evaluate(fp32, perf=PERF_OK, amx_busy_cycles=below)
+    check = outcome.checks["amx_unexpected"]
+    assert check["result"] == "pass" and check["value"] == {"prefill": 0.0}
+    assert "no perf interval that does not overlap prefill" in check["detail"]
+
+
 def test_amx_checks_follow_amx_expected_of_run_yaml_and_skip_without_it(run: Run) -> None:
     run.yaml(lambda d: d.pop("amx_expected"))
     outcome = evaluate(run, perf=PERF_OK, amx_busy_cycles={"prefill": 0, "decode": 0})

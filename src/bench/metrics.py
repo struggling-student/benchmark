@@ -40,10 +40,27 @@ only adds the `cv_above_threshold` warning (above = strictly greater).
 **Per phase** (`phase_metrics`, §8.3): `load`, `prefill`, `decode`, each with `per_socket` and
 `total`. perf fields come from `markers.derive_window` over the request's own perf rows (rows whose
 `request_index` is that request; load: rows with no `request_index`), memory fields from `mem`
-requests, compute fields from `compute` requests. Energy comes from the powercap series
-(`power.csv.gz`, `rapl.PowerSeries`), never from perf's RAPL events, which stay a cross-check
-(manager decision, `docs/refactor/STATUS.md` I-2); idle-subtracted values use the campaign's idle
-series. Prefill and decode fields are Stats over the requests; `load` holds single values.
+requests, compute fields from `compute` requests. Prefill and decode fields are Stats over the
+requests; `load` holds single values.
+
+**Energy source** (review F7). Energy comes from the powercap series (`power.csv.gz`,
+`rapl.PowerSeries`). When powercap does not give every socket and domain of every window of a phase
+(`energy_uj` is root-only since Linux 5.10) and perf's RAPL events (`power/energy-pkg/`,
+`power/energy-ram/`, unit Joules, in every perf group) do for every request that ran perf, that
+phase uses perf instead, sliced with the same `PowerSeries` arithmetic (full cover or null) from
+each request's own perf rows. One source per phase, named in `phases.<phase>.energy_source`
+(`powercap` | `perf` | `null`): no value, Stat or total mixes sources. Requests without perf (group
+`none`) have no energy when the phase source is `perf`. Idle subtraction uses the same source: the
+campaign's `idle/power.csv.gz` for powercap, `idle/perf-<group>.csv.gz` energy rows for perf; a
+baseline without that source gives a null `_net` value with `idle_baseline_unavailable`.
+
+**Attribution limit** (review F6). Prorating splits a sampling interval that straddles two phase
+windows by time. `phases.<phase>.shared_fraction` (field → Stat; `load`: field → value) is the part
+of each counted or energy value (total over sockets) that comes from intervals that also overlap
+another phase window, with `window_shared_interval` / `window_below_resolution` warnings
+(`markers.derive_window`, `rapl.PowerSeries.window_attribution`). `MetricsResult.amx_busy_cycles`
+adds `decode_outside_prefill` (decode AMX from intervals that do not overlap that request's
+prefill window) for WP-5.2's `amx_unexpected` check.
 """
 
 from __future__ import annotations
@@ -60,14 +77,18 @@ from pathlib import Path
 from typing import Any
 
 from .monitor.markers import (
+    BELOW_RESOLUTION_MESSAGE,
+    SHARED_MESSAGE,
     Interval,
     PhaseWindows,
     Window,
     derive_window,
     load_phase_windows,
+    other_spans,
+    slice_series,
     warning,
 )
-from .monitor.rapl import PowerSeries
+from .monitor.rapl import PowerInterval, PowerSeries
 from .trace import REQUESTS_FILE, read_jsonl
 
 __all__ = [
@@ -682,6 +703,20 @@ _COUNT_FIELD = {
 }
 _RAW_TO_FIELD = {raw: name for name, raw in _COUNT_FIELD.items()}
 _PERF_FIELDS = (*COMPUTE_FIELDS, *MEM_WINDOW_FIELDS)
+#: Fields with a `shared_fraction` (review F6): the counted perf fields (their `derive_window`
+#: count name) and the energy fields.
+SHARED_FIELDS = {
+    "cycles": "cycles",
+    "ref_cycles": "ref_cycles",
+    "instructions": "instructions",
+    "amx_busy_cycles": "amx_busy_cycles",
+    "llc_misses": "llc_misses",
+    **_COUNT_FIELD,
+    "energy_pkg_j": None,
+    "energy_dram_j": None,
+}
+#: perf's RAPL events → powercap domain names (results-format §7.6 / §7.7).
+_PERF_ENERGY = {"energy_pkg": "package", "energy_ram": "dram"}
 
 
 def _phase_fields(phase: str) -> tuple[str, ...]:
@@ -783,6 +818,19 @@ class _Context:
     nominal: int | None
     nominal_reason: str | None
     notes: _Notes = field(default_factory=_Notes)
+    windows: list[Window] = field(default_factory=list)
+    #: perf's RAPL rows as a `PowerSeries` per perf session (`request_index`; `None` = load).
+    perf_power: dict[int | None, PowerSeries] = field(default_factory=dict)
+    perf_power_reason: str = "perf's RAPL events were not read"
+    perf_idle: PowerSeries | None = None
+    perf_idle_reason: str = "no idle baseline directory was given (campaign idle/)"
+    #: Energy source chosen per phase (`powercap`, `perf` or None).
+    energy_source: dict[str, str | None] = field(default_factory=dict)
+
+    def prefill_of(self, request: int | None) -> Window | None:
+        return next(
+            (w for w in self.windows if w.phase == "prefill" and w.request_index == request), None
+        )
 
 
 def _window_values(
@@ -817,10 +865,12 @@ def _window_values(
 
     for _, _, values in scopes:
         values["duration_s"] = window.duration_s
+    shared: dict[str, float | None] = {}
+    extras: dict[str, Any] = {}
 
     # perf
     if group in ("mem", "compute") or phase == "load":
-        _perf_values(ctx, phase, window, group, request, per, total, path)
+        extras = _perf_values(ctx, phase, window, group, request, per, total, path, shared)
 
     # tokens of the phase
     tokens = None
@@ -897,8 +947,8 @@ def _window_values(
         )
 
     # energy
-    _power_values(ctx, phase, window, request, tokens, per, total, path)
-    return {"per_socket": per, "total": total}
+    _power_values(ctx, phase, window, request, tokens, per, total, path, shared)
+    return {"per_socket": per, "total": total, "shared_fraction": shared, **extras}
 
 
 def _perf_values(
@@ -910,9 +960,12 @@ def _perf_values(
     per: dict[int, dict[str, Any]],
     total: dict[str, Any],
     path: Any,
-) -> None:
+    shared: dict[str, float | None],
+) -> dict[str, Any]:
+    """perf fields of one window into `per`/`total`, their shared fractions into `shared`; returns
+    `{"amx_outside_prefill": …}` for a decode window of a compute request."""
     if not ctx.perf_available:
-        return  # one perf_unavailable warning for the whole run (phase_metrics)
+        return {}  # one perf_unavailable warning for the whole run (phase_metrics)
     rows = [r for r in ctx.perf_rows if r.request_index == request]
     measured_groups = ctx.load_groups if phase == "load" else [group]
     record = derive_window(
@@ -922,6 +975,7 @@ def _perf_values(
         calibration=ctx.calibration,
         unavailable=ctx.unavailable,
         group=group if phase != "load" else "+".join(measured_groups) or None,
+        others=ctx.windows,
     )
     wanted = {n for n in _PERF_FIELDS if _field_group(n) in measured_groups}
     by_socket = {entry["socket"]: entry for entry in record["per_socket"]}
@@ -931,6 +985,12 @@ def _perf_values(
             values[name] = source.get(name)
     for name in wanted:
         total[name] = record["total"].get(name)
+    for name, count in SHARED_FIELDS.items():
+        if count is not None and name in wanted:
+            shared[name] = record["shared_fraction"]["total"].get(count)
+    extras: dict[str, Any] = {}
+    if phase == "decode" and "amx_busy_cycles" in wanted:
+        extras["amx_outside_prefill"] = _amx_outside_prefill(ctx, window, request, rows, total)
     tier_rate = _roofline(ctx.calibration, ctx.tier)
     if "roofline_fraction" in wanted:
         read_field = f"{ctx.tier}_read_gbps" if ctx.tier in ("hbm", "ddr") else None
@@ -983,6 +1043,25 @@ def _perf_values(
                     for n in missing
                 ],
             )
+    return extras
+
+
+def _amx_outside_prefill(
+    ctx: _Context, window: Window, request: int | None, rows: Sequence[Interval], total: Any
+) -> float | None:
+    """Decode `amx_busy` summed over the sockets from the intervals that do not overlap this
+    request's prefill window (review F6): `None` when the decode total itself is `None`, or when
+    some socket has no such interval (the decode window lies inside intervals it shares with
+    prefill)."""
+    if total.get("amx_busy_cycles") is None or not ctx.sockets:
+        return None
+    prefill = ctx.prefill_of(request)
+    spans = [] if prefill is None else other_spans(window, [prefill])
+    amx = [r for r in rows if r.event == "amx_busy"]
+    pieces = slice_series(amx, window.start_ns, window.end_ns, spans)
+    parts = [getattr(pieces.get((s, "amx_busy")), "exclusive_value", None) for s in ctx.sockets]
+    known = [part for part in parts if part is not None]
+    return sum(known) if len(known) == len(parts) else None
 
 
 def _power_values(
@@ -994,39 +1073,78 @@ def _power_values(
     per: dict[int, dict[str, Any]],
     total: dict[str, Any],
     path: Any,
+    shared: dict[str, float | None],
 ) -> None:
-    """powercap energy of one window per socket and in total (ADR-033 window arithmetic)."""
-    if ctx.power is None:
-        return  # one rapl_unavailable warning for the whole run (_run_level_notes)
+    """Energy of one window per socket and in total (ADR-033 window arithmetic), from the phase's
+    one source (`ctx.energy_source`, review F7), with its shared fractions (review F6)."""
+    source = ctx.energy_source.get(phase)
+    if source is None:
+        return  # one rapl_unavailable warning for the whole phase (_run_level_notes)
     names = TOKEN_ENERGY.get(phase, ())
     per_token = bool(names) and tokens is not None
+    explained_all = [*POWER_FIELDS, *(names if per_token else ())]
+    if source == "perf":
+        series = ctx.perf_power.get(request)
+        idle, idle_reason = ctx.perf_idle, ctx.perf_idle_reason
+        if series is None:
+            ctx.notes.add(
+                "not_measured",
+                f"the {phase} energy source is perf (powercap incomplete) and this request ran no "
+                "perf group",
+                [path(sc, s, n) for sc, s in _scopes(per) for n in explained_all],
+                request,
+            )
+            return
+    else:
+        series, idle, idle_reason = ctx.power, ctx.idle, ctx.idle_reason
+    assert series is not None
+    label = "powercap" if source == "powercap" else "perf RAPL"
     duration = window.duration_s
     empty = duration <= 0
+    spans = other_spans(window, ctx.windows)
     sums: dict[str, float | None] = {"pkg": 0.0, "dram": 0.0, "pkg_net": 0.0, "dram_net": 0.0}
+    shared_sums: dict[str, float | None] = {"pkg": 0.0, "dram": 0.0}
+    below: set[str] = set()
     for s, values in per.items():
         got: dict[str, float | None] = {}
         for key, domain in (("pkg", "package"), ("dram", "dram")):
-            result = ctx.power.window_power(
-                s, domain, window.start_ns, window.end_ns, idle=ctx.idle if per_token else None
+            result = series.window_power(
+                s, domain, window.start_ns, window.end_ns, idle=idle if per_token else None
             )
             got[key], got[f"{key}_net"] = result.energy_j, result.energy_net_j
             values[f"energy_{key}_j"] = result.energy_j
             values[f"power_{key}_w"] = result.avg_w
+            where = path("per_socket", s, f"energy_{key}_j")
             if result.energy_j is None:
                 explained = [f"energy_{key}_j", f"power_{key}_w", *(names if per_token else ())]
                 ctx.notes.add(
                     "not_applicable" if empty else "rapl_unavailable",
-                    f"{domain}: {result.reason}",
+                    f"{label} {domain}: {result.reason}",
                     [path("per_socket", s, n) for n in explained],
                     request,
                 )
-            elif per_token and result.energy_net_j is None:
+                shared_sums[key] = None
+                continue
+            if per_token and result.energy_net_j is None:
                 ctx.notes.add(
                     "idle_baseline_unavailable",
-                    f"{domain}: {result.net_reason or ctx.idle_reason}",
+                    f"{label} {domain}: {result.net_reason or idle_reason}",
                     [path("per_socket", s, names[1])],
                     request,
                 )
+            part, longest = series.window_attribution(
+                s, domain, window.start_ns, window.end_ns, spans
+            )
+            if part is None:
+                shared_sums[key] = None
+                continue
+            current = shared_sums[key]
+            shared_sums[key] = None if current is None else current + part
+            if part > 0:
+                ctx.notes.add("window_shared_interval", SHARED_MESSAGE, [where], request)
+            if longest is not None and window.duration_ns < longest:
+                ctx.notes.add("window_below_resolution", BELOW_RESOLUTION_MESSAGE, [where], request)
+                below.add(f"energy_{key}_j")
         if per_token:
             values[names[0]] = _sum_per(got["pkg"], got["dram"], tokens)
             values[names[1]] = _sum_per(got["pkg_net"], got["dram_net"], tokens)
@@ -1034,10 +1152,20 @@ def _power_values(
             sums[key] = None if current is None or got[key] is None else current + got[key]
     if not per:
         sums = dict.fromkeys(sums)
+        shared_sums = dict.fromkeys(shared_sums)
     for key in ("pkg", "dram"):
         energy = sums[key]
         total[f"energy_{key}_j"] = energy
         total[f"power_{key}_w"] = None if energy is None or empty else energy / duration
+        part = shared_sums[key]
+        name = f"energy_{key}_j"
+        shared[name] = None if energy is None or part is None else _fraction(part, energy)
+        if shared[name]:
+            target = [path("total", None, name)]
+            ctx.notes.add("window_shared_interval", SHARED_MESSAGE, target, request)
+        if name in below:
+            target = [path("total", None, name)]
+            ctx.notes.add("window_below_resolution", BELOW_RESOLUTION_MESSAGE, target, request)
     if per_token:
         total[names[0]] = _sum_per(sums["pkg"], sums["dram"], tokens)
         total[names[1]] = _sum_per(sums["pkg_net"], sums["dram_net"], tokens)
@@ -1054,6 +1182,15 @@ def _power_values(
             [path("total", None, n) for n in missing],
             request,
         )
+
+
+def _scopes(per: Mapping[int, Any]) -> list[tuple[str, int | None]]:
+    return [*(("per_socket", s) for s in per), ("total", None)]
+
+
+def _fraction(part: float, value: float) -> float:
+    """Shared part / value; 0 for a value of 0 (no part of it is shared)."""
+    return 0.0 if value == 0 else part / value
 
 
 def _sum_per(a: float | None, b: float | None, tokens: int | None) -> float | None:
@@ -1074,7 +1211,10 @@ def exact_sum(values: Iterable[float | None]) -> int | float | None:
 
 
 def _stats_of(
-    samples: list[tuple[str | None, dict[str, Any]]], phase: str, sockets: list[int]
+    samples: list[tuple[str | None, dict[str, Any]]],
+    phase: str,
+    sockets: list[int],
+    source: str | None,
 ) -> dict[str, Any]:
     """Per-request window values → Stats, each field over the requests whose group measures it."""
     names = _phase_fields(phase)
@@ -1090,7 +1230,13 @@ def _stats_of(
             entry[name] = stat(pick(lambda v, s=s: v["per_socket"][s], name))
         per_socket.append(entry)
     total = {name: stat(pick(lambda v: v["total"], name)) for name in names}
-    return {"per_socket": per_socket, "total": total}
+    shared = {name: stat(pick(lambda v: v["shared_fraction"], name)) for name in SHARED_FIELDS}
+    return {
+        "per_socket": per_socket,
+        "total": total,
+        "shared_fraction": shared,
+        "energy_source": source,
+    }
 
 
 def phase_metrics(
@@ -1155,7 +1301,14 @@ def phase_metrics(
         nominal=nominal,
         nominal_reason=nominal_reason,
         notes=notes,
+        windows=list(phases_windows.windows),
     )
+    if perf_available:
+        ctx.perf_power, ctx.perf_power_reason = _perf_power(rows, notes)
+    else:
+        ctx.perf_power_reason = perf_reason
+    if idle_dir is not None:
+        ctx.perf_idle, ctx.perf_idle_reason = _perf_idle(Path(idle_dir))
     if not socket_list:
         notes.add(
             "perf_no_data", "no socket to report (no topology, no perf or power rows)", ["phases"]
@@ -1167,13 +1320,17 @@ def phase_metrics(
         out["load"] = None
         notes.add("window_missing", "no load window (markers)", ["phases.load"])
     else:
+        _choose_energy_source(ctx, "load", [(None, load)])
         values = _window_values(ctx, "load", load, None, None, None, None)
         out["load"] = {
             "per_socket": [{"socket": s, **values["per_socket"][s]} for s in socket_list],
             "total": values["total"],
+            "shared_fraction": {n: values["shared_fraction"].get(n) for n in SHARED_FIELDS},
+            "energy_source": ctx.energy_source["load"],
         }
     for phase in ("prefill", "decode"):
         samples = []
+        items: list[tuple[int | None, Window, Mapping[str, Any]]] = []
         for record in measured:
             index = _int_or_none(record.get("request_index"))
             window = phases_windows.of_request(index).get(phase) if index is not None else None
@@ -1185,6 +1342,9 @@ def phase_metrics(
                     index,
                 )
                 continue
+            items.append((index, window, record))
+        _choose_energy_source(ctx, phase, [(index, window) for index, window, _ in items])
+        for index, window, record in items:
             tokens = record.get("token_ids")
             samples.append(
                 (
@@ -1200,11 +1360,15 @@ def phase_metrics(
                     ),
                 )
             )
-        out[phase] = _stats_of(samples, phase, socket_list)
+        out[phase] = _stats_of(samples, phase, socket_list, ctx.energy_source[phase])
         if amx_totals is not None:
             amx_totals[phase] = exact_sum(
                 v["total"].get("amx_busy_cycles") for g, v in samples if g == "compute"
             )
+            if phase == "decode" and amx_totals[phase] is not None:
+                amx_totals["decode_outside_prefill"] = exact_sum(
+                    v.get("amx_outside_prefill") for g, v in samples if g == "compute"
+                )
         groups = {g for g, _ in samples}
         for group in ("mem", "compute"):
             if ctx.perf_available and group not in groups:
@@ -1238,16 +1402,132 @@ def _run_level_notes(ctx: _Context, out: Mapping[str, Any]) -> None:
                 if n in _phase_fields(p)
             ],
         )
-    if ctx.power is None:
+    without = [p for p in phases if ctx.energy_source.get(p) is None]
+    if without:
         ctx.notes.add(
             "rapl_unavailable",
-            ctx.power_reason,
+            f"{ctx.power_reason}; perf RAPL: {ctx.perf_power_reason}",
             [
-                f"phases.{p}.{w}.{n}"
-                for p in phases
-                for w in wheres
-                for n in (*POWER_FIELDS, *TOKEN_ENERGY.get(p, ()))
+                *(
+                    f"phases.{p}.{w}.{n}"
+                    for p in without
+                    for w in wheres
+                    for n in (*POWER_FIELDS, *TOKEN_ENERGY.get(p, ()))
+                ),
+                *(f"phases.{p}.energy_source" for p in without),
             ],
+        )
+    for p in phases:  # a shared fraction is defined where its value is
+        block = out[p]["shared_fraction"]
+        for name, value in block.items():
+            if value is None or (isinstance(value, Mapping) and value.get("n") == 0):
+                ctx.notes.add(
+                    "derived_missing",
+                    "needs the value it is a fraction of (that value's warning says why)",
+                    [f"phases.{p}.shared_fraction.{name}"],
+                )
+
+
+def _perf_power(
+    rows: Sequence[Interval], notes: _Notes
+) -> tuple[dict[int | None, PowerSeries], str]:
+    """perf's RAPL rows (`energy_pkg`, `energy_ram`) as one `PowerSeries` per perf session
+    (`request_index`; `None` = the load session), in joules. A row whose unit is not `Joules` is
+    a null interval (`perf_energy_unit`); a series is never scaled by a guessed unit."""
+    grouped: dict[int | None, list[PowerInterval]] = {}
+    units: set[str] = set()
+    for row in rows:
+        domain = _PERF_ENERGY.get(row.event)
+        if domain is None or row.socket is None:
+            continue
+        value = row.value
+        if value is not None and row.unit.strip().lower() != "joules":
+            units.add(row.unit)
+            value = None
+        grouped.setdefault(row.request_index, []).append(
+            PowerInterval(row.t_start_ns, row.t_end_ns, row.socket, domain, value)
+        )
+    if units:
+        notes.add(
+            "perf_energy_unit",
+            f"perf printed RAPL rows with unit(s) {sorted(units)}, not Joules; those intervals are "
+            "null",
+            ["phases"],
+        )
+    if not grouped:
+        return {}, "the perf series have no energy_pkg / energy_ram rows"
+    return {k: PowerSeries(v) for k, v in grouped.items()}, ""
+
+
+def _perf_idle(idle_dir: Path) -> tuple[PowerSeries | None, str]:
+    """The campaign idle baseline's perf RAPL rows (`idle/perf-<group>.csv.gz`, results-format
+    §6.3) as one `PowerSeries`; `(None, reason)` when there are none."""
+    intervals: list[PowerInterval] = []
+    problems: list[str] = []
+    for group in ("mem", "compute"):
+        path = idle_dir / f"perf-{group}.csv.gz"
+        if not path.exists():
+            continue
+        try:
+            series = read_perf_series(path)
+        except (OSError, ValueError, KeyError) as exc:
+            problems.append(f"idle perf-{group}.csv.gz unreadable: {exc}")
+            continue
+        for row in series:
+            domain = _PERF_ENERGY.get(row.event)
+            if domain is None or row.socket is None:
+                continue
+            joules = row.unit.strip().lower() == "joules"
+            value = row.value if joules else None
+            intervals.append(PowerInterval(row.t_start_ns, row.t_end_ns, row.socket, domain, value))
+    if problems:
+        return None, "; ".join(problems)
+    if not intervals:
+        return None, "the idle baseline has no perf energy (no energy rows in idle/perf-*.csv.gz)"
+    return PowerSeries(intervals), ""
+
+
+def _choose_energy_source(
+    ctx: _Context, phase: str, items: Sequence[tuple[int | None, Window]]
+) -> None:
+    """One energy source per phase (review F7): powercap when it gives package and DRAM of every
+    socket for every window of the phase; else perf when its RAPL rows do so for every request
+    that ran perf; else the one that gives any value (powercap first). Never both."""
+    windows = [(index, w) for index, w in items if w.duration_ns > 0]
+    domains = ("package", "dram")
+
+    def known(series: PowerSeries | None, window: Window) -> int:
+        if series is None:
+            return 0
+        return sum(
+            series.window_energy(s, d, window.start_ns, window.end_ns)[0] is not None
+            for s in ctx.sockets
+            for d in domains
+        )
+
+    need = len(ctx.sockets) * len(domains)
+    powercap = sum(known(ctx.power, w) for _, w in windows)
+    with_perf = [(index, w) for index, w in windows if index in ctx.perf_power]
+    perf = sum(known(ctx.perf_power[index], w) for index, w in with_perf)
+    if ctx.power is not None and windows and need and powercap == need * len(windows):
+        source: str | None = "powercap"
+    elif with_perf and need and perf == need * len(with_perf):
+        source = "perf"
+    elif ctx.power is not None and (powercap or not perf):
+        source = "powercap"
+    elif perf:
+        source = "perf"
+    else:
+        source = None
+    ctx.energy_source[phase] = source
+    if source == "perf":
+        why = ctx.power_reason or "powercap does not give every socket and domain of every window"
+        ctx.notes.add(
+            "energy_source_perf",
+            f"{phase}: powercap energy is unavailable or incomplete ({why}); energy comes from "
+            "perf's RAPL events (power/energy-pkg/, power/energy-ram/) for the requests that ran "
+            "a perf group, and idle subtraction uses the idle baseline's perf energy",
+            [f"phases.{phase}.energy_source"],
         )
 
 
@@ -1307,6 +1587,9 @@ class MetricsResult:
     warnings: list[dict[str, Any]]
     #: Exact per-phase sum of `amx_busy_cycles` over the measured requests that measured it
     #: (`None`: no request did). Not part of `summary.json`; the input of WP-5.2's AMX check.
+    #: When decode was measured it also holds `decode_outside_prefill`: the same sum from the
+    #: decode intervals that do not overlap the request's prefill window (`None`: no request has
+    #: such an interval; review F6).
     amx_busy_cycles: dict[str, int | float | None] = field(
         default_factory=lambda: {"prefill": None, "decode": None}
     )
@@ -1389,7 +1672,14 @@ def compute_summary_metrics(
         load_s=load.duration_s if load is not None else None,
         cv=cv_values(metrics, threshold),
         warnings=[*request_notes, *aggregate_notes, *phase_notes],
-        amx_busy_cycles={p: amx_totals.get(p) for p in ("prefill", "decode")},
+        amx_busy_cycles={
+            **{p: amx_totals.get(p) for p in ("prefill", "decode")},
+            **(
+                {"decode_outside_prefill": amx_totals["decode_outside_prefill"]}
+                if "decode_outside_prefill" in amx_totals
+                else {}
+            ),
+        },
     )
 
 

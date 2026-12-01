@@ -105,13 +105,34 @@ Counter series and power series are sliced into windows by the markers (`bench.m
 Rules:
 
 - An interval that straddles a window edge is prorated by overlap, at both edges.
-- Nothing is extrapolated. A window that is only partly covered keeps the covered sum and records `cover` with a
-  `perf_partial_cover` warning.
+- Nothing is extrapolated and nothing is estimated. A window that perf covered only partly gives `null` for that
+  event, with `perf_partial_cover` (or `event_not_counted` when perf printed `<not counted>` for part of it); the
+  warning names the field and the cover fraction, and `cover` is kept in `perf/windows.json`. A partial sum is never
+  reported (review F13). Energy windows follow the same rule (section 7).
 - A request's window is sliced only from that request's own rows (`request_index = k`). The load window is sliced from
   the rows that have no `request_index` (the load session). A late row of the previous session cannot leak in.
 - Memory fields (DDR, HBM, UPI) come from requests in the `mem` group, and compute fields (cycles, instructions, AMX,
   LLC) from the `compute` group. `duration_s`, power and `nominal_bytes_per_token` come from every measured request.
   The per-phase fields are Stats over those requests (`load` has single values).
+
+**The attribution limit (review F6).** Prorating assumes a constant rate inside one sampling interval (200 ms by
+default for perf, `perf_interval_ms`). An interval that straddles two windows is split between them by time, not by
+where the work happened. Decode starts at `first_token`, inside the interval that holds the end of prefill, so a
+part of prefill's counts and joules is reported as decode and the other way round; the same holds at the idle/prefill
+and decode/idle edges. A prefill shorter than one interval lies entirely inside intervals it shares. The
+benchmark does not correct this (there is no measured way to) and applies no threshold. It reports the size of the
+effect instead:
+
+- `phases.<phase>.shared_fraction.<field>`: for every counted field (`cycles`, `ref_cycles`, `instructions`,
+  `amx_busy_cycles`, `llc_misses`, the DDR/HBM/UPI byte fields) and for `energy_pkg_j`, `energy_dram_j`, the part of
+  the value (total over sockets) that comes from intervals that also overlap another phase window. 0 means every
+  count comes from intervals inside no other window; a value of 0 has fraction 0. A Stat over the requests (`load`: one
+  value); `null` exactly where the value is `null`. Per socket it is in `perf/windows.json`.
+- `window_shared_interval` names every field whose shared fraction is above 0, and `window_below_resolution` every
+  field of a window that is shorter than the longest sampling interval overlapping it.
+- The decode AMX check counts only decode intervals that do not overlap prefill (section 8).
+
+Derived fields (`ipc`, `*_gbps`, per-token values) inherit the limit of the counts they come from.
 
 ## 6. Hardware counters (perf)
 
@@ -147,6 +168,10 @@ warns.
   `row_arrival`.
 - **No multiplexing.** The enabled/running ratio of every event is recorded as `running_pct` (100 = counted the whole
   interval). Groups are split across requests instead of sharing the PMU.
+- **Not counted.** A row perf prints as `<not counted>` or `<not supported>` is a missing value: empty `value` in the
+  series (never 0), its printed `running_pct` (0.00) kept but not used, `perf.min_running_pct` taken over counted rows
+  only, and one `event_not_counted` warning per group and event naming the requests (review F12). A window that
+  touches such a row is `null` for that event (section 5).
 
 ### 6.3 Byte factors
 
@@ -189,8 +214,22 @@ Names are in results-format §8.3. The definitions:
 
 ## 7. Energy
 
-Energy comes from the Linux powercap tree, not from perf's RAPL events (`bench.monitor.rapl`, ADR-033; manager decision
-recorded in STATUS I-2). perf's `energy_pkg` and `energy_ram` events are kept as a cross-check only.
+Energy comes from the Linux powercap tree (`bench.monitor.rapl`, ADR-033). Since Linux 5.10 `energy_uj` is readable by
+root only, so a run can have no powercap energy while perf, run under `sudo -n`, still counts the RAPL events
+`power/energy-pkg/` and `power/energy-ram/` (both perf groups carry them). perf's RAPL rows are then the fallback
+(review F7):
+
+- **One source per phase.** A phase (`load`, `prefill`, `decode`) uses powercap when powercap gives package and DRAM of
+  every socket for every window of the phase. Otherwise it uses perf when perf's RAPL rows give them for every request
+  that ran a perf group. Otherwise it uses the source that gives any value, powercap first. The choice is
+  `phases.<phase>.energy_source` (`powercap`, `perf`, or `null` with `rapl_unavailable`); a perf choice also adds
+  `energy_source_perf` with powercap's reason. No value, total or Stat mixes the two sources.
+- **perf windows** use the same arithmetic as powercap (`PowerSeries`: full cover or `null`, intervals prorated at the
+  edges), on each request's own perf rows (the load window: the load session's rows). Only rows with perf's unit
+  `Joules` are used; any other unit is a `null` interval with `perf_energy_unit`. A request that ran no perf group
+  (`none`) has no energy when its phase's source is perf (`not_measured`), so those Stats have fewer values.
+- `summary.power` stays the powercap monitor's object (`source: powercap`); the source of the phase values is
+  `phases.<phase>.energy_source`.
 
 - **Domains.** `intel-rapl:<N>` named `package-<id>` is socket `<id>` (the topology's socket id). Its sub-zone named
   `dram` is that socket's DRAM. `psys`, `core`, `uncore` and the `intel-rapl-mmio:*` duplicates are ignored. A socket
@@ -210,6 +249,8 @@ recorded in STATUS I-2). perf's `energy_pkg` and `energy_ram` events are kept as
   each. The mean idle watts per socket and domain are total joules over total time. The `*_net` fields are
   `energy − idle_w × duration_s`. They are `null` with a reason if the baseline is missing or has a `null` interval for
   that socket and domain, and a total needs every socket. A negative net value is reported as it is, never clamped.
+  The baseline has the phase's source: `idle/power.csv.gz` for powercap, the RAPL rows of `idle/perf-<group>.csv.gz`
+  for perf. A baseline without that source gives `null` `_net` values with `idle_baseline_unavailable`.
   The files are in results-format §6.3. The idle phase of the brief is this baseline.
 - On a laptop with no powercap and no perf, every idle value is `null` and the warnings say why.
 
@@ -230,7 +271,11 @@ AMX use is proved, not assumed (brief §2.3, ADR-012).
   ADR-030 refines the per-adapter value. The code, not this table, decides: read `amx_expected` in `run.yaml`.
 - **The checks.** `amx_prefill` fails when prefill AMX is expected and `amx_busy_cycles` in prefill is 0. It is skipped
   with a warning when perf or the event is unavailable. `amx_unexpected` never fails: it warns when AMX cycles are above
-  0 in a phase where AMX is not expected.
+  0 in a phase where AMX is not expected. For decode it counts only the perf intervals that do not overlap the
+  request's prefill window (`decode_outside_prefill`, section 5): the interval that holds `first_token` splits
+  prefill's AMX by time and would otherwise make the check warn on a decode that did no AMX work. The check's detail
+  says so and gives the value with the shared interval. A decode that lies entirely inside intervals shared with
+  prefill cannot be judged: the check is skipped (or notes it) with `window_below_resolution`.
 - Whether `EXE.AMX_BUSY` is above 0 in Q8 prefill and 0 elsewhere on the real engines is a cluster check (V-AMX-1, R-07).
 
 ## 9. Calibration
@@ -266,8 +311,8 @@ is `pass`, `fail`, `warn` or `skipped`.
 | `request_count` | the run does not have exactly W warm-up and R measured requests |
 | `placement_match` | the measured share on the requested tier is below the placement threshold |
 | `amx_prefill` | AMX is expected in prefill and `amx_busy_cycles` there is 0 |
-| `amx_unexpected` | **warns** when AMX cycles are above 0 in a phase where AMX is not expected |
-| `no_multiplexing` | `perf.min_running_pct` is below 100 |
+| `amx_unexpected` | **warns** when AMX cycles are above 0 in a phase where AMX is not expected (decode: intervals that do not overlap prefill) |
+| `no_multiplexing` | `perf.min_running_pct` (counted rows only) is below 100 |
 | `prefix_cache_off` | vLLM reports a prefix-cache hit or an enabled prefix cache. Skipped for other engines. |
 | `cv` | **warns** when the CV of `ttft_s` or `decode_tps` is above `cv_threshold` |
 | `size_budget` | **warns** when the run directory is above 20 MiB (`SIZE_BUDGET_BYTES`, ADR-019) |
@@ -312,4 +357,7 @@ campaign level to `agreement.csv` (results-format §6.2), not per run.
 - The choices `itl_first_k = 8`, the 256-token depth bucket, the placement threshold, the length that counts as a short
   FP32 agreement.
 - UPI bytes per flit.
+- How large the shared fractions are on real runs (prefill of a short prompt may be shorter than one 200 ms interval),
+  whether powercap is readable and perf's RAPL events count on the compute nodes (review F7), and that perf prints
+  `Joules` for them there.
 - Calibration values for `roofline_gbps` and `ref_ghz`.

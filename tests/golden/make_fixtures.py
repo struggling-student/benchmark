@@ -118,8 +118,10 @@ def perf_rows(rates, starts, request_index, override=None):
                 if override and (socket, event) == override[0]:
                     value = override[1][start]
                 index = "" if request_index is None else str(request_index)
+                unit = "Joules" if event.startswith("energy_") else ""  # perf's unit for RAPL
                 lines.append(
-                    f"{t(start)},{t(start + 1)},{index},{socket},{event},{event},{value!r},,100.0\n"
+                    f"{t(start)},{t(start + 1)},{index},{socket},{event},{event},{value!r},"
+                    f"{unit},100.0\n"
                 )
     return lines
 
@@ -176,7 +178,49 @@ def phases_2s() -> None:
     (root / "idle" / "power.csv").write_text("".join(idle), encoding="utf-8")
 
 
+def amx_prefill_only() -> None:
+    """Review F6: all AMX activity is in prefill, inside a 200 ms perf interval that decode
+    shares. One socket, one measured compute request; times in ms after T0 (README.md)."""
+    root = HERE / "amx_prefill_only"
+
+    def at(ms_: float) -> int:
+        return T0 + round(ms_ * MS)
+
+    markers = [("load_start", 0, None), ("load_end", 500, None), ("prewarm_start", 500, None),
+               ("prewarm_end", 900, None), ("request_start", 1050, 0), ("prefill_start", 1100, 0),
+               ("first_token", 1160, 0), ("decode_end", 1950, 0)]
+    write_jsonl(root / "markers.jsonl",
+                [{"name": n, "t_ns": at(x), "request_index": i} for n, x, i in markers])
+    stamps = [at(x) for x in (1160, 1360, 1560, 1760, 1950)]
+    write_jsonl(root / "requests.jsonl",
+                [request(0, "measured", "compute", 100, at(1100), at(1160), stamps, 5)])
+    clock = {"schema_version": "1.0", "clock": "CLOCK_MONOTONIC",
+             "start": {"realtime_ns": 1_764_504_000 * S, "monotonic_ns": at(0)},
+             "end": {"realtime_ns": 1_764_504_002 * S, "monotonic_ns": at(2000)}}
+    (root / "clock.json").write_text(json.dumps(clock, indent=2) + "\n", encoding="utf-8")
+
+    rates = {"cycles": 2e8, "ref_cycles": 2e8, "instructions": 4e8, "amx_busy": 0.0,
+             "llc_misses": 1000.0, "energy_pkg": 40.0, "energy_ram": 4.0}
+    lines = [HEADER]
+    for start in range(1000, 2000, 200):
+        for event, value in rates.items():
+            if event == "amx_busy" and start == 1000:
+                value = 300_000.0  # every AMX cycle of the run, spent in [1120, 1150) ms
+            unit = "Joules" if event.startswith("energy_") else ""
+            lines.append(f"{at(start)},{at(start + 200)},0,0,{event},{event},{value!r},{unit},"
+                         "100.0\n")
+    (root / "perf").mkdir(parents=True, exist_ok=True)
+    (root / "perf" / "compute.csv").write_text("".join(lines), encoding="utf-8")
+
+    power = ["t_start_ns,t_end_ns,socket,domain,energy_j\n"]
+    for start in range(0, 2000, 200):
+        power.append(f"{at(start)},{at(start + 200)},0,package,40.0\n")
+        power.append(f"{at(start)},{at(start + 200)},0,dram,4.0\n")
+    (root / "power.csv").write_text("".join(power), encoding="utf-8")
+
+
 if __name__ == "__main__":
     requests_r5()
     special()
     phases_2s()
+    amx_prefill_only()
