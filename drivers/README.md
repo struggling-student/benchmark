@@ -162,7 +162,7 @@ The harness redirects the driver's stdout and stderr to `engine/stdout.log` and 
 | 7 | an output file could not be written |
 
 A driver killed by a signal leaves whatever it wrote; the harness records the signal and marks the run invalid. In
-every non-zero case the files already written are kept (CLAUDE.md rule 4).
+every non-zero case the files already written are kept (brief §12 rule 6).
 
 ## 6. Conformance
 

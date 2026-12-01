@@ -3,7 +3,7 @@
 `run.yaml` describes the launched command, the environment, the manifest and the engine with
 absolute paths: the checkout, the cache with models and builds, the results root, the temporary
 control-pipe directory, the home directory. Committed campaigns (brief §7, ADR-019) must not carry
-those site values (CLAUDE.md rule 5), but the record must stay exact. So every occurrence of a
+those site values (ADR-041), but the record must stay exact. So every occurrence of a
 known root is written as a `${NAME}` token, and the record lists which tokens it uses
 (`environment.path_tokens`); a reader with the same roots expands them back (`expand`).
 

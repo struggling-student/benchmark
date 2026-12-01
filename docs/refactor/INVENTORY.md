@@ -354,6 +354,7 @@ Edits outside the owned list: `tests/test_cli.py`, `tests/test_config.py`, `test
 | WP-7.1a | — | `README.md` (rewritten), `docs/README.md` (rewritten), `docs/overview.md`, `docs/running.md`, `docs/metrics.md`; `docs/refactor/VALIDATION.md` §2 | guides and the first-day runbook; legacy `docs/03_RUNNING_THE_BENCHMARKS.md` content absorbed (flat binding contract in `running.md` §4.4; its result directory belongs to the old layout), the file is retired by WP-7.1b |
 | R-1 | `tests/fixtures/engines/tinyllama/*.txt` (2-socket cells: one combined rank, `--threads` = both sockets) | same files: one rank per socket, `--threads` = one socket's CPUs; new check `amx_build` in `src/bench/checks.py`; `driver.json` `resolved.warnings` in `drivers/vllm_driver.py` | review F1, F14, F11 (ADR-027, ADR-028, ADR-038 amendments); no file removed, no test removed |
 | R-3 | `markers.FULL_COVER` (0.999 cover tolerance) | removed | review F13: a partly covered window is `null`; new `tests/golden/amx_prefill_only/` and `tests/fixtures/perf/compute-not-counted.csv` (review F6, F12; ADR-032/033/037/038 amendments); no test removed |
+| manager, 2026-12-01 | `CLAUDE.md` (standing rules of the refactor's agent sessions) | removed | Lucian: not needed after the merge; its citations point to brief §12 and the new ADR-041 (site values); no test depended on it |
 ### Removed in I-3 (manager integration)
 
 - `store._checks` (the stub checks, with `trace_valid` built from `Engine.collect` problems), the `metrics_not_computed`

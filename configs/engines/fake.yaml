@@ -1,6 +1,6 @@
 # Test engine (WP-1.2): a Python driver that implements drivers/README.md with synthetic timing and token ids.
 # It loads no model and has no upstream; every number it produces is synthetic and proves function only
-# (CLAUDE.md rule 2). The all-zero commit below is a placeholder required by the engine schema (ADR-002), not a
+# (brief §12 rule 2). The all-zero commit below is a placeholder required by the engine schema (ADR-002), not a
 # real revision.
 schema_version: "1.0"
 kind: engine

@@ -291,7 +291,7 @@ above 20 MB; **no Git LFS** in v1 (the cluster's git-lfs availability is unknown
 small); `results/_local/` git-ignored.
 
 *Amendment (2026-12-01, manager; STATUS follow-ups (a) and (b) after the WP-7.3 review).* Committed campaigns must
-not carry site paths (CLAUDE.md rule 5), but `run.yaml` must stay an exact record. So the harness writes every site
+not carry site paths (ADR-041), but `run.yaml` must stay an exact record. So the harness writes every site
 root in `run.yaml` as a `${NAME}` token and lists the names used in `environment.path_tokens` (`bench.sitepaths`):
 `RUN_DIR`, `RESULTS_ROOT`, `CONTROL_DIR`, `REPO`, `HOME`, every private `BENCH_*` variable whose value is an absolute
 path (by its own name, e.g. `${BENCH_CACHE}`), `HF_HOME`, `HF_HUB_CACHE` and `TMPDIR`; the longest root wins, only
@@ -384,7 +384,7 @@ it). The profile is used **only for planning** when the machine that runs `bench
 time capacity uses the real topology (`bench.topology`, ADR-018) where it is available: `bench plan --topology` and
 `estimate.budget_from_topology` take the per-socket `MemTotal` of the paired HBM nodes and of the CPU nodes, and the
 topology wins over the profile. The profile never contains hostnames, users, gateways or other connection details
-(CLAUDE.md rule 5). 2026-11-30.
+(ADR-041). 2026-11-30.
 
 ### ADR-025 — Long-prompt suite: RULER single-needle NIAH, noise haystack, per-length prompts — **accepted** (WP-2.3 design, to be confirmed by the manager)
 
@@ -1203,3 +1203,21 @@ running submits only the rest; `bench campaign --pending` is unchanged (index.cs
 a useful value depends on the site's KillWait, not verified) adds `--signal=B:TERM@<grace>`; the batch shell is `bench`
 (run-cell.sbatch execs it), so it finalizes the cell in flight. Not verified: `--me` support, that `%j` prints names of
 up to 6 + campaign id + 56 characters untruncated, that sbatch accepts `--signal=B:TERM@S` (V-SLURM-6).
+
+### ADR-041 — Repository rules after `CLAUDE.md` — **accepted** (manager, 2026-12-01; Lucian: "remove the claude.md file since it's not needed anymore")
+
+*Context.* `CLAUDE.md` held the standing rules for the refactor's agent sessions (brief §8, created in Phase 1). The
+refactor is merged and Lucian removed the file. Code and docs cited its numbered rules; six of them have the same rule
+in brief §12, one (site values) has no other home.
+*Decision.* Citations point to brief §12: CLAUDE.md rule 1 → brief §12 rule 1 (never invent; unknown → `null` +
+warning), 2 → rule 2 (local runs prove function), 3 → rule 5 (no hard-coded NUMA ids or core counts), 4 → rule 6
+(never delete or overwrite a result), 6 → rule 7 (engines are not modified in their own repositories; patches in
+`patches/`, requests in `docs/requests/`), and the secrets half of rule 5 → rule 4. The rest of rule 5 is this ADR's
+rule: **no cluster connection details or site values in the repository** — hostnames, users, gateways, partitions,
+accounts, paths of a site — in files, logs or committed results; cluster values live in the git-ignored
+`configs/cluster/*.env` (ADR-040), `HF_TOKEN` comes only from the environment, `run.yaml` writes site roots as
+`${NAME}` tokens and campaigns reach git only through `bench publish` (ADR-019 amendments). Rules 7 (work-package
+paths) and 9 (commit conventions, never push) were rules for the refactor's sessions and end with it.
+*Consequences.* The citations were repointed in one commit; no rule changed meaning. BRIEF and PLAN keep their text
+(they record the plan, which created `CLAUDE.md`). Removal listed in `INVENTORY.md` §6.
+

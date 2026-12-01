@@ -1,7 +1,7 @@
 """Finalizing a run (manager item I-3): metrics (WP-5.1) and validity checks (WP-5.2) in the store.
 
 Every test runs the real fake driver through `execute_cell`; only the stage under test is replaced
-where a failure has to be injected. Nothing here measures performance (CLAUDE.md rule 2).
+where a failure has to be injected. Nothing here measures performance (brief §12 rule 2).
 """
 
 from __future__ import annotations

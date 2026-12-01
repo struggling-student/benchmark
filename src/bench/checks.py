@@ -5,7 +5,7 @@ already computed): no result is written by `evaluate_run`, no result is ever del
 gathers the inputs, calls `evaluate_run`, and writes `checks`, `status`, `reasons` and `warnings`
 into `summary.json` and the `status`/`reasons` columns of `index.csv` (`index_status`).
 
-Rules followed throughout (CLAUDE.md rule 1):
+Rules followed throughout (brief §12 rule 1):
 
 - A check that cannot be decided is `skipped` and always adds a Warning that names the reason. It
   never passes silently and never crashes on a missing file.

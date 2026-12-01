@@ -28,7 +28,7 @@ against one table of cases. `detect_variant` reads measured per-process bytes by
 of `placement.json` `measured.*.per_process[]`, WP-4.3) and names the variant whose signature the
 memory shows.
 
-Nothing here is cluster-validated (CLAUDE.md rule 2): the in-image path of `cpu_worker.py` and the
+Nothing here is cluster-validated (brief §12 rule 2): the in-image path of `cpu_worker.py` and the
 real NUMA behaviour are V-VLLM-2, V-VLLM-8 and V-VLLM-9 in docs/refactor/VALIDATION.md.
 """
 
@@ -347,7 +347,7 @@ def build_mount(config: EngineConfig, work_dir: Path) -> PatchMount:
 
     `config` must be a patched `vllm` variant at `UPSTREAM_COMMIT` whose only patch is
     `PATCH_RELATIVE`. An existing file at the destination is accepted only when it holds the same
-    bytes (never overwritten, CLAUDE.md rule 4).
+    bytes (never overwritten, brief §12 rule 6).
     """
 
     if config.family != "vllm" or not config.patched:

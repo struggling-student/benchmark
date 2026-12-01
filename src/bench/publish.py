@@ -1,6 +1,6 @@
 """`bench publish SOURCE`: copy a finished campaign into the repository with site paths scrubbed.
 
-Campaigns are committed (brief §7, ADR-019) and must not carry site paths (CLAUDE.md rule 5).
+Campaigns are committed (brief §7, ADR-019) and must not carry site paths (ADR-041).
 `run.yaml` already writes its site roots as `${NAME}` tokens (`bench.sitepaths`), but files the
 harness does not write keep them: `engine/driver.json` (`argv`), the engine's own logs, the raw
 `placement/numa_maps-*` files (every mapped file, the model included). Lucian (2026-12-01): scrub
@@ -210,7 +210,7 @@ def publish(
     if source.is_relative_to(LOCAL_RESULTS.resolve()):
         raise PublishError(
             f"{source} holds local runs (results/_local/): they prove function only and are not "
-            "committed (CLAUDE.md rule 2); publish a cluster campaign"
+            "committed (brief §12 rule 2); publish a cluster campaign"
         )
     if not source.is_dir():
         raise PublishError(f"{source}: not a campaign directory")

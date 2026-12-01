@@ -272,7 +272,7 @@ environment only: `export HF_TOKEN=...` in the session that runs `bench prepare`
 `run.yaml` records the **values** of only those `BENCH_*` variables that describe the run itself: `BENCH_LOG_LEVEL`,
 `BENCH_VLLM_MEMORY_NODES`, `BENCH_VLLM_IMAGE_CPU_WORKER`, `BENCH_TEST_ALLOWED_CPUS` and `BENCH_FAKE_*`. Every other
 `BENCH_*` variable, which includes every variable of this env file except `BENCH_LOG_LEVEL`, is recorded by name only,
-in `environment.redacted`, because campaigns are committed (brief §7, CLAUDE.md rule 5).
+in `environment.redacted`, because campaigns are committed (brief §7, ADR-041).
 
 ### 4.2 Submit a campaign
 

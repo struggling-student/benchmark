@@ -6,7 +6,7 @@ whose per-token timing is a configurable sleep with jitter, taken from the real 
 Token ids are a deterministic hash of the prompt and the position, always inside the vocabulary.
 
 Every number it writes is synthetic: it proves that the harness, the trace validator and the store
-work, never anything about performance (CLAUDE.md rule 2).
+work, never anything about performance (brief §12 rule 2).
 
 Failure injection (`--fake-fail MODE`, at request `--fake-fail-request K`), for tests:
 

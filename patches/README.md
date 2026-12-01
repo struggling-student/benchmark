@@ -1,6 +1,6 @@
 # patches/
 
-Changes this benchmark makes to an engine, kept outside the engine's own repository (brief §1.2, CLAUDE.md rule 6).
+Changes this benchmark makes to an engine, kept outside the engine's own repository (brief §1.2, brief §12 rule 7).
 Today there is one: the vLLM CPU-worker patch of the labelled variant `vllm-hbm` (`variant: hbm-patched`, ADR-007,
 ADR-035). A patched result is never presented as stock.
 

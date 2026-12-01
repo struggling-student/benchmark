@@ -1,7 +1,7 @@
 # Planning profile of the target node type (ADR-024). Read only by bench.estimate when the machine that runs
 # `bench plan` is not the target node. At run time the real topology wins (bench.topology; ADR-018, ADR-024).
 # Every value has a `source` and a `label` (measured | derived | assumption | brief). No connection details
-# of any kind belong in this file (CLAUDE.md rule 5).
+# of any kind belong in this file (ADR-041).
 schema_version: "1.0"
 kind: node-profile
 key: xeon-max-9480-2s

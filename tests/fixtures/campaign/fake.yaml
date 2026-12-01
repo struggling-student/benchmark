@@ -1,6 +1,6 @@
 # Test campaign for tests/test_campaign.py: the fake engine only (ADR-022 rejects it in the real
 # planner, so the tests inject a plan). Three cells: smoke 32x8 and 128x16 in FP32, 32x8 in Q8.
-# Synthetic: proves function only (CLAUDE.md rule 2).
+# Synthetic: proves function only (brief §12 rule 2).
 schema_version: "1.0"
 kind: campaign
 key: fake

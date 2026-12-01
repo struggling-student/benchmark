@@ -5,7 +5,7 @@ The patched `cpu_worker.py` is executed against a small fake of the vLLM modules
 (`_FakeVllm`): enough to construct `CPUWorker` and call `determine_available_memory`, recording
 what reaches `torch.ops._C.init_cpu_memory_env` and `get_memory_node_info`. The stock vendored file
 runs against the same fake, so "unset = stock" is checked call for call. Node ids and core counts
-come from the topology fixtures through `bench.topology` / `bench.placement` (CLAUDE.md rule 3).
+come from the topology fixtures through `bench.topology` / `bench.placement` (brief §12 rule 5).
 Nothing here proves anything about real NUMA behaviour (rule 2).
 """
 

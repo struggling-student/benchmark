@@ -5,7 +5,7 @@ into a temporary directory: it implements exactly the calls the driver makes (`A
 `AsyncLLM.from_engine_args` / `generate`, `TokensPrompt`, `SamplingParams`, `RequestOutputKind`)
 with deterministic tokens. The adapter is tested with dry-run command dumps (golden files under
 `tests/fixtures/engines/vllm/`; regenerate with `BENCH_UPDATE_GOLDEN=1`). Nothing here proves
-anything about vLLM or about performance (CLAUDE.md rule 2); `docs/engines/vllm.md` lists what is
+anything about vLLM or about performance (brief §12 rule 2); `docs/engines/vllm.md` lists what is
 verified and what is not.
 """
 

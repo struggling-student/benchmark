@@ -7,7 +7,7 @@
   `bench campaign` exit 128 + the signal number and run nothing else.
 - F4: `run.yaml` records only the names of the private `BENCH_*` variables.
 
-Fake engine only: this proves function, never performance (CLAUDE.md rule 2).
+Fake engine only: this proves function, never performance (brief §12 rule 2).
 """
 
 from __future__ import annotations

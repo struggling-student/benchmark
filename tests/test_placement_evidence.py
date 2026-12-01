@@ -649,7 +649,7 @@ def test_missing_engine_report_warns_only_when_expected(tmp_path: Path) -> None:
 
 
 # --------------------------------------------------------------------------------------------------
-# source hygiene (CLAUDE.md rule 3)
+# source hygiene (brief §12 rule 5)
 
 
 def test_no_node_or_socket_literals_in_source() -> None:

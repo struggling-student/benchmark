@@ -138,4 +138,4 @@ GGUF's FP16 values stored as FP32 (`scale_storage_dtype: f32`), recorded in the 
 **Requests.** What the benchmark needs from the engine is in `docs/requests/tinyllama.md` (R-1 to R-10): an installable
 library and header, a prewarm call, a driver-callable JSON report, `--prompt-ids` with an exact output length, errors that
 return, a header-only read, a KV reset guarantee, a per-request profile, clock documentation and one resolved-configuration
-call. The engine is not edited (CLAUDE.md rule 6); each request names its workaround.
+call. The engine is not edited (brief §12 rule 7); each request names its workaround.

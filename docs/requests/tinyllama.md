@@ -1,7 +1,7 @@
 # Requests to TinyLlama.c
 
 These are requests from the benchmark to TinyLlama.c (Q-11). Nothing here has been changed in the TinyLlama.c
-repository (CLAUDE.md rule 6). Each item says what is missing, why the benchmark needs it, the API we propose and
+repository (brief §12 rule 7). Each item says what is missing, why the benchmark needs it, the API we propose and
 what the driver does until then.
 
 The source references are to the pinned commit `c5c73e36f074addc08d705da7635101cda19c785`

@@ -22,7 +22,7 @@ Short names: **brief** = `docs/refactor/BRIEF.md`; **ADR-n** = `docs/refactor/DE
 | Usable HBM budget | 56 GiB per socket, a budget until the HBM nodes' `MemTotal` is read (V-CAP-1) | ADR-017, X70:143 |
 
 The code never uses these numbers: core counts, node ids and capacities come from discovery at run time (brief §12
-rule 5, CLAUDE.md rule 3). The one place that holds planning numbers for the target node is
+rule 5). The one place that holds planning numbers for the target node is
 `configs/nodes/xeon-max-9480-2s.yaml` (ADR-024); every value in it has a source and a label (`brief`, `measured`,
 `derived`, `assumption`). It is read only by `bench plan` and the estimator when the machine that runs them is not the
 target; at run time the real topology wins. It holds no host names or connection details.

@@ -857,7 +857,7 @@ class _Session:
 
 
 def _gzip_write(path: Path, text: str) -> None:
-    """Write gzip text; never overwrite (CLAUDE.md rule 4)."""
+    """Write gzip text; never overwrite (brief §12 rule 6)."""
     with open(path, "xb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as handle:
         handle.write(text.encode("utf-8"))
 

@@ -36,7 +36,7 @@ A failed, crashed or killed driver, or a harness error, still leaves a run direc
 `status: invalid` and the reason (brief §4.6). So does SIGTERM or SIGHUP to the harness (a Slurm
 time limit, `scancel`): the driver tree is killed, the run is finalized with the `harness` reason
 `terminated: SIGTERM` and its index row, then `Terminated` is raised (R-2). Only SIGKILL leaves a
-run directory without `summary.json`. Nothing is deleted or overwritten (CLAUDE.md rule 4).
+run directory without `summary.json`. Nothing is deleted or overwritten (brief §12 rule 6).
 
 `run.yaml` `environment.variables` holds the values of the run-describing variables only; the other
 `BENCH_*` variables (private site values from the cluster env file) and secret-looking names are
@@ -154,7 +154,7 @@ _SECRET_MARKERS = ("TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "API_K
 #: override (ADR-040) and the fake engine's synthetic behaviour (`bench.engines.fake`). Every other
 #: `BENCH_*` variable (the cluster env file's `BENCH_SLURM_*`, `BENCH_CONFIG`, `BENCH_CACHE`,
 #: `BENCH_*_ROOT`, `BENCH_VENV`, `BENCH_MODULES`, ...) holds private site values (brief §7,
-#: CLAUDE.md rule 5): only its name is recorded, in `environment.redacted`.
+#: ADR-041): only its name is recorded, in `environment.redacted`.
 RUN_DESCRIBING_BENCH_VARIABLES = frozenset(
     {
         "BENCH_LOG_LEVEL",

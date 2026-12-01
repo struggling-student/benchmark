@@ -62,7 +62,7 @@ KEY_PATTERN = re.compile(r"^[a-z0-9][a-z0-9.-]*$")
 _COMMIT = re.compile(r"^[0-9a-f]{40}$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
-# Environment variables an engine config may never set (CLAUDE.md rule 5; ADR-004/007; ADR-012).
+# Environment variables an engine config may never set (brief §12 rule 4; ADR-004/007; ADR-012).
 _FORBIDDEN_ENV = {
     "*": ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "ONEDNN_DEFAULT_FPMATH_MODE"),
     "vllm": ("OMP_PROC_BIND", "OMP_PLACES"),
@@ -468,7 +468,7 @@ class Protocol:
     cv_threshold: float = 0.05
     #: Share of the run's memory on the requested tier below which `placement_match` fails
     #: (brief §4.6, ADR-038), in (0, 1]. `None` (the default) = no sourced value yet: the check is
-    #: `skipped` with `placement_threshold_unset`. Never invented (CLAUDE.md rule 1).
+    #: `skipped` with `placement_threshold_unset`. Never invented (brief §12 rule 1).
     placement_threshold: float | None = None
 
     def perf_group(self, request_index: int) -> str | None:

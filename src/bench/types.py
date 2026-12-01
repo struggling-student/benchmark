@@ -4,7 +4,7 @@
 engine adapters (`bench.engines`). Placement resolution turns a placement treatment
 (`configs/placements/<key>.yaml`) plus the discovered topology into this object; adapters only read
 it. It never contains literals chosen by hand: every CPU and node id comes from topology discovery
-(CLAUDE.md rule 3).
+(brief §12 rule 5).
 """
 
 from __future__ import annotations

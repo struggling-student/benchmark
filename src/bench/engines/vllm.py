@@ -25,7 +25,7 @@ build key, ADR-026). The adapter builds, for one cell:
   built by `_placeholder_wrapper`, which mirrors `launch.apptainer_command` when the runtime or
   the image file is missing (a test keeps the two identical).
 
-Nothing here is cluster-validated (CLAUDE.md rule 2); `docs/engines/vllm.md` lists what is verified
+Nothing here is cluster-validated (brief §12 rule 2); `docs/engines/vllm.md` lists what is verified
 and what is not.
 """
 

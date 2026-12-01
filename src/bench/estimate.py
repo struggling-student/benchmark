@@ -2,7 +2,7 @@
 
 Everything here is a pure function over config objects, except `load_node_profile`, which reads
 `configs/nodes/<key>.yaml`. Nothing is guessed: an unknown input gives `None` and a warning that
-names the reason (CLAUDE.md rule 1). Every constant carries its source or the label "assumption".
+names the reason (brief §12 rule 1). Every constant carries its source or the label "assumption".
 
 Citation shorthand: **P0** = `docs/refactor/phase0/workloads-capacity-cost.md`; **X8** / **X70** =
 `TL@6647545:docs/results/xengine-{8b,70b}.md` (line numbers as cited in P0); **ADR-n** =

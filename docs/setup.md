@@ -14,7 +14,7 @@ Sources: **brief** = `docs/refactor/BRIEF.md`; **ADR-n** = `docs/refactor/DECISI
 
 ## 1. Where things live
 
-Four locations stay apart. Nothing in the last three is ever committed (CLAUDE.md rule 5; `.gitignore` already
+Four locations stay apart. Nothing in the last three is ever committed (brief §12 rule 4, ADR-041; `.gitignore` already
 excludes `*.gguf`, `*.bin`, `*.safetensors`, `*.sif`, `results/_local/` and `configs/cluster/*.env`).
 
 | Location | Holds | Set by |

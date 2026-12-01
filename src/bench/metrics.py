@@ -7,7 +7,7 @@ Normative: brief §4.4 (metrics from the trace), §4.5 (hardware and power per p
 energy is `bench.monitor.rapl` (WP-4.2, ADR-033). Nothing here re-implements them.
 
 Everything is a pure function over files and dicts: no engine, no store, and no file is written
-(results are never rewritten by this module, CLAUDE.md rule 4; the store writes what it returns).
+(results are never rewritten by this module, brief §12 rule 6; the store writes what it returns).
 
 **Per request** (`request_metrics`, results-format §8.1). Stamps are ns of `CLOCK_MONOTONIC`. With
 `N = len(token_ids)` generated tokens and `P = prompt_tokens`:

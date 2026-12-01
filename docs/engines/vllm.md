@@ -2,7 +2,7 @@
 
 Build (image by digest) and model files (FP32 snapshot, W8A8 snapshot): [setup.md](../setup.md). Status: **implemented and tested locally with a fake `vllm` package and golden command dumps. Nothing here is
 cluster-validated** (`docs/refactor/VALIDATION.md`: V-VLLM-1 … V-VLLM-5). Local tests prove function, never
-performance (CLAUDE.md rule 2).
+performance (brief §12 rule 2).
 
 Code: `drivers/vllm_driver.py` (the driver, runs inside the image), `src/bench/engines/vllm.py` (the adapter),
 `scripts/build-vllm.sh` (image pull), `configs/engines/vllm.yaml` and `configs/engines/vllm-hbm.yaml`.
