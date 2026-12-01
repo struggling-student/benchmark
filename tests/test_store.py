@@ -147,7 +147,7 @@ def test_run_yaml_has_the_fields_of_the_format(tmp_path: Path) -> None:
     assert "PYTHONPATH" in record["command"]["env"]
     assert {"hostname", "python", "kernel", "variables", "redacted"} <= set(record["environment"])
     assert record["checkpoint"]["class"] == "q8" and record["checkpoint"]["artifact"] is None
-    assert {w["code"] for w in record["warnings"]} >= {"revision_unresolved", "manifest_not_built"}
+    assert "manifest_not_built" in {w["code"] for w in record["warnings"]}
     assert record["created_utc"].endswith("Z")
 
 

@@ -3,6 +3,8 @@ argv:
   apptainer
   exec
   --cleanenv
+  --home
+  <container-home>
   --env
   HF_HUB_OFFLINE=1
   --env

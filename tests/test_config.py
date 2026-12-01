@@ -183,8 +183,12 @@ def test_workload_manifest_is_strict(tmp_path: Path) -> None:
 
 def test_model_facts_and_revisions() -> None:
     small = c.load_model("llama-3.2-1b")
-    assert small.revision is None
-    assert any("revision is null" in w for w in small.warnings)
+    # recorded by the first real `bench prepare --record-revision` (CRESCO8, 2026-12-01)
+    assert small.revision == "9213176726f574b556790deb65791e0c5aa438b6"
+    assert not any("revision is null" in w for w in small.warnings)
+    unresolved = c.load_model("llama-3.1-8b")  # gated, not prepared yet: null with a warning
+    assert unresolved.revision is None
+    assert any("revision is null" in w for w in unresolved.warnings)
     assert small.fact("tied_embeddings") is True
     assert small.fact("head_dim") == 64
     assert all(fact.source for fact in small.architecture.values())

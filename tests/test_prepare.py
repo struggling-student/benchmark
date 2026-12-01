@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import shutil
 import subprocess
 import sys
@@ -131,9 +132,20 @@ class FakeHub:
 
 @pytest.fixture
 def configs(tmp_path: Path) -> Path:
-    """A writable copy of configs/ (record-revision edits it)."""
+    """A writable copy of configs/ (record-revision edits it), with the 1B back in its state before
+    the first `bench prepare`: the repository pins the revision that the first real preparation
+    recorded (2026-12-01), and these tests are about that first preparation."""
     shutil.copytree(
         ROOT / "configs", tmp_path / "cfg" / "configs", ignore=shutil.ignore_patterns("cluster")
+    )
+    model = tmp_path / "cfg" / "configs" / "models" / "llama-3.2-1b.yaml"
+    model.write_text(
+        re.sub(
+            r"9213176726f574b556790deb65791e0c5aa438b6[ \t]*# recorded by[^\n]*",
+            "null",
+            model.read_text(encoding="utf-8"),
+        ),
+        encoding="utf-8",
     )
     return tmp_path / "cfg"
 
