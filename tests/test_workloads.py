@@ -465,8 +465,12 @@ def test_tokenizer_hashes_of_the_three_models_are_recorded_or_null_with_a_warnin
             assert record["warnings"], f"{model}: null hash needs a warning"
         else:
             assert re.fullmatch(r"[0-9a-f]{40}", record["revision"])
-            assert record["official"] is False and record["mirror_of"]
-            assert any("not verified" in w for w in record["warnings"])
+            if record["official"]:
+                # the official repository (the 1B since 2026-12-01): no mirror
+                assert record["mirror_of"] is None and record["repo"].startswith("meta-llama/")
+            else:
+                assert record["mirror_of"]
+                assert any("not verified" in w for w in record["warnings"])
         assert record["bos_id"] == BOS and record["vocab_size"] == VOCAB
     # The 70B pin is the revision of the model config (one source of truth for comparability).
     assert (

@@ -9,8 +9,9 @@ Decisions: ADR-014 (depth), ADR-015 (suites and manifests), ADR-022 (real engine
 `docs/refactor/phase0/workloads-capacity-cost.md` §3.
 
 **Status of the data.** The `natural-v1` and `long-prompt-v1` manifests are built (2026-11-30) and verify (see
-"Commands"). Each stream has two manifests (one per distinct tokenizer file): `natural-v1` 603559 and 603764 bytes,
-`long-prompt-v1` 1152262 and 1152467 bytes. The corpus of `natural-v1` comes from a pinned Hugging Face copy of a Project
+"Commands"). Each stream has one manifest, shared by all three models (the 1B, 8B and 70B tokenizer files are byte-identical since
+the 1B was re-pinned to the official repository on 2026-12-01, see "Tokenizer provenance"): `natural-v1` 603918 bytes,
+`long-prompt-v1` 1152621 bytes. The corpus of `natural-v1` comes from a pinned Hugging Face copy of a Project
 Gutenberg ebook, because `www.gutenberg.org` resolves to `127.0.0.1` on the development machine (see "Corpus"). **Nothing
 here was measured on an engine**: workloads define inputs, and no real model has run them yet (VALIDATION V-WL-1 to V-WL-5).
 
@@ -144,21 +145,28 @@ was read only for `bos_token` (`<|begin_of_text|>` in all three).
 
 | model key | repo (revision) | official? | `tokenizer.json` sha256 | bytes |
 | --- | --- | --- | --- | --- |
-| `llama-3.2-1b` | `unsloth/Llama-3.2-1B-Instruct` (`5a8abab4a5d6f164389b1079fb721cfab8d7126c`), mirror of `meta-llama/Llama-3.2-1B-Instruct` | no | `6b9e4e7fb171f92fd137b777cc2714bf87d11576700a1dcd7a399e7bbe39537b` | 17209920 |
+| `llama-3.2-1b` | `meta-llama/Llama-3.2-1B-Instruct` (`9213176726f574b556790deb65791e0c5aa438b6`), the official repository (re-pinned 2026-12-01; the manifests were first built from the `unsloth/Llama-3.2-1B-Instruct` mirror at `5a8abab4…`, sha256 `6b9e4e7f…`, 17209920 bytes) | yes | `79e3e522635f3171300913bb421464a87de6222182a0570b9b2ccba2a964b2b4` | 9085657 |
 | `llama-3.1-8b` | `NousResearch/Meta-Llama-3.1-8B-Instruct` (`d10aef7999a2b5ba950ab3974312feeedbfe0b77`), mirror of `meta-llama/Llama-3.1-8B-Instruct` | no | `79e3e522635f3171300913bb421464a87de6222182a0570b9b2ccba2a964b2b4` | 9085657 |
 | `llama-3.1-70b` | `NousResearch/Meta-Llama-3.1-70B-Instruct` (`d50656ee28e2c2906d317cbbb6fcb55eb4055a84`, the revision of `configs/models/llama-3.1-70b.yaml`) | no (mirror of `meta-llama/Llama-3.1-70B-Instruct`) | `79e3e522635f3171300913bb421464a87de6222182a0570b9b2ccba2a964b2b4` | 9085657 |
 
-Computed result: **8B and 70B are byte-identical; the 1B file differs** (different size and sha256). So two manifests
-are built: `79e3e522….json` (8B and 70B) and `6b9e4e7f….json` (1B). For information, I also compared the two distinct
-files after loading them as JSON: the vocabulary (128256 entries), the merge list (280147 entries, once pairs written as
+Computed result of 2026-11-30: **8B and 70B are byte-identical; the unsloth 1B mirror file differed** (different size and
+sha256), so two manifests were built. **Cluster finding of 2026-12-01 (V-WL-2):** the first `bench prepare` of the 1B
+refused, because the official `meta-llama/Llama-3.2-1B-Instruct` file (`9213176…`) has sha256 `79e3e522…`, the hash of the
+8B/70B file, not the mirror's. Compared as JSON, the mirror and the official file are equal in vocabulary, special tokens,
+normalizer, pre-tokenizer, post-processor, decoder and all 280147 merges in the same order (the mirror writes merges as
+pairs, the official file as `"a b"` strings); 2004 test texts encode to the same ids with both (tokenizers 0.21.4). The
+1B was re-pinned to the official repository and both streams rebuilt: the token ids, the per-length prompt hashes and
+the needle positions are identical to the mirror-built manifests, and only the `tokenizer` record of the shared
+`79e3e522….json` changed (it now lists `llama-3.2-1b`), so its file sha256 (`workload_manifest_sha256`) changed. The
+`6b9e4e7f….json` manifests were removed. Earlier comparison of the two distinct files after loading them as JSON: the vocabulary (128256 entries), the merge list (280147 entries, once pairs written as
 lists are joined with a space), `added_tokens`, `pre_tokenizer`, `normalizer` and `decoder` are equal, and one
 tokenization of a ≈ 20000-word test text gave the same ids; the 1B file only serialises the merges differently. The
 `post_processor` was not compared. The two manifests are therefore expected to hold the same ids; this is not
 assumed by the code (it builds each from its own file).
 
-**Not verified:** byte identity of any mirror file with the gated official repository (the official 1B/8B repos need
-`HF_TOKEN`, which was not available). `bench prepare` (WP-3.5) will record the official hashes when it downloads the
-pinned snapshots with a token; a hash that differs from this index is then a finding to report, not to hide.
+**Not verified:** byte identity of the 8B and 70B mirror files with the gated official repositories (the official 8B/70B
+repositories were not downloaded). The official 1B file was verified on 2026-12-01. `bench prepare` compares the official
+hash with this index when it downloads a pinned snapshot; a hash that differs is a finding to report, not to hide.
 If `HF_TOKEN` is already set in the environment, a future maintainer may add official-repo records to `sources.json`
 (never print, write or log the token).
 
@@ -240,7 +248,7 @@ question I can answer; the Apache-2.0 notice is kept regardless. wonderwords (a 
 
 **Files.** `sources.json` (hand-maintained: RULER pin and file hashes, licence, task strings, seed, depth, tokenizers
 copied from `natural-v1`, test-checked equal), `index.json` (model → manifest + warnings), and
-`6b9e4e7f….json` (1B) and `79e3e522….json` (8B and 70B), 1152262 and 1152467 bytes (below the 2 MB warning size).
+`79e3e522….json` (all three models), 1152621 bytes (below the 2 MB warning size).
 Manifest keys: `prompts` (`{n: {ids, sha256, needle_index, filler_tokens}}`, sha256 = `bench.store.prompt_sha256`),
 `parts` (the five texts and their ids, enough to rebuild every prompt without a tokenizer), `ids` (the shortest
 prompt), `lengths` (its hash), `prompt_layout: "per-length"`, `source`, plus the `natural-v1` keys.
