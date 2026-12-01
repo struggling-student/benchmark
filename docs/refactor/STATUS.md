@@ -11,7 +11,7 @@ with disjoint files: WP-7.1a (README, `docs/README.md`, overview, running, metri
 consistency checker (`tools/check_docs.py`) in parallel; the manager runs it on the new docs after 7.1 merges. WP-7.3
 (fresh Opus review with only the brief and the repository) follows. WP-7.1a/b, WP-7.2 and WP-7.3 are done; the review's 20 findings
 (`docs/refactor/REVIEW.md`) are being fixed in R-1..R-4: all four are merged (`REVIEW.md` has the fix of each
-finding). Final state: 1257 passed, 6 skipped; ruff and `tools/check_docs.py` clean. F2 is plumbing only: the
+finding). Final state after follow-ups (a)/(b): 1281 passed, 6 skipped; ruff and `tools/check_docs.py` clean. F2 is plumbing only: the
 threshold is `null` until Lucian chooses it. Everything is local; nothing is cluster-validated.
 
 **Phase 6 — done (2026-11-30).** WP-6.1 (`bench campaign`), WP-6.2 (Slurm scripts, `cresco8.example.env`,
@@ -138,14 +138,18 @@ Store changes no single WP owns; done by the manager once their inputs have merg
 - Results-format additions of R-1..R-3 (manager, `f078bff`, pending Q-10): `engine.build.amx_compiled`,
   `protocol.placement_threshold`, the `BENCH_*` redaction rule, checks `prewarm` and `amx_build`, `terminated:` harness
   reason, `shared_fraction`, `energy_source`, null partial windows, new warning codes; driver contract 1.2.
-- Follow-ups from R-2/R-3 (not done): (a) `run.yaml` `command.argv`/`command.env` and `HF_HUB_*` variables still hold
-  absolute site paths (model, build, run dir, cache) that would be committed with a campaign; (b) `bench run
-  --protocol-from PATH` builds the results directory from the raw argument, so an absolute path escapes the results
-  root (pre-existing); (c) a SIGTERM during the idle baseline leaves the hidden recording directory behind (never a
-  result); (d) `window_shared_interval` will fire on nearly every real run while `shared_fraction` already carries the
-  number: keep as a warning or make it data only (Lucian); (e) `index.csv` cannot name skipped checks (a column means a
-  schema bump); (f) one unidentified test failure in 1 of 5 full runs in R-2 and one `test_rapl.py` thread test failure
-  while edits landed mid-run in R-1 integration; neither reproduced: possibly load-sensitive tests.
+- Follow-ups from R-2/R-3: (a) [done, `db4a8dc`, ADR-019 amendment] `run.yaml` writes site roots as `${NAME}` tokens
+  (`environment.path_tokens`); still holding site paths, kept byte-exact on purpose: `engine/driver.json` `argv`, the
+  engine logs, raw `placement/numa_maps-*` (Lucian: scrub or refuse at commit time?); (b) [done, `db4a8dc`] campaign
+  directory names must match the key pattern: `--protocol-from PATH` files under the campaign key, `--campaign-id` is
+  checked (it could also escape the root); (c) a SIGTERM during the idle baseline leaves the hidden recording directory
+  behind (never a result); (d) `window_shared_interval` will fire on nearly every real run while `shared_fraction`
+  already carries the number: keep as a warning or make it data only (Lucian); (e) `index.csv` cannot name skipped
+  checks (a column means a schema bump); (f) tests that failed once under full-suite load and never on rerun: one
+  unidentified (R-2), `test_rapl.py::test_monitor_thread_end_to_end_writes_power_csv` (R-1 integration, edits landing
+  mid-run), `test_store.py::test_a_failing_ready_hook_kills_the_driver_and_keeps_the_run` (2026-12-01; passed 11 reruns;
+  hypothesis, not verified: since contract 1.1 the driver may exit on end of file before SIGKILL lands, so
+  `driver_signal` is not `SIGKILL`); (g) `ruff format --check` lists 5 files at HEAD (style only; `ruff check` is clean).
 - F8 (vLLM frontend on the worker cores), Lucian 2026-12-01: "Go with the runbook step for F8". No core is reserved
   now (`reserve_cores_per_socket` stays 0 for every engine); VALIDATION's runbook step decides with cluster data.
 - Calibration: `roofline_gbps`/`ref_ghz` stay null (`calibration_missing`). Candidate for the Xeon Max node profile:
@@ -167,7 +171,7 @@ Store changes no single WP owns; done by the manager once their inputs have merg
 
 ## Local environment notes
 
-- `scripts/setup-venv.sh` creates `.venv` (Python 3.14.2 locally); `.venv/bin/python -m pytest -q` → 1257 passed, 6 skipped on 2026-12-01 (Linux-only affinity test, 5 need `shellcheck`; TinyLlama.c driver tests need `BENCH_TINYLLAMA_REPO=<local clone>`, else they skip).
+- `scripts/setup-venv.sh` creates `.venv` (Python 3.14.2 locally); `.venv/bin/python -m pytest -q` → 1281 passed, 6 skipped on 2026-12-01 (Linux-only affinity test, 5 need `shellcheck`; TinyLlama.c driver tests need `BENCH_TINYLLAMA_REPO=<local clone>`, else they skip).
 - `slurm/benchmark.sbatch` and `scripts/_common.sh` were removed by WP-6.2 (INVENTORY); the Slurm entry points are
   `slurm/run-cell.sbatch`, `run-campaign.sbatch` and `submit-campaign.sh`.
 - Local machine: macOS arm64. Engine runs here prove function only (brief §6.2, §12).
