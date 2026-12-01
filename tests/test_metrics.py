@@ -3,6 +3,7 @@ README.md next to each fixture under `tests/golden/`; the section is named at ea
 
 from __future__ import annotations
 
+import csv
 import gzip
 import json
 import math
@@ -11,9 +12,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from bench import config as c
 from bench import metrics as m
+from bench.checks import evaluate_run
 from bench.trace import read_jsonl
 
 GOLDEN = Path(__file__).parent / "golden"
@@ -366,9 +369,9 @@ CALIBRATION = {
 }
 
 
-def run_dir(tmp_path: Path, *, perf: bool = True) -> Path:
-    """Copy `phases_2s` into a run directory, gzipping the CSV series as the store keeps them."""
-    source = GOLDEN / "phases_2s"
+def run_dir(tmp_path: Path, *, perf: bool = True, name: str = "phases_2s") -> Path:
+    """Copy a golden run into a run directory, gzipping the CSV series as the store keeps them."""
+    source = GOLDEN / name
     target = tmp_path / "run"
     for path in source.rglob("*"):
         if not path.is_file() or path.name == "README.md":
@@ -384,6 +387,19 @@ def run_dir(tmp_path: Path, *, perf: bool = True) -> Path:
         else:
             shutil.copyfile(path, dest)
     return target
+
+
+def edit_series(path: Path, change: Any) -> None:
+    """Rewrite a gzipped CSV series row by row: `change(row)` returns the row (a dict, possibly
+    edited) or `None` to drop it."""
+    with gzip.open(path, "rt", encoding="utf-8", newline="") as handle:
+        reader = csv.DictReader(handle)
+        columns = list(reader.fieldnames or [])
+        rows = [r for r in (change(row) for row in reader) if r is not None]
+    with gzip.open(path, "wt", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, columns, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
 
 
 def summarize(directory: Path, *, calibration=CALIBRATION, idle: bool = True, perf=None):
@@ -443,11 +459,16 @@ def test_phases_memory_fields_with_edge_prorating(tmp_path: Path) -> None:
 def test_amx_busy_cycles_totals(tmp_path: Path) -> None:
     result = summarize(run_dir(tmp_path))
     totals = result.amx_busy_cycles
-    assert set(totals) == {"prefill", "decode"}
+    # decode_outside_prefill (review F6): phases_2s/README.md "Shared intervals"
+    assert set(totals) == {"prefill", "decode", "decode_outside_prefill"}
     prefill = result.phases["prefill"]["total"]["amx_busy_cycles"]
     assert prefill["n"] == 1 and totals["prefill"] == prefill["median"]
     decode = result.phases["decode"]["total"]["amx_busy_cycles"]
     assert totals["decode"] == (decode["median"] if decode["n"] else None)
+    assert totals["decode"] == approx(3.6e9)
+    assert totals["decode_outside_prefill"] == approx(3.15e9)
+    no_perf = summarize(run_dir(tmp_path / "x", perf=False), perf={"available": False})
+    assert no_perf.amx_busy_cycles == {"prefill": None, "decode": None}
 
 
 def test_exact_sum_does_not_round_like_mean_times_n() -> None:
@@ -561,14 +582,19 @@ def test_no_idle_baseline_nulls_only_the_net_fields(tmp_path: Path) -> None:
     )
 
 
-def test_no_power_series(tmp_path: Path) -> None:
+def test_no_power_series_and_no_perf_energy(tmp_path: Path) -> None:
     directory = run_dir(tmp_path)
     (directory / "power.csv.gz").unlink()
+    for group in ("mem", "compute"):  # no perf RAPL rows either
+        edit_series(directory / "perf" / f"{group}.csv.gz",
+                    lambda row: None if row["event"].startswith("energy_") else row)
     result = summarize(directory)
     assert result.phases["decode"]["total"]["energy_pkg_j"]["n"] == 0
     assert result.phases["load"]["total"]["energy_pkg_j"] is None
-    assert "phases.decode.total.j_per_output_token" in fields_of(result.warnings,
-                                                                 "rapl_unavailable")
+    assert result.phases["decode"]["energy_source"] is None
+    unavailable = fields_of(result.warnings, "rapl_unavailable")
+    assert "phases.decode.total.j_per_output_token" in unavailable
+    assert "phases.decode.energy_source" in unavailable
     assert result.phases["decode"]["total"]["ipc"]["median"] == approx(4.5 / 2.7)
 
 
@@ -649,11 +675,14 @@ def null_paths(result: m.MetricsResult) -> set[str]:
         out |= {f"requests.{index}.metrics.{k}" for k, v in values.items() if v is None}
     for phase, block in result.phases.items():
         scopes = [(f"per_socket.{e['socket']}", e) for e in block["per_socket"]]
-        for where, values in [*scopes, ("total", block["total"])]:
+        shared = ("shared_fraction", block["shared_fraction"])
+        for where, values in [*scopes, ("total", block["total"]), shared]:
             for name, value in values.items():
                 empty = value["n"] == 0 if isinstance(value, dict) else value is None
                 if name != "socket" and empty:
                     out.add(f"phases.{phase}.{where}.{name}")
+        if block["energy_source"] is None:
+            out.add(f"phases.{phase}.energy_source")
     return out
 
 
@@ -694,3 +723,214 @@ def test_run_without_markers_or_series_explains_every_null(tmp_path: Path) -> No
     result.phases.pop("load")
     assert [p for p in sorted(null_paths(result)) if not covered(p)] == []
     assert {"markers_unavailable", "window_missing", "cv_above_threshold"} <= codes(result.warnings)
+
+
+# --------------------------------------------------------------------------------------------------
+# Review fixes R-3: shared intervals (F6) and the perf RAPL fallback (F7)
+# --------------------------------------------------------------------------------------------------
+
+
+def test_phases_2s_shared_fractions(tmp_path: Path) -> None:  # phases_2s "Shared intervals"
+    result = summarize(run_dir(tmp_path))
+    prefill, decode = result.phases["prefill"], result.phases["decode"]
+    assert medians(prefill["shared_fraction"])["ddr_read_bytes"] == approx(0.7)
+    assert medians(prefill["shared_fraction"])["hbm_read_bytes"] == approx(0.5)
+    assert medians(decode["shared_fraction"])["ddr_read_bytes"] == approx(3000 / 16500)
+    assert medians(decode["shared_fraction"])["hbm_read_bytes"] == approx(0.25)
+    assert medians(prefill["shared_fraction"])["amx_busy_cycles"] == approx(0.5)
+    assert medians(decode["shared_fraction"])["amx_busy_cycles"] == approx(0.25)
+    _assert_stat(prefill["shared_fraction"]["energy_pkg_j"], n=3, median=0.5, max=200 / 350)
+    _assert_stat(decode["shared_fraction"]["energy_pkg_j"], n=3, median=0.25, max=0.28,
+                 min=0.125)
+    load = result.phases["load"]["shared_fraction"]
+    assert load["energy_pkg_j"] == 0.0 and load["ddr_read_bytes"] == 0.0
+    assert load["cycles"] is None  # the load session runs the mem group
+    shared = fields_of(result.warnings, "window_shared_interval")
+    assert {"phases.decode.total.amx_busy_cycles", "phases.prefill.per_socket.0.ddr_read_bytes",
+            "phases.decode.total.energy_pkg_j"} <= shared
+    assert not any(f.startswith("phases.load.") for f in shared)
+    assert "window_below_resolution" not in codes(result.warnings)  # 1 s windows, 1 s intervals
+    for phase in ("load", "prefill", "decode"):
+        assert result.phases[phase]["energy_source"] == "powercap"
+    assert "energy_source_perf" not in codes(result.warnings)
+
+
+def amx_prefill_only(tmp_path: Path):
+    return m.compute_summary_metrics(
+        run_dir(tmp_path, name="amx_prefill_only"),
+        {"cv_threshold": 0.05},
+        TINY_FACTS,
+        CALIBRATION,
+        None,
+        checkpoint=F32,
+        kv_dtype="f32",
+        placement={"tier": "hbm", "sockets": 1},
+        sockets=[0],
+    )
+
+
+def test_amx_in_prefill_only_is_attributed_or_flagged(tmp_path: Path) -> None:
+    """amx_prefill_only/README.md: every AMX cycle is in prefill, inside the 200 ms interval
+    that decode shares. Prorating gives decode 60 000 AMX cycles; the attributable value is 0."""
+    result = amx_prefill_only(tmp_path)
+    assert result.amx_busy_cycles == {
+        "prefill": 90_000,
+        "decode": 60_000,
+        "decode_outside_prefill": 0,
+    }
+    prefill, decode = result.phases["prefill"], result.phases["decode"]
+    assert prefill["total"]["amx_busy_cycles"]["median"] == approx(90_000)
+    assert decode["total"]["amx_busy_cycles"]["median"] == approx(60_000)  # kept, flagged
+    assert prefill["total"]["cycles"]["median"] == approx(6e7)
+    assert decode["total"]["cycles"]["median"] == approx(7.9e8)
+    assert prefill["shared_fraction"]["amx_busy_cycles"]["median"] == 1.0
+    assert decode["shared_fraction"]["amx_busy_cycles"]["median"] == 1.0
+    assert decode["shared_fraction"]["cycles"]["median"] == approx(4e7 / 7.9e8)
+    assert decode["shared_fraction"]["energy_pkg_j"]["median"] == approx(8 / 158)
+    assert prefill["shared_fraction"]["energy_pkg_j"]["median"] == 1.0
+    assert prefill["total"]["energy_pkg_j"]["median"] == approx(12.0)
+    assert decode["total"]["energy_pkg_j"]["median"] == approx(158.0)
+    assert prefill["total"]["j_per_prompt_token"]["median"] == approx(0.132)
+    assert decode["total"]["j_per_output_token"]["median"] == approx(43.45)
+    below = fields_of(result.warnings, "window_below_resolution")
+    assert "phases.prefill.total.amx_busy_cycles" in below
+    assert "phases.prefill.total.energy_pkg_j" in below
+    assert not any(f.startswith("phases.decode.") for f in below)  # 790 ms > 200 ms
+    shared = fields_of(result.warnings, "window_shared_interval")
+    assert "phases.decode.total.amx_busy_cycles" in shared
+    explained = {f for w in result.warnings for f in w["fields"]}
+    new_paths = {p for p in null_paths(result) if "shared_fraction" in p or "energy_source" in p}
+    assert sorted(new_paths - explained) == []
+
+
+def test_amx_in_prefill_only_does_not_warn_amx_unexpected(tmp_path: Path) -> None:
+    """amx_prefill_only/README.md "Check": the decode AMX check counts only decode intervals that
+    do not overlap prefill; with the old input (decode 60 000) it warned amx_unexpected."""
+    amx = amx_prefill_only(tmp_path).amx_busy_cycles
+    run = tmp_path / "checked"
+    shutil.copytree(Path(__file__).parent / "fixtures" / "checks" / "run_fp32", run)
+    data = yaml.safe_load((run / "run.yaml").read_text())
+    data["amx_expected"] = {"prefill": True, "decode": False}
+    (run / "run.yaml").write_text(yaml.safe_dump(data, sort_keys=False))
+    perf = {"available": True, "min_running_pct": 100.0}
+    outcome = evaluate_run(run, driver_exit_code=0, perf=perf, amx_busy_cycles=amx)
+    assert outcome.checks["amx_prefill"]["result"] == "pass"
+    check = outcome.checks["amx_unexpected"]
+    assert check["result"] == "pass" and check["value"] == {"decode": 0.0}
+    assert "do not overlap prefill" in check["detail"] and "60000" in check["detail"]
+    old = {"prefill": amx["prefill"], "decode": amx["decode"]}
+    before = evaluate_run(run, driver_exit_code=0, perf=perf, amx_busy_cycles=old)
+    assert before.checks["amx_unexpected"]["result"] == "warn"  # the reviewer's false positive
+    assert "shared with prefill" in before.checks["amx_unexpected"]["detail"]
+
+
+def test_decode_inside_the_shared_interval_is_below_resolution_in_the_check(tmp_path: Path) -> None:
+    run = tmp_path / "checked"
+    shutil.copytree(Path(__file__).parent / "fixtures" / "checks" / "run_fp32", run)
+    data = yaml.safe_load((run / "run.yaml").read_text())
+    data["amx_expected"] = {"prefill": True, "decode": False}
+    (run / "run.yaml").write_text(yaml.safe_dump(data, sort_keys=False))
+    amx = {"prefill": 5.0, "decode": 3.0, "decode_outside_prefill": None}
+    outcome = evaluate_run(run, driver_exit_code=0, perf={"available": True}, amx_busy_cycles=amx)
+    assert outcome.checks["amx_unexpected"]["result"] == "skipped"
+    assert "window_below_resolution" in {w["code"] for w in outcome.warnings}
+
+
+IDLE_PERF_W = {(0, "energy_pkg"): 500.0, (0, "energy_ram"): 50.0,
+               (1, "energy_pkg"): 400.0, (1, "energy_ram"): 40.0}
+
+
+def write_idle_perf(directory: Path) -> None:
+    """`idle/perf-mem.csv.gz`: 10 × 1 s of perf RAPL rows (phases_2s/README.md "perf RAPL")."""
+    lines = ["t_start_ns,t_end_ns,request_index,socket,event,raw_event,value,unit,running_pct"]
+    for k in range(10):
+        for (socket_id, event), joules in IDLE_PERF_W.items():
+            lines.append(f"{k * 10**9},{(k + 1) * 10**9},,{socket_id},{event},{event},{joules},"
+                         "Joules,100.0")
+    with gzip.open(directory / "idle" / "perf-mem.csv.gz", "wt", encoding="utf-8") as handle:
+        handle.write("\n".join(lines) + "\n")
+
+
+def test_perf_rapl_fills_energy_when_powercap_is_missing(tmp_path: Path) -> None:
+    """phases_2s/README.md "perf RAPL fallback": no power.csv.gz, perf energy in Joules."""
+    directory = run_dir(tmp_path)
+    (directory / "power.csv.gz").unlink()
+    result = summarize(directory)
+    prefill, decode, load = (result.phases[p] for p in ("prefill", "decode", "load"))
+    for block in (prefill, decode, load):
+        assert block["energy_source"] == "perf"
+    _assert_stat(prefill["total"]["energy_pkg_j"], n=2, median=1998, min=1998, max=1998)
+    _assert_stat(socket(prefill, 0)["energy_dram_j"], n=2, median=99)
+    _assert_stat(prefill["total"]["j_per_prompt_token"], n=2, median=2.196)
+    _assert_stat(decode["total"]["j_per_output_token"], n=2, median=2196)
+    _assert_stat(decode["total"]["power_pkg_w"], n=2, median=1998)
+    assert load["total"]["energy_pkg_j"] == approx(19980)
+    assert decode["shared_fraction"]["energy_pkg_j"]["median"] == approx(0.25)
+    # the idle baseline has powercap only: no perf energy to subtract
+    assert decode["total"]["j_per_output_token_net"]["n"] == 0
+    idle = [w for w in result.warnings if w["code"] == "idle_baseline_unavailable"]
+    assert idle and "no perf energy" in idle[0]["message"]
+    assert "phases.decode.per_socket.0.j_per_output_token_net" in idle[0]["fields"]
+    assert "phases.decode.energy_source" in fields_of(result.warnings, "energy_source_perf")
+    none = [w for w in result.warnings if w["code"] == "not_measured" and "energy source" in
+            w["message"]]
+    assert none and "request 3" in none[0]["message"]  # the request without perf
+    explained = {f for w in result.warnings for f in w["fields"]}
+    assert sorted(null_paths(result) - explained) == []
+
+
+def test_perf_idle_baseline_is_subtracted_from_perf_energy(tmp_path: Path) -> None:
+    directory = run_dir(tmp_path)
+    (directory / "power.csv.gz").unlink()
+    write_idle_perf(directory)
+    result = summarize(directory)
+    # prefill: 2196 J − (500 + 50 + 400 + 40) W × 1 s = 1206 J over 1000 tokens
+    _assert_stat(result.phases["prefill"]["total"]["j_per_prompt_token_net"], n=2, median=1.206)
+    # decode: 8784 J − 990 W × 4 s = 4824 J over 4 tokens
+    _assert_stat(result.phases["decode"]["total"]["j_per_output_token_net"], n=2, median=1206)
+    # socket 0 prefill: (999 + 99 − 550) / 1000
+    _assert_stat(socket(result.phases["prefill"], 0)["j_per_prompt_token_net"], median=0.548)
+
+
+def test_powercap_net_values_never_use_the_perf_idle_baseline(tmp_path: Path) -> None:
+    directory = run_dir(tmp_path)
+    write_idle_perf(directory)
+    result = summarize(directory)  # powercap is complete: powercap idle (phases_2s "Power")
+    assert result.phases["decode"]["energy_source"] == "powercap"
+    _assert_stat(result.phases["decode"]["total"]["j_per_output_token_net"], n=3, median=231)
+
+
+def test_one_source_per_phase_never_mixed(tmp_path: Path) -> None:
+    """powercap without DRAM rows and complete perf RAPL: the phase takes perf for every value,
+    package included (powercap's 200 J/s package is not mixed with perf's DRAM)."""
+    directory = run_dir(tmp_path)
+    edit_series(directory / "power.csv.gz", lambda row: None if row["domain"] == "dram" else row)
+    result = summarize(directory)
+    prefill = result.phases["prefill"]
+    assert prefill["energy_source"] == "perf"
+    _assert_stat(prefill["total"]["energy_pkg_j"], n=2, median=1998)
+    _assert_stat(prefill["total"]["energy_dram_j"], n=2, median=198)
+    # without perf RAPL rows the same powercap series stays the source; DRAM is null
+    for group in ("mem", "compute"):
+        edit_series(directory / "perf" / f"{group}.csv.gz",
+                    lambda row: None if row["event"].startswith("energy_") else row)
+    result = summarize(directory)
+    prefill = result.phases["prefill"]
+    assert prefill["energy_source"] == "powercap"
+    _assert_stat(prefill["total"]["energy_pkg_j"], n=3, median=300)
+    assert prefill["total"]["energy_dram_j"]["n"] == 0
+    assert "phases.prefill.per_socket.0.energy_dram_j" in fields_of(result.warnings,
+                                                                     "rapl_unavailable")
+
+
+def test_perf_energy_in_an_unknown_unit_is_never_used(tmp_path: Path) -> None:
+    directory = run_dir(tmp_path)
+    (directory / "power.csv.gz").unlink()
+    for group in ("mem", "compute"):
+        edit_series(directory / "perf" / f"{group}.csv.gz",
+                    lambda row: {**row, "unit": "mJ"} if row["event"].startswith("energy_")
+                    else row)
+    result = summarize(directory)
+    assert result.phases["prefill"]["energy_source"] is None
+    assert result.phases["prefill"]["total"]["energy_pkg_j"]["n"] == 0
+    assert "perf_energy_unit" in codes(result.warnings)
