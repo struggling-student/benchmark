@@ -13,6 +13,7 @@ import yaml
 
 from bench import cli
 from bench.cli import build_parser, main
+from bench.config import load_campaign
 from bench.logging import LOG_LEVEL_ENV_VAR
 from bench.placement import PlacementError, resolve
 from bench.topology import virtual
@@ -258,35 +259,47 @@ def test_running_twice_gives_two_run_ids_and_two_index_rows(
 
 
 def test_run_takes_the_protocol_from_a_campaign_and_files_under_it(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    args = [
-        *RUN,
-        "--shape",
-        "32x8",
-        "--protocol-from",
-        "pilot",
-        "--prewarm-seconds",
-        "0.05",
-        "--measured",
-        "3",
-        "--warmup",
-        "2",
-        "--results-root",
-        str(tmp_path),
-    ]
+    # The fake test campaign's protocol (0 s prewarm) under the key `pilot`: since R-2 (F5) the
+    # protocol cannot be overridden next to --protocol-from, and pilot's prewarm is 30 s.
+    fake = load_campaign(Path(__file__).parent / "fixtures" / "campaign" / "fake.yaml")
+    monkeypatch.setattr(cli, "load_campaign", lambda name: fake)
+    args = [*RUN, "--shape", "32x8", "--protocol-from", "pilot", "--results-root", str(tmp_path)]
     assert main(args) == 0
     capsys.readouterr()
     (directory,) = [p for p in (tmp_path / "pilot").iterdir() if p.is_dir()]
     record = yaml.safe_load((directory / "run.yaml").read_text())
     assert record["campaign"] == "pilot"
-    assert (record["protocol"]["warmup_requests"], record["protocol"]["measured_requests"]) == (
-        2,
-        3,
-    )
-    assert record["protocol"]["prewarm_seconds"] == 0.05
-    assert record["protocol"]["cv_threshold"] == 0.05  # from the campaign
+    assert record["protocol"] == {**fake.protocol.to_dict(), "placement_threshold": None}
+    assert record["protocol"]["cv_threshold"] == 0.5  # from the campaign
     assert _index(tmp_path, "pilot")[0]["campaign"] == "pilot"
+
+
+@pytest.mark.parametrize(
+    "override",
+    [["--warmup", "2"], ["--measured", "3"], ["--prewarm-seconds", "0.05"]],
+)
+def test_protocol_overrides_are_refused_with_protocol_from(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], override: list[str]
+) -> None:
+    args = [*RUN, "--shape", "32x8", "--protocol-from", "pilot", *override]
+    assert main([*args, "--results-root", str(tmp_path)]) == 2
+    err = capsys.readouterr().err
+    assert f"{override[0]} cannot be combined with --protocol-from" in err
+    assert list(tmp_path.iterdir()) == []  # nothing filed into the campaign
+
+
+def test_protocol_overrides_still_work_for_ad_hoc_runs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = [*RUN, "--shape", "32x8", "--warmup", "2", "--measured", "3"]
+    assert main([*args, "--prewarm-seconds", "0.05", "--results-root", str(tmp_path)]) == 0
+    capsys.readouterr()
+    (directory,) = _run_dirs(tmp_path)
+    protocol = yaml.safe_load((directory / "run.yaml").read_text())["protocol"]
+    assert (protocol["warmup_requests"], protocol["measured_requests"]) == (2, 3)
+    assert protocol["prewarm_seconds"] == 0.05
 
 
 def test_run_with_a_failure_injected_exits_1_and_keeps_the_run(

@@ -66,7 +66,7 @@ from .config import (
     load_workload,
     parse_run_id,
 )
-from .engines.base import CellPlan, Engine, RunPaths
+from .engines.base import CellPlan, Engine
 from .monitor import warning_from_text
 from .monitor.rapl import MIN_IDLE_SECONDS, NOTE_HBM
 from .placement import PlacementError, resolve
@@ -80,6 +80,7 @@ from .store import (
     SCHEMA_VERSION,
     SUMMARY_FILE,
     ManifestInfo,
+    Terminated,
     append_index,
     campaign_dir,
     execute_cell,
@@ -756,20 +757,15 @@ def prepare_cell(cell: Cell, protocol: Protocol, topology: Topology) -> Prepared
 
 
 def dry_run_cell(prepared: Prepared) -> str:
-    """The text `bench run --dry-run` prints for one cell."""
-    cell = prepared.cell
-    run_id = cell.run_id(datetime.now(timezone.utc))
-    paths = dataclasses.replace(RunPaths.placeholder(run_id), control_pipe=Path("<control-pipe>"))
-    command = prepared.engine.dry_run(prepared.plan(run_id), prepared.placement, paths)
-    manifest = prepared.manifest
-    return "\n".join(
-        (
-            f"# {cell.cell_id}",
-            f"# placement {prepared.placement_config.key}: "
-            f"{json.dumps(prepared.placement.to_dict())}",
-            f"# manifest: {'synthetic' if manifest.synthetic else manifest.path}",
-            command.render(),
-        )
+    """The text `bench run --dry-run` prints for one cell (`cli.dry_run_text`): the build program
+    and the model artifact are real paths when they exist, placeholders with a note otherwise."""
+    run_id = prepared.cell.run_id(datetime.now(timezone.utc))
+    return cli.dry_run_text(
+        prepared.engine,
+        prepared.plan(run_id),
+        prepared.placement,
+        prepared.placement_config,
+        prepared.manifest,
     )
 
 
@@ -844,6 +840,7 @@ def _dry_run(
         f"{len(entries) - len(runnable)} skipped; execution order: shortest estimate first"
     )
     print(f"# {_idle_plan_text(directory, node, options.no_idle)}")
+    print(f"# {cli.DRY_RUN_PLACEHOLDER_NOTE}")
     status = EXIT_OK
     for entry in entries:
         cell_id = entry.cell.cell_id
@@ -964,19 +961,23 @@ def _execute(
             status = EXIT_ERROR
             continue
         reservation = reserve_run(directory, cell)
-        result = execute_cell(
-            prepared.plan(reservation.run_id),
-            prepared.engine,
-            placement_config=prepared.placement_config,
-            placement=prepared.placement,
-            topology=topology,
-            suite=prepared.suite,
-            manifest=prepared.manifest,
-            reservation=reservation,
-            campaign=campaign,
-            model_path=model_path,
-            manifest_path=prepared.manifest.path,
-        )
+        try:
+            result = execute_cell(
+                prepared.plan(reservation.run_id),
+                prepared.engine,
+                placement_config=prepared.placement_config,
+                placement=prepared.placement,
+                topology=topology,
+                suite=prepared.suite,
+                manifest=prepared.manifest,
+                reservation=reservation,
+                campaign=campaign,
+                model_path=model_path,
+                manifest_path=prepared.manifest.path,
+            )
+        except Terminated as exc:  # SIGTERM/SIGHUP: the cell is finalized invalid; stop here (F3)
+            cli.print_terminated(exc)
+            raise
         reasons = ",".join(reason["check"] for reason in result.reasons)
         suffix = f"  [{reasons}]" if reasons else ""
         print(f"{result.status}  {result.run_id}  {result.run_dir}{suffix}")

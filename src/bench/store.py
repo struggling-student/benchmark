@@ -33,7 +33,14 @@ Layout and every field: `docs/results-format.md`. This module implements, for on
    idempotent and append-only); ad-hoc runs do not (`_update_agreement`).
 
 A failed, crashed or killed driver, or a harness error, still leaves a run directory with
-`status: invalid` and the reason (brief §4.6). Nothing is deleted or overwritten (CLAUDE.md rule 4).
+`status: invalid` and the reason (brief §4.6). So does SIGTERM or SIGHUP to the harness (a Slurm
+time limit, `scancel`): the driver tree is killed, the run is finalized with the `harness` reason
+`terminated: SIGTERM` and its index row, then `Terminated` is raised (R-2). Only SIGKILL leaves a
+run directory without `summary.json`. Nothing is deleted or overwritten (CLAUDE.md rule 4).
+
+`run.yaml` `environment.variables` holds the values of the run-describing variables only; the other
+`BENCH_*` variables (private site values from the cluster env file) and secret-looking names are
+listed by name in `environment.redacted` (R-2, `RUN_DESCRIBING_BENCH_VARIABLES`).
 """
 
 from __future__ import annotations
@@ -56,12 +63,14 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import psutil
 import yaml
 
 from . import __version__
@@ -91,6 +100,7 @@ __all__ = [
     "Reservation",
     "RunResult",
     "StoreError",
+    "Terminated",
     "binary_identity",
     "campaign_dir",
     "default_monitors",
@@ -103,6 +113,7 @@ __all__ = [
     "load_manifest",
     "prompt_sha256",
     "reserve_run",
+    "terminate_on_signals",
 ]
 
 SCHEMA_VERSION = "1.0"
@@ -132,6 +143,23 @@ ENV_PREFIXES = (
     "CPU_VISIBLE_MEMORY_NODES",
 )
 _SECRET_MARKERS = ("TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "API_KEY", "PRIVATE_KEY")
+#: `BENCH_*` variables whose VALUES describe the run itself and are recorded (R-2, F4). Rule: a
+#: `BENCH_*` value is kept only when it changes what the engine or harness does in this run and
+#: holds no site detail: the log level (`bench.logging`), the vLLM memory nodes the patched worker
+#: reads and the in-image worker path override (`bench.engines.vllm_patch`), the cpuset-guard test
+#: override (ADR-040) and the fake engine's synthetic behaviour (`bench.engines.fake`). Every other
+#: `BENCH_*` variable (the cluster env file's `BENCH_SLURM_*`, `BENCH_CONFIG`, `BENCH_CACHE`,
+#: `BENCH_*_ROOT`, `BENCH_VENV`, `BENCH_MODULES`, ...) holds private site values (brief §7,
+#: CLAUDE.md rule 5): only its name is recorded, in `environment.redacted`.
+RUN_DESCRIBING_BENCH_VARIABLES = frozenset(
+    {
+        "BENCH_LOG_LEVEL",
+        "BENCH_VLLM_MEMORY_NODES",
+        "BENCH_VLLM_IMAGE_CPU_WORKER",
+        "BENCH_TEST_ALLOWED_CPUS",
+    }
+)
+RUN_DESCRIBING_BENCH_PREFIXES = ("BENCH_FAKE_",)
 
 INDEX_COLUMNS = (
     "schema_version",
@@ -291,15 +319,28 @@ def git_state(repository: Path = REPO_ROOT) -> dict[str, Any]:
     }
 
 
+def _value_is_private(name: str) -> bool:
+    """True when only the name of `name` may be recorded: it looks secret, or it is a `BENCH_*`
+    variable outside the run-describing allowlist (`RUN_DESCRIBING_BENCH_VARIABLES`)."""
+    if any(marker in name.upper() for marker in _SECRET_MARKERS):
+        return True
+    if name.startswith("BENCH_"):
+        return not (
+            name in RUN_DESCRIBING_BENCH_VARIABLES or name.startswith(RUN_DESCRIBING_BENCH_PREFIXES)
+        )
+    return False
+
+
 def environment_info() -> dict[str, Any]:
-    """The `environment` block of run.yaml. Variables that look secret are dropped and only their
-    names are listed."""
+    """The `environment` block of run.yaml. Variables that look secret, and `BENCH_*` variables
+    that do not describe the run (private site values, R-2), are dropped and only their names are
+    listed in `redacted`."""
     variables: dict[str, str] = {}
     redacted: list[str] = []
     for name in sorted(os.environ):
         if not name.startswith(ENV_PREFIXES):
             continue
-        if any(marker in name.upper() for marker in _SECRET_MARKERS):
+        if _value_is_private(name):
             redacted.append(name)
         else:
             variables[name] = os.environ[name]
@@ -799,6 +840,104 @@ def _signal_name(number: int) -> str:
         return f"signal {number}"
 
 
+# --------------------------------------------------------------------------------------------------
+# SIGTERM / SIGHUP (R-2, F3): a Slurm time limit or `scancel` finalizes the run instead of losing it
+# --------------------------------------------------------------------------------------------------
+
+#: Signals that end a run the way Ctrl-C does: the driver tree and the monitors are torn down, the
+#: run is finalized `invalid` with the `harness` reason `terminated: <SIGNAL>`, its index row is
+#: appended, then `Terminated` propagates (`bench` exits 128 + the signal number).
+TERMINATING_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
+#: Harness reason text of a terminated run (results-format §4.2 Reason message).
+TERMINATED_REASON = "terminated: {signal}"
+
+
+class Terminated(KeyboardInterrupt):
+    """A terminating signal (`TERMINATING_SIGNALS`) arrived. A subclass of `KeyboardInterrupt`, so
+    every path that already cleans up after Ctrl-C cleans up after it too. `result` is the run that
+    was finalized because of it (`None` when no run was in flight)."""
+
+    def __init__(self, signal_name: str, signal_number: int) -> None:
+        super().__init__(signal_name)
+        self.signal_name = signal_name
+        self.signal_number = signal_number
+        self.result: RunResult | None = None
+
+    @property
+    def exit_code(self) -> int:
+        return 128 + self.signal_number
+
+
+@dataclass(slots=True)
+class _SignalState:
+    depth: int = 0  # nested `terminate_on_signals` installs
+    shield: int = 0  # > 0 while a run is being torn down and finalized
+    raised: bool = False  # the first signal was raised; later ones are only remembered
+    pending: Terminated | None = None  # a signal that arrived while shielded
+
+
+_SIGNALS = _SignalState()
+
+
+def _on_terminating_signal(number: int, frame: Any) -> None:
+    del frame
+    name = _signal_name(number)
+    if _SIGNALS.raised or _SIGNALS.shield:
+        logger.warning("%s received while a run is being finalized: finishing that first", name)
+        if _SIGNALS.pending is None:
+            _SIGNALS.pending = Terminated(name, number)
+        return
+    _SIGNALS.raised = True
+    logger.warning("%s received: stopping the run in flight and finalizing it invalid", name)
+    raise Terminated(name, number)
+
+
+@contextmanager
+def terminate_on_signals() -> Iterator[None]:
+    """Map SIGTERM and SIGHUP to `Terminated` while the block runs (main thread only; elsewhere a
+    no-op). Nested uses share one state, reset when the outermost block exits."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    previous = {number: signal.getsignal(number) for number in TERMINATING_SIGNALS}
+    for number in TERMINATING_SIGNALS:
+        signal.signal(number, _on_terminating_signal)
+    _SIGNALS.depth += 1
+    try:
+        yield
+    finally:
+        _SIGNALS.depth -= 1
+        if _SIGNALS.depth == 0:
+            _SIGNALS.shield, _SIGNALS.raised, _SIGNALS.pending = 0, False, None
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+
+
+def _take_pending_signal() -> Terminated | None:
+    pending, _SIGNALS.pending = _SIGNALS.pending, None
+    return pending
+
+
+def _kill_tree(process: subprocess.Popen[bytes] | None) -> None:
+    """SIGKILL the driver and every process it started (vLLM workers, container helpers: the driver
+    shares the harness's process group, so the tree is found through psutil), then reap the
+    driver. Processes already gone are ignored."""
+    if process is None or process.poll() is not None:
+        return
+    try:
+        children = psutil.Process(process.pid).children(recursive=True)
+    except psutil.Error:
+        children = []
+    process.kill()
+    for child in children:
+        try:
+            child.kill()
+        except psutil.Error:
+            pass
+    process.wait()
+    psutil.wait_procs(children, timeout=5.0)
+
+
 def _check(result: str, detail: str | None = None, value: Any = None) -> dict[str, Any]:
     return {"result": result, "detail": detail, "value": value}
 
@@ -1211,7 +1350,50 @@ def execute_cell(
     (`MonitorSetup -> monitors`) or a ready list; `None` means `default_monitors`. `on_ready(k)`
     is called after the monitors, before `go k`. The plan's protocol is the one configured: when
     perf is unavailable the run uses `perf_cycle: [none]` instead (results-format §7.1).
+
+    SIGTERM and SIGHUP (a Slurm time limit, `scancel`) take the Ctrl-C path: the driver tree is
+    killed, the monitors stop, the run is finalized `invalid` with the `harness` reason
+    `terminated: SIGTERM` and its index row; then `Terminated` (carrying the result) is raised. A
+    signal that arrives while the run is being finalized is held until finalization is done.
     """
+    with terminate_on_signals():
+        return _execute_cell(
+            plan,
+            engine,
+            placement_config=placement_config,
+            placement=placement,
+            topology=topology,
+            suite=suite,
+            manifest=manifest,
+            reservation=reservation,
+            campaign=campaign,
+            model_path=model_path,
+            manifest_path=manifest_path,
+            use_control_pipe=use_control_pipe,
+            timeout_s=timeout_s,
+            on_ready=on_ready,
+            monitors=monitors,
+        )
+
+
+def _execute_cell(
+    plan: CellPlan,
+    engine: Engine,
+    *,
+    placement_config: PlacementConfig,
+    placement: ResolvedPlacement,
+    topology: Topology,
+    suite: WorkloadSuite,
+    manifest: ManifestInfo,
+    reservation: Reservation,
+    campaign: str | None,
+    model_path: Path | None,
+    manifest_path: Path | None,
+    use_control_pipe: bool,
+    timeout_s: float | None,
+    on_ready: Callable[[int], None] | None,
+    monitors: MonitorFactory | Sequence[Any] | None,
+) -> RunResult:
     run_dir = reservation.run_dir
     if any(run_dir.iterdir()):
         raise StoreError(f"{run_dir} is not empty: a run directory is never reused")
@@ -1250,7 +1432,7 @@ def execute_cell(
     signal_name: str | None = None
     harness_error: str | None = None
     pipe_log: PipeLog | None = None
-    interrupted = False
+    interrupted: KeyboardInterrupt | None = None
 
     def ready(index: int) -> None:  # before `go index`: the perf group switch (ADR-016)
         group = ctx.plan.protocol.perf_group(index)
@@ -1307,13 +1489,13 @@ def execute_cell(
                 pipe_log = pipe.serve(process, on_ready=ready, on_done=done, timeout_s=timeout_s)
             except TimeoutError as exc:
                 harness_error = str(exc)
-                process.kill()
+                _kill_tree(process)
         elif timeout_s is not None:
             try:
                 process.wait(timeout=timeout_s)
             except subprocess.TimeoutExpired:
                 harness_error = f"driver did not finish within {timeout_s} s"
-                process.kill()
+                _kill_tree(process)
         code = engine.teardown(process, grace_seconds=30.0)
         if code is not None and code < 0:
             signal_name = _signal_name(-code)
@@ -1322,48 +1504,67 @@ def execute_cell(
         collected = engine.collect(paths, cell=plan)
         if pipe_log is not None and pipe_log.unexpected:
             log.warning("control pipe: %s", pipe_log.unexpected)
-    except KeyboardInterrupt:
-        interrupted = True
-        harness_error = "interrupted by the user"
+    except KeyboardInterrupt as exc:  # Ctrl-C, or SIGTERM/SIGHUP as `Terminated`
+        interrupted = exc
+        harness_error = _interrupt_reason(exc)
     except Exception as exc:  # a harness or adapter failure still leaves an invalid run
         log.exception("%s: harness error", plan.run_id)
         harness_error = f"{type(exc).__name__}: {exc}"
     finally:
-        if process is not None and process.poll() is None:
-            process.kill()
-            process.wait()
+        # From here to the index row a terminating signal is held, not raised (R-2, F3).
+        _SIGNALS.shield += 1
+    try:
+        _kill_tree(process)
         if pipe is not None:
             pipe.close()
-    # The driver has exited, so markers.jsonl and clock.json are as complete as they will get.
-    if ctx.monitors is not None:
-        try:
-            ctx.monitors.stop()
-        except KeyboardInterrupt:
-            interrupted = True
-            harness_error = harness_error or "interrupted by the user"
+        # The driver has exited, so markers.jsonl and clock.json are as complete as they will get.
+        if ctx.monitors is not None:
+            try:
+                ctx.monitors.stop()
+            except KeyboardInterrupt as exc:
+                interrupted = interrupted or exc
+                harness_error = harness_error or _interrupt_reason(exc)
 
-    if collected is None:
-        try:
-            collected = engine.collect(
-                RunPaths(run_dir, model_path or Path("."), manifest_path or Path(".")), cell=plan
-            )
-        except Exception:  # nothing readable: the failure is reported through the checks
-            collected = None
-    if (
-        process is not None
-        and exit_code is None
-        and signal_name is None
-        and process.returncode is not None
-    ):
-        if process.returncode < 0:
-            signal_name = _signal_name(-process.returncode)
-        else:
-            exit_code = process.returncode
-
-    result = _finalize(ctx, collected, exit_code, signal_name, harness_error)
-    if interrupted:
+        if collected is None:
+            try:
+                collected = engine.collect(
+                    RunPaths(run_dir, model_path or Path("."), manifest_path or Path(".")),
+                    cell=plan,
+                )
+            except Exception:  # nothing readable: the failure is reported through the checks
+                collected = None
+        if (
+            process is not None
+            and exit_code is None
+            and signal_name is None
+            and process.returncode is not None
+        ):
+            if process.returncode < 0:
+                signal_name = _signal_name(-process.returncode)
+            else:
+                exit_code = process.returncode
+        pending = _take_pending_signal()
+        if pending is not None and interrupted is None:
+            # arrived after the driver finished: the run is complete, but the job is ending
+            interrupted = pending
+        result = _finalize(ctx, collected, exit_code, signal_name, harness_error)
+    finally:
+        _SIGNALS.shield -= 1
+    pending = _take_pending_signal()
+    if interrupted is None:
+        interrupted = pending
+    if isinstance(interrupted, Terminated):
+        interrupted.result = result
+        raise interrupted
+    if interrupted is not None:
         raise KeyboardInterrupt
     return result
+
+
+def _interrupt_reason(exc: KeyboardInterrupt) -> str:
+    if isinstance(exc, Terminated):
+        return TERMINATED_REASON.format(signal=exc.signal_name)
+    return "interrupted by the user"
 
 
 def _merge_monitors(ctx: _Context, summary: dict[str, Any], warnings: list[dict[str, Any]]) -> None:
@@ -1819,7 +2020,7 @@ def _finalize(
             ),
             cv_threshold=None,
             size_bytes=size_bytes,
-            placement_threshold=None,
+            placement_threshold=plan.protocol.placement_threshold,
         )
     except Exception as exc:
         stage_failed(

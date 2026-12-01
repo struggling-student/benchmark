@@ -466,6 +466,10 @@ class Protocol:
     perf_interval_ms: int = 200
     perf_cycle: tuple[str, ...] = ("mem", "compute", "none")
     cv_threshold: float = 0.05
+    #: Share of the run's memory on the requested tier below which `placement_match` fails
+    #: (brief §4.6, ADR-038), in (0, 1]. `None` (the default) = no sourced value yet: the check is
+    #: `skipped` with `placement_threshold_unset`. Never invented (CLAUDE.md rule 1).
+    placement_threshold: float | None = None
 
     def perf_group(self, request_index: int) -> str | None:
         """Perf group of request `request_index` (0-based over warm-up + measured). Warm-ups have
@@ -482,6 +486,7 @@ class Protocol:
             "perf_interval_ms": self.perf_interval_ms,
             "perf_cycle": list(self.perf_cycle),
             "cv_threshold": self.cv_threshold,
+            "placement_threshold": self.placement_threshold,
         }
 
 
@@ -915,6 +920,18 @@ def _parse_placement(fields: _Fields, stem: str) -> PlacementConfig:
     )
 
 
+def _share(value: Any, source: str, path: str) -> float | None:
+    """A share in (0, 1], or null (`placement_threshold`)."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ConfigError(source, path, "must be a number in (0, 1] or null")
+    number = float(value)
+    if not math.isfinite(number) or not 0.0 < number <= 1.0:
+        raise ConfigError(source, path, "must be a number in (0, 1] or null")
+    return number
+
+
 def _protocol(value: Any, source: str, path: str) -> Protocol:
     names = (
         "warmup_requests",
@@ -923,6 +940,7 @@ def _protocol(value: Any, source: str, path: str) -> Protocol:
         "perf_interval_ms",
         "perf_cycle",
         "cv_threshold",
+        "placement_threshold",
     )
     fields = _Fields(value, path, source, names)
     return Protocol(
@@ -932,6 +950,7 @@ def _protocol(value: Any, source: str, path: str) -> Protocol:
         perf_interval_ms=fields.req("perf_interval_ms", _int(1)),
         perf_cycle=fields.req("perf_cycle", _list(_enum(PERF_GROUPS), min_items=1)),
         cv_threshold=fields.req("cv_threshold", _number(0.0, 1.0)),
+        placement_threshold=fields.opt("placement_threshold", _share, None),
     )
 
 

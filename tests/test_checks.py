@@ -805,3 +805,66 @@ def test_evaluate_run_on_a_real_fake_engine_run_agrees_with_the_store(tmp_path: 
     assert outcome.checks["placement_match"]["result"] == "skipped"
     assert outcome.checks["amx_prefill"]["result"] == "pass"  # fp32: nothing required
     assert write_agreement(tmp_path / "c").appended == []  # one run: nothing to pair
+
+
+# --- R-2: placement_threshold from run.yaml (F2) and the prewarm check (F5) -----------------------
+
+
+def test_placement_threshold_is_read_from_the_run_yaml_protocol(run: Run) -> None:
+    run.placement("placement_low.json")
+    run.yaml(lambda d: d["protocol"].update(placement_threshold=0.9))
+    outcome = evaluate(run)
+    assert result_of(outcome, "placement_match") == "fail"
+    run.yaml(lambda d: d["protocol"].update(placement_threshold=None))
+    outcome = evaluate(run)
+    assert result_of(outcome, "placement_match") == "skipped"
+    assert "placement_threshold_unset" in warning_codes(outcome)
+
+
+def _as_real_engine(run: Run, prewarm_seconds: Any = 30) -> None:
+    def mutate(data: dict[str, Any]) -> None:
+        data["engine"]["family"] = "llamacpp"
+        data["protocol"]["prewarm_seconds"] = prewarm_seconds
+
+    run.yaml(mutate)
+
+
+def _set_prewarm_markers(run: Run, seconds: float | None) -> None:
+    file = run.path / "markers.jsonl"
+    markers = [json.loads(line) for line in file.read_text().splitlines() if line.strip()]
+    start = next(m for m in markers if m["name"] == "prewarm_start")
+    end = next(m for m in markers if m["name"] == "prewarm_end")
+    if seconds is None:
+        markers = [m for m in markers if m["name"] != "prewarm_end"]
+    else:
+        start["t_ns"] = end["t_ns"] - int(seconds * 1e9)
+    file.write_text("".join(json.dumps(m) + "\n" for m in markers))
+
+
+def test_prewarm_is_not_applicable_to_the_fake_engine(run: Run) -> None:
+    outcome = evaluate(run)
+    assert result_of(outcome, "prewarm") == "skipped"
+    assert "not_applicable" in warning_codes(outcome)
+
+
+def test_prewarm_fails_when_the_measured_prewarm_is_below_the_protocol(run: Run) -> None:
+    _as_real_engine(run, 30)
+    _set_prewarm_markers(run, 12.5)
+    outcome = evaluate(run)
+    check = outcome.checks["prewarm"]
+    assert check["result"] == "fail" and check["value"] == pytest.approx(12.5)
+    assert "prewarm" in [r["check"] for r in outcome.reasons]
+
+
+def test_prewarm_passes_when_the_measured_prewarm_reaches_the_protocol(run: Run) -> None:
+    _as_real_engine(run, 30)
+    _set_prewarm_markers(run, 30.2)
+    assert result_of(evaluate(run), "prewarm") == "pass"
+
+
+def test_prewarm_without_both_markers_is_skipped_with_a_warning(run: Run) -> None:
+    _as_real_engine(run, 30)
+    _set_prewarm_markers(run, None)
+    outcome = evaluate(run)
+    assert result_of(outcome, "prewarm") == "skipped"
+    assert "trace_unavailable" in warning_codes(outcome)
