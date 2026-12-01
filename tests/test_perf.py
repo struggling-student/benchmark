@@ -971,3 +971,26 @@ def test_slice_keeps_exclusive_and_shared_parts_apart() -> None:
     assert piece.exclusive_value == pytest.approx(500) and piece.longest_interval_ns == 200 * MS
     inside = mk.slice_intervals(cycles0, 300 * MS, 350 * MS, [(100 * MS, 300 * MS)])
     assert inside.exclusive_value is None and inside.shared_fraction == 1.0
+
+
+def test_perf_process_starts_in_its_own_session(monkeypatch) -> None:
+    """`sudo` ignores a SIGINT sent from its own process group, so the perf child (sudo ... perf)
+    must not share the harness's group: otherwise the stop times out and a root perf is left
+    counting (CRESCO8, 2026-12-01)."""
+    seen: dict[str, object] = {}
+
+    class _Stub:
+        stdout = None
+
+        def __init__(self, argv, **kwargs) -> None:
+            seen.update(kwargs)
+
+        def poll(self):
+            return 0
+
+    monkeypatch.setattr(pf.subprocess, "Popen", _Stub)
+    # _read() iterates stdout; give it nothing to read
+    monkeypatch.setattr(pf._ProcessHandle, "_read", lambda self: None)
+    pf._ProcessHandle(["sudo", "-n", "perf", "stat"], lambda: 0)
+    assert seen.get("start_new_session") is True
+
