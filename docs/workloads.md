@@ -336,6 +336,7 @@ What `bench plan` printed on a laptop at the commit of this page (node profile, 
 | `pilot` | 24 | 24 | 0 | 2206 s = 0.6 node-hours |
 | `core` | 288 | 288 | 0 | 160221 s = 44.5 node-hours |
 | `full` | 1404 | 1395 | 9 | 747539 s = 207.6 node-hours |
+| `smoke` | 120 | 118 | 2 | 20000 s = 5.6 node-hours |
 
 The estimate assumes one node and cells in sequence. A real campaign runs cells on several nodes at once, within the QOS
 cap on simultaneous nodes (prior observation 2026-09, not verified now), so the elapsed time differs.

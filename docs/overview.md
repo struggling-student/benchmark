@@ -95,6 +95,7 @@ The suites are in `configs/workloads/`. Shapes, tags and sources are in [workloa
 | `pilot` | 24 cells, estimated 0.61 h of node time: 1B on `hbm-1s` with `smoke`, 8B Q8 on `hbm-1s` and `ddr-1s` with two shapes |
 | `core` | 288 cells, estimated 44.5 h: 8B only, FP32 and Q8, four placements, a trimmed set of shapes |
 | `full` | 1404 cells listed, 9 skipped for capacity, about 207.6 h: 1B, 8B and a reduced 70B set |
+| `smoke` | 120 cells, 2 skipped for capacity, about 5.6 h (load times assumed): the `smoke` suite only, on every model, checkpoint class and engine of `full`, with `full`'s placements and reduced 70B set. It proves that every cell loads and runs; its tier label is `pilot` |
 
 The estimates are from `bench plan`, with a stated error of ±35%: rates come from the earlier comparison and the load
 time is an assumption (ADR-024). They are not measurements. Run `bench plan <campaign>` for the current numbers.

@@ -168,7 +168,7 @@ Written when the campaign starts; later updates append to `notes` and `warnings`
 | --- | --- | --- |
 | `schema_version` | string | `"1.0"` |
 | `campaign` | string | campaign id (§2) |
-| `key` | string | campaign config key (`pilot`, `core`, `full`) |
+| `key` | string | campaign config key (`pilot`, `core`, `full`, `smoke`) |
 | `tier` | string | `pilot`, `core` or `full` |
 | `config` | object | the campaign config as loaded: `matrix`, `protocol` (`warmup_requests`, `measured_requests`, `prewarm_seconds`, `perf_interval_ms`, `perf_cycle`, `cv_threshold`, and `placement_threshold` (float?, in (0, 1]; `null` until a sourced value is chosen; added 2026-12-01 by the review fixes R-1..R-3; pending Lucian's review, Q-10)) |
 | `cells_planned` | int | cells in the expanded matrix |

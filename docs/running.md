@@ -159,7 +159,7 @@ config is invalid.
 bench campaign NAME [options]
 ```
 
-`NAME` is a key under `configs/campaigns/`: `pilot`, `core` or `full` (the sizes are in [overview.md](overview.md)). The
+`NAME` is a key under `configs/campaigns/`: `pilot`, `core`, `full` or `smoke` (the sizes are in [overview.md](overview.md)). The
 runner plans the campaign with the same planner as `bench plan`, then runs the runnable cells **one at a time, shortest
 estimated time first**. The order is a scheduling choice (ADR-039): the cluster caps how many nodes a user holds at
 once, so short cells first lets more cells finish early. Each cell runs the same code path as `bench run`.

@@ -1,0 +1,56 @@
+# Smoke campaign: the `smoke` suite (32x8 and 128x16) on every model, checkpoint class and engine the full campaign
+# covers, with the full campaign's placements and its reduced 70B set (Q-08). It exists to prove that every cell
+# of the matrix loads and runs end to end on a flat node before the long campaigns spend node time on it. The
+# numbers are not performance results (8 and 16 output tokens). `tier: pilot` is only the label: the tier is an enum
+# of three values (`bench.config.CAMPAIGN_TIERS`).
+# 1B and 8B: 3 engines x {FP32, Q8 class} x 4 placements x 2 shapes; 70B: FP32 on ddr-2s, Q8 class on ddr-1s, ddr-2s
+# and hbm-2s (no 70B cell fits an HBM placement for FP32; TinyLlama.c Q8 does not fit hbm-2s, ADR-017).
+# `bench plan smoke` gives the cells, the capacity skips and the estimate.
+schema_version: "1.0"
+kind: campaign
+key: smoke
+tier: pilot
+protocol:                    # brief §4.2, ADR-013, ADR-016
+  warmup_requests: 1         # W
+  measured_requests: 6       # R: 2 mem, 2 compute, 2 without perf
+  prewarm_seconds: 30
+  perf_interval_ms: 200
+  perf_cycle: [mem, compute, none]
+  cv_threshold: 0.05
+  placement_threshold: 0.70   # ADR-042
+matrix:
+  # 1B and 8B on HBM (the patched vLLM variant lands on HBM, stock does not: V-VLLM-2)
+  - engines: [llamacpp, tinyllama, vllm-hbm]
+    models: [llama-3.2-1b, llama-3.1-8b]
+    checkpoints: [fp32, q8]
+    placements: [hbm-1s, hbm-2s]
+    suites:
+      - {suite: smoke}
+  # 1B and 8B on DDR
+  - engines: [llamacpp, tinyllama, vllm]
+    models: [llama-3.2-1b, llama-3.1-8b]
+    checkpoints: [fp32, q8]
+    placements: [ddr-1s, ddr-2s]
+    suites:
+      - {suite: smoke}
+  # 70B reduced set (Q-08): FP32 on ddr-2s only
+  - engines: [llamacpp, tinyllama, vllm]
+    models: [llama-3.1-70b]
+    checkpoints: [fp32]
+    placements: [ddr-2s]
+    suites:
+      - {suite: smoke}
+  # 70B Q8 class on DDR
+  - engines: [llamacpp, tinyllama, vllm]
+    models: [llama-3.1-70b]
+    checkpoints: [q8]
+    placements: [ddr-1s, ddr-2s]
+    suites:
+      - {suite: smoke}
+  # 70B Q8 class on hbm-2s where it fits; TinyLlama.c Q8 does not (skip: capacity, ADR-017)
+  - engines: [llamacpp, tinyllama, vllm-hbm]
+    models: [llama-3.1-70b]
+    checkpoints: [q8]
+    placements: [hbm-2s]
+    suites:
+      - {suite: smoke}
