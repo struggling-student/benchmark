@@ -246,8 +246,12 @@ class Topology:
 
     @property
     def snc_per_socket(self) -> int | None:
-        """CPU nodes per socket (one on Quadrant, four on SNC4); ``None`` if they differ."""
+        """CPU nodes per socket (one on Quadrant, four on SNC4); ``None`` if they differ, and
+        ``None`` on the fallback topology, where the one node is synthetic and the real
+        clustering is unknown."""
 
+        if self.source == "fallback":
+            return None
         counts = set(self.cpu_nodes_per_socket.values())
         return counts.pop() if len(counts) == 1 else None
 
@@ -485,7 +489,7 @@ def _assemble(
             "tier but may be "
             "another memory type (CXL, PMEM)"
         )
-    if topology.sockets and topology.snc_per_socket is None:
+    if topology.sockets and topology.source != "fallback" and topology.snc_per_socket is None:
         warnings.append(f"sockets have different CPU node counts: {topology.cpu_nodes_per_socket}")
     for message in warnings:
         logger.warning("topology: %s", message)
@@ -648,7 +652,10 @@ def fallback(root: str | Path = "/", cpu_count: int | None = None) -> Topology:
         isa_source=isa_source,
         allowed_cpus=None,
         allowed_mems=None,
-        warnings=[f"{NOT_PROVABLE} (one node from os.cpu_count() = {count})"],
+        warnings=[
+            f"{NOT_PROVABLE} (one node from os.cpu_count() = {count})",
+            "snc_per_socket is unknown: the single node is synthetic, not read from NUMA sysfs",
+        ],
     )
 
 
