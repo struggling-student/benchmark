@@ -5,6 +5,24 @@ Last update: 2026-12-01.
 
 ## Phase
 
+**Cluster day 1 — 2026-12-01 (first real run on CRESCO8; flat node hbm13 only).** The checkout was cloned on the cluster, the
+three engines built (llama.cpp and TinyLlama.c with AMX compiled, vLLM image pulled by digest), the 1B model prepared for all
+three families (fp32 and q8), and a smoke cell (`smoke` 32x8) run on every engine. After the fixes below all cells are `valid`:
+fp32 `ddr-1s` (all three), q8 `ddr-1s` (all three, `EXE.AMX_BUSY` seen in prefill), fp32 `hbm-1s` (llama.cpp and TinyLlama.c
+99.9% of memory on HBM, patched vLLM 80%, stock vLLM 0%: the R-09 expectation), and the Slurm path (R-12) with one cell.
+Findings, each fixed on its own branch and merged into `develop`: (1) `build-vllm.sh` pulled `REPO:TAG@sha256:`, which
+Apptainer 1.4.0 refuses (V-VLLM-1); (2) the official 1B `tokenizer.json` differs in bytes from the mirror the manifests were
+built from, with identical vocabulary and merges, so the 1B was re-pinned to the official repository and the manifests rebuilt
+with unchanged token ids (V-WL-2); (3) the perf monitor sent SIGINT to `sudo perf` from the same process group, sudo did not
+relay it, and an orphaned root perf shared the core counters with the next request (`no_multiplexing` at 49%, and slower
+engines): the child now starts in its own session (V-PERF-1, R-02); (4) under `--cleanenv` the vLLM container used the user's
+AFS home with dangling links: the container gets a fresh node-local `--home` per run. Environment findings, not repository
+bugs: compute nodes have no outbound network (clones, the image pull and `bench prepare` run on the login node);
+`module load gcc/gcc14` puts a `sudo` wrapper first on `PATH` and breaks `sudo -n perf` (modules only for builds);
+the store file system has a 95 GB project quota (models live on scratch, `BENCH_MODEL_ROOT`). The first `bench prepare`
+resolved the 1B revision (`9213176…`, committed). Still open: Q-10, `placement_threshold`, the 8B and 70B models, the
+campaign beyond the smoke cells, and the vLLM `variant_detection_unavailable` warning.
+
 **Phase 7 — done (2026-12-01; started 2026-11-30; Lucian: "Start Phase 7 when Phase 6 is merged").** WP-7.1 is split in two
 with disjoint files: WP-7.1a (README, `docs/README.md`, overview, running, metrics, VALIDATION §2 runbook) and WP-7.1b
 (setup, hardware, workloads, engines; retires `docs/02_*`/`docs/03_*` to `docs/history/`). WP-7.2 builds the link and
