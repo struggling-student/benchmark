@@ -235,7 +235,7 @@ guessed (ADR-009).
 ## 7. Build (`scripts/build-vllm.sh`)
 
 `scripts/build-vllm.sh --image REF@sha256:DIGEST --out DIR` refuses an image that is not the engine config's pin (digest
-and reference), refuses a non-empty target (never overwrites), runs `apptainer pull DIR/vllm.sif docker://REF@DIGEST`, and
+and reference), refuses a non-empty target (never overwrites), runs `apptainer pull DIR/vllm.sif docker://NAME@DIGEST` (the pinned reference without its tag: Apptainer 1.4.0 refuses tag and digest together, seen on the cluster 2026-12-01; the facts still record the full `REF@DIGEST` as `image_ref`), and
 writes `DIR/build-facts.json`: `commit` (the pin's source commit; that the image was built from it is the publisher's
 claim), `compiler`, `compiler_version`, `flags`, `isa`, `openmp` = `null` with the warning "prebuilt image", and `options`
 (`image_ref`, `image_digest`, `sif`, `sif_sha256`, `apptainer_version`, `pulled_utc`). Tested only with a stub
