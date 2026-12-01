@@ -54,7 +54,16 @@ REQUESTS_PREFIX = "docs/requests/"
 #: (`llama.cpp/src/llama-context.cpp`), which this check does not resolve (manager, WP-7.2 review).
 RECORD_FILES = tuple(
     f"docs/refactor/{name}.md"
-    for name in ("BRIEF", "DECISIONS", "INVENTORY", "LOG", "OPEN_QUESTIONS", "PLAN", "STATUS")
+    for name in (
+        "BRIEF",
+        "DECISIONS",
+        "INVENTORY",
+        "LOG",
+        "OPEN_QUESTIONS",
+        "PLAN",
+        "REVIEW",
+        "STATUS",
+    )
 ) + (REQUESTS_PREFIX,)
 DEFAULT_EXTRA = ("drivers/README.md", "patches/README.md", "tests/golden/README.md")
 DEFAULT_SKIP = ("docs/history/", "docs/refactor/phase0/")
