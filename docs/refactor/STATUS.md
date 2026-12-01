@@ -42,7 +42,7 @@ Phase 1: skeleton — done (2026-11-30).
 Phase 0 done; Lucian said "go with defaults" on 2026-11-30, so every `OPEN_QUESTIONS.md` default and every pending
 ADR is accepted.
 
-Integration branch: `refactor/three-engine` (from `develop` at `0ed09ae`). Pushed to `origin` on 2026-12-01 at Lucian's request (new branch `origin/refactor/three-engine`); `develop` is unchanged.
+Integration branch: `refactor/three-engine` (from `develop` at `0ed09ae`). Pushed to `origin` on 2026-12-01 at Lucian's request (new branch `origin/refactor/three-engine`); merged into `develop` with `--no-ff` on 2026-12-01 (Lucian: "so let's merge into develop").
 
 ## Phase 0 outputs
 
