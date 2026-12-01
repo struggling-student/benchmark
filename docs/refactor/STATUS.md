@@ -132,6 +132,8 @@ Store changes no single WP owns; done by the manager once their inputs have merg
   that nothing was written.
 - Results-format points from Phase 7 for the Q-10 review: §9 lists 14 checks, the store also writes `harness`; the
   size budget is 20 MiB in code (`20*1024*1024`), "20 MB" in §1/§9.
+- F8 (vLLM frontend on the worker cores), Lucian 2026-12-01: "Go with the runbook step for F8". No core is reserved
+  now (`reserve_cores_per_socket` stays 0 for every engine); VALIDATION's runbook step decides with cluster data.
 - Calibration: `roofline_gbps`/`ref_ghz` stay null (`calibration_missing`). Candidate for the Xeon Max node profile:
   552 GB/s HBM and 262 GB/s DDR read per socket (prior art, `docs/hardware.md` §8, not re-measured on the pinned stack);
   decide with WP-6.x whether a node profile may fill them, labelled.
