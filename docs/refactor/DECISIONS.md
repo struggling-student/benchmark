@@ -1048,9 +1048,9 @@ while decode was measured means no such interval exists: the check is skipped (o
 
 *Amendment (R-2, review F2 and F5, 2026-12-01).* `placement_threshold` is now an optional field of the campaign
 protocol (`bench.config.Protocol`, null by default, (0, 1] when set), recorded in `run.yaml` `protocol` and passed by
-the store to `evaluate_run`, which also falls back to `run.yaml` `protocol.placement_threshold`. No shipped campaign sets
-it: the key is present only as a comment until a value is sourced from R-08/R-09 data (Lucian's decision); until then
-`placement_match` and the variant check stay `skipped` with `placement_threshold_unset`. `index.csv` has no column that
+the store to `evaluate_run`, which also falls back to `run.yaml` `protocol.placement_threshold`. Until ADR-042 (0.70, 2026-12-01) no shipped
+campaign set it, and `placement_match` and the variant check stayed `skipped` with `placement_threshold_unset`; they still do
+in a run without a campaign. `index.csv` has no column that
 names skipped checks (only `warnings_count`), so the skip is visible there only as a warning count. New check
 `prewarm` (after `request_count` in `CHECK_NAMES`): for real engines it fails when `prewarm_end - prewarm_start` in
 `markers.jsonl` is below `run.yaml` `protocol.prewarm_seconds` (value: the measured seconds); `skipped` with
@@ -1221,3 +1221,23 @@ paths) and 9 (commit conventions, never push) were rules for the refactor's sess
 *Consequences.* The citations were repointed in one commit; no rule changed meaning. BRIEF and PLAN keep their text
 (they record the plan, which created `CLAUDE.md`). Removal listed in `INVENTORY.md` §6.
 
+### ADR-042 — `placement_threshold` = 0.70 — **accepted** (Lucian, 2026-12-01: "Yes, use 0.70")
+
+*Context.* `placement_match` (brief §4.6) and the vLLM variant check (`detect_variant`, ADR-035) need one share: the
+fraction of a run's resident memory that must lie on the requested tier. ADR-038 and its R-2 amendment left it
+unset on purpose ("never invented") until cluster data existed. The first cluster day (V-CHK-2, V-VLLM-2, V-VLLM-9;
+1B, fp32, `hbm-1s`, one rank, Quadrant-flat) gave: llama.cpp 0.999, TinyLlama.c 0.999, patched vLLM 0.797 (stock vLLM
+0.0, all on DDR), and 1.0 for the DDR cells. `detect_variant` run on the real `placement.json` names the patched
+variant for `min_share` up to 0.75 and stock up to 0.8; both only for values in (0.5, 0.75]. The patched vLLM's share is
+diluted by the non-worker child processes (about 2 GB of 11.5 GB on the other socket's DDR); its worker alone is 97%.
+*Decision.* `protocol.placement_threshold: 0.70` in `pilot`, `core` and `full`. It is both the share below which
+`placement_match` fails and the `min_share` of `detect_variant`. It sits 0.1 under the lowest healthy share seen
+(patched vLLM, 0.797) and far under the 0.999 of the other engines, so a run whose memory really missed the tier
+(stock vLLM in an HBM cell, 0.0) fails and one with a few GB of auxiliary processes elsewhere does not. A run with no
+campaign (`bench run` without `--protocol-from`) keeps `null`: the key stays optional and nothing is invented for
+ad-hoc runs.
+*Consequences.* `placement_match` is now `pass` or `fail` in campaign runs, and `placement_threshold_unset` and
+`variant_detection_unavailable` disappear from them. A stock-vLLM cell on an HBM placement fails by design; the campaigns
+use `vllm-hbm` there. The value rests on one data point (1B, one rank, no SNC4): recheck it with the 8B (R-08), a
+two-rank placement and an SNC4 node, and amend this ADR when a value below 0.70 is measured on a healthy run. Whether
+the auxiliary processes should be left out of the share (they hold about 2 GB on socket 1, R-21) is not decided.

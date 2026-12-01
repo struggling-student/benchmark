@@ -728,8 +728,8 @@ Additions (added 2026-12-01; pending Lucian's review, Q-10):
   `{amx_compiled, source, phases}`; skipped with `build_amx_unknown`, `build_not_recorded` or `not_applicable`).
 - Since R-3, `amx_unexpected` judges decode only on perf intervals that do not overlap that request's prefill, and
   `no_multiplexing` only on counted rows.
-- `placement_match` and the vLLM variant check use `protocol.placement_threshold` (R-2); while it is `null` they stay
-  `skipped` (`placement_threshold_unset`).
+- `placement_match` and the vLLM variant check use `protocol.placement_threshold` (R-2; 0.70 in the shipped campaigns,
+  ADR-042); while it is `null` (a run with no campaign) they stay `skipped` (`placement_threshold_unset`).
 - A run stopped by SIGTERM or SIGHUP (Slurm time limit, `scancel`) is finalized `invalid` with the Reason `harness`
   `terminated: SIGTERM` (or `SIGHUP`), usually with `driver_exit` and `request_count` failures; `bench` exits
   128 + the signal number (R-2).

@@ -5,7 +5,7 @@ Last update: 2026-12-01.
 
 ## Phase
 
-**Cluster day 1 — 2026-12-01 (first real run on CRESCO8; flat node hbm13 only).** The checkout was cloned on the cluster, the
+**Cluster day 1 — 2026-12-01 (first real run on CRESCO8; one flat node only).** The checkout was cloned on the cluster, the
 three engines built (llama.cpp and TinyLlama.c with AMX compiled, vLLM image pulled by digest), the 1B model prepared for all
 three families (fp32 and q8), and a smoke cell (`smoke` 32x8) run on every engine. After the fixes below all cells are `valid`:
 fp32 `ddr-1s` (all three), q8 `ddr-1s` (all three, `EXE.AMX_BUSY` seen in prefill), fp32 `hbm-1s` (llama.cpp and TinyLlama.c
@@ -20,9 +20,9 @@ AFS home with dangling links: the container gets a fresh node-local `--home` per
 bugs: compute nodes have no outbound network (clones, the image pull and `bench prepare` run on the login node);
 `module load gcc/gcc14` puts a `sudo` wrapper first on `PATH` and breaks `sudo -n perf` (modules only for builds);
 the store file system has a 95 GB project quota (models live on scratch, `BENCH_MODEL_ROOT`). The first `bench prepare`
-resolved the 1B revision (`9213176…`, committed). Still open: Q-10, `placement_threshold`, the 8B and 70B models, the
-campaign beyond the smoke cells. The vLLM `variant_detection_unavailable` warning is not a defect: it appears while
-`placement_threshold` is unset, and the measured shares that decide the value are in V-VLLM-9 and V-CHK-2.
+resolved the 1B revision (`9213176…`, committed). Still open: Q-10, the 70B models, the
+campaign beyond the smoke cells. `placement_threshold` is 0.70 in the shipped campaigns (ADR-042, Lucian, 2026-12-01), chosen from the shares in V-VLLM-9
+and V-CHK-2; that also ends the vLLM `variant_detection_unavailable` warning there.
 
 **Phase 7 — done (2026-12-01; started 2026-11-30; Lucian: "Start Phase 7 when Phase 6 is merged").** WP-7.1 is split in two
 with disjoint files: WP-7.1a (README, `docs/README.md`, overview, running, metrics, VALIDATION §2 runbook) and WP-7.1b

@@ -14,9 +14,9 @@ protocol:                    # brief §4.2, ADR-013, ADR-016
   perf_interval_ms: 200
   perf_cycle: [mem, compute, none]
   cv_threshold: 0.05
-  # placement_threshold: null   # share on the requested tier below which placement_match fails
-  #   (brief §4.6, ADR-038). Left unset until a value is sourced from cluster data (R-09, Lucian's
-  #   decision); unset = placement_match and the vLLM variant check are skipped with a warning.
+  placement_threshold: 0.70   # share on the requested tier below which placement_match fails and
+  #   above which detect_variant names a vLLM variant (brief §4.6, ADR-038). 0.70: ADR-042, from the
+  #   first cluster shares (V-CHK-2, V-VLLM-9); to be rechecked on 8B, two ranks and SNC4.
 matrix:
   # hbm placements: patched vllm-hbm (ADR-007)
   - engines: [llamacpp, tinyllama, vllm-hbm]

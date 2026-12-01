@@ -322,11 +322,11 @@ finish within the timeout, or a finalize stage raised), so that such a run is `i
 
 Three checks depend on numbers that have no source yet:
 
-- **`placement_match` is skipped until a threshold is sourced.** `placement_threshold` is a parameter and is unset. The
-  check is then `skipped` with the warning `placement_threshold_unset`, and the measured shares after load and after the
-  run are still stored as the check's `value`. The threshold is to be chosen from cluster data (R-08, R-09) and recorded
-  in an ADR. With a threshold set, the check fails when any moment (`after_load`, `after_run`) is below it
-  (V-CHK-2).
+- **`placement_match` needs a threshold.** `placement_threshold` is a campaign protocol parameter: 0.70 in `pilot`, `core`
+  and `full` (ADR-042, from the first cluster shares). With it the check fails when any moment (`after_load`,
+  `after_run`) is below it, and the same value is the `min_share` of the vLLM variant check (V-CHK-2). Without it (a run
+  with no campaign) the check is `skipped` with the warning `placement_threshold_unset`, and the measured shares are
+  still stored as the check's `value`.
 - **`no_multiplexing`** uses 100 exactly, as the spec says. Whether perf prints a rounded 99.x on a healthy run is not
   known (V-CHK-3, R-02).
 - **Variant check (vLLM).** The memory evidence is compared with the engine variant label. A mismatch is the warning

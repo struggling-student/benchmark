@@ -307,7 +307,7 @@ def test_two_socket_placement_rejects_socket(tmp_path: Path) -> None:
 
 def test_pilot_campaign_expands_to_24_cells() -> None:
     campaign = c.load_campaign("pilot")
-    assert campaign.protocol == c.Protocol()
+    assert campaign.protocol == c.Protocol(placement_threshold=0.70)  # ADR-042
     assert [campaign.protocol.perf_group(k) for k in range(7)] == [
         None, "mem", "compute", "none", "mem", "compute", "none"
     ]  # fmt: skip
@@ -377,11 +377,15 @@ def test_cell_id_and_run_id_format() -> None:
 # --- R-2 (F2): the campaign protocol's optional placement_threshold ---
 
 
-def test_shipped_campaigns_leave_placement_threshold_unset() -> None:
+def test_shipped_campaigns_set_the_placement_threshold_and_the_default_stays_null() -> None:
+    """ADR-042 (2026-12-01): 0.70 in every shipped campaign, from the first cluster shares.
+    A run with no campaign uses `Protocol()`, whose threshold stays null: nothing is invented
+    for ad-hoc runs."""
     for key in c.config_keys("campaign"):
         protocol = c.load_campaign(key).protocol
-        assert protocol.placement_threshold is None
-        assert protocol.to_dict()["placement_threshold"] is None
+        assert protocol.placement_threshold == 0.70
+        assert protocol.to_dict()["placement_threshold"] == 0.70
+    assert c.Protocol().placement_threshold is None
 
 
 @pytest.mark.parametrize("value", [0.9, 1, None])
