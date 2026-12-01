@@ -120,6 +120,8 @@ __all__ = [
 
 SCHEMA_VERSION = "1.0"
 ADHOC_CAMPAIGN = "adhoc"
+#: Name prefix of the temporary control-pipe directory (`tempfile.mkdtemp`; `bench.publish`).
+CONTROL_DIR_PREFIX = "bench-control-"
 INDEX_FILE = "index.csv"
 RUN_FILE = "run.yaml"
 SUMMARY_FILE = "summary.json"
@@ -462,7 +464,7 @@ class ControlPipe:
         self._owns = directory is None
         self._writer: int | None = None
         self._said_bye = False
-        self.directory = Path(directory or tempfile.mkdtemp(prefix="bench-control-"))
+        self.directory = Path(directory or tempfile.mkdtemp(prefix=CONTROL_DIR_PREFIX))
         self.to_harness = self.directory / "to-harness"
         self.to_driver = self.directory / "to-driver"
         os.mkfifo(self.to_harness, 0o600)

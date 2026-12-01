@@ -541,6 +541,15 @@ def _cmd_campaign(args: argparse.Namespace) -> int:
         raise CliError(str(exc)) from exc
 
 
+def _cmd_publish(args: argparse.Namespace) -> int:
+    from . import publish as publish_module
+
+    try:
+        return publish_module.run(args)
+    except publish_module.PublishError as exc:
+        raise CliError(str(exc)) from exc
+
+
 # --------------------------------------------------------------------------------------------------
 # Parser and entry point
 # --------------------------------------------------------------------------------------------------
@@ -690,6 +699,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     campaign_module.add_arguments(campaign)
     campaign.set_defaults(handler=_cmd_campaign)
+
+    from . import publish as publish_module
+
+    publish = commands.add_parser(
+        "publish",
+        help="copy a finished campaign into results/ with site paths scrubbed (ADR-019)",
+        description=publish_module.__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    publish_module.add_arguments(publish)
+    publish.set_defaults(handler=_cmd_publish)
 
     check = commands.add_parser("check", help="check the topology and the configs")
     check.add_argument("--topology", action="store_true", help="print the topology snapshot (JSON)")

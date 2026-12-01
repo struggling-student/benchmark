@@ -44,10 +44,16 @@ class Root:
 
     __slots__ = ("name", "path", "pattern")
 
-    def __init__(self, name: str, path: str) -> None:
+    def __init__(self, name: str, path: str, regex: str | None = None) -> None:
         self.name = name
         self.path = path
-        self.pattern = re.compile(_BEFORE + re.escape(path) + _AFTER)
+        self.pattern = re.compile(_BEFORE + (regex or re.escape(path)) + _AFTER)
+
+    @classmethod
+    def matching(cls, name: str, regex: str) -> Root:
+        """A root given by a pattern instead of a path, for directories whose exact name is not
+        known afterwards (the control-pipe directory `.../bench-control-XXXX` of a past run)."""
+        return cls(name, regex, regex)
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"Root({self.name!r}, {self.path!r})"
