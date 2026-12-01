@@ -187,8 +187,14 @@ interpolated), appends all its token ids, and:
 
 The trace then has fewer stamps than tokens; `bench.trace.validate_trace` reports `merged_stream_items` and the
 run is `invalid` (results-format §9). Exit code stays 0 because the token count is right. Items with no token (for
-example a last item that only carries `finish_reason`) get no stamp and are counted in a note. A request that reports
-`num_cached_tokens > 0` gets a `prefix_cache_hit` note.
+example a last item that only carries `finish_reason`) get no stamp and are counted in a note.
+
+**Empty KV cache (brief §4.1, review F11).** A request whose output reports `num_cached_tokens > 0` is a prefix-cache
+hit: it is written as observed with a `prefix_cache_hit` note (the `prefix_cache_off` check fails the run on it), then
+the driver stops and exits 4, the code it already uses for prefix caching on after load (ADR-028 amendment). When
+`enable_prefix_caching` cannot be read from the engine config, the driver goes on, records `null`, and writes a
+structured warning `{code: prefix_caching_unverified, message, fields: [resolved.enable_prefix_caching]}` to
+`engine/driver.json` `resolved.warnings` (also a note and a line on stderr); the per-request hit check still runs.
 
 ### Prewarm, requests, exit codes
 
@@ -196,7 +202,7 @@ Prewarm (ADR-013): repeated requests with the first `min(input_tokens, 1024)` pr
 `--prewarm-seconds` have passed (prefix caching is off, so each recomputes). Prewarm requests are not trace lines. Each
 request starts with a new request id and an empty KV cache. The control pipe is opened after `prewarm_end` and before
 `ready 0` (`drivers/README.md` §3). Exit 6 (wrong token count, all lines written), 3 (manifest hash, token id outside
-`vocab_size` of the snapshot's `config.json`), 4 (engine load failure, executor not `mp`, prefix caching on), 2 (usage,
+`vocab_size` of the snapshot's `config.json`), 4 (engine load failure, executor not `mp`, prefix caching on, a prefix-cache hit), 2 (usage,
 `OMP_PROC_BIND`/`OMP_PLACES` present, environment mismatch), 5 (pipe), 7 (write).
 
 ### Server mode (`--vllm-mode server`, cross-check only)

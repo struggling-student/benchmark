@@ -116,9 +116,14 @@ FAKE_VLLM = {
                     ),
                     cache_config=NS(
                         cache_dtype="auto",
-                        enable_prefix_caching=args.enable_prefix_caching,
                         block_size=32,
                         kv_cache_memory_bytes=gib * 2**30,
+                        # "noprefixflag": an engine config whose flag cannot be read
+                        **(
+                            {}
+                            if "noprefixflag" in behaviors
+                            else {"enable_prefix_caching": args.enable_prefix_caching}
+                        ),
                     ),
                     scheduler_config=NS(
                         max_num_batched_tokens=getattr(args, "max_num_batched_tokens", None)
@@ -368,17 +373,51 @@ def test_wrong_token_count_is_written_as_observed_and_exits_6(
     assert {p.code for p in _problems(out)} == {"token_count"}
 
 
-def test_prefix_cache_hits_and_missing_engine_stamps_are_noted(
+def test_a_prefix_cache_hit_is_written_as_observed_and_exits_4(
     tmp_path: Path, fake_vllm: Path
 ) -> None:
-    code, _o, err = _run_driver(tmp_path, fake_vllm, env={"FAKE_VLLM": "cached,nometrics"})
+    """F11, brief 4.1: a request that reports cached prompt tokens is written as observed (its
+    `prefix_cache_hit` note fails the `prefix_cache_off` check) and ends the run with exit 4, the
+    code the driver already uses for prefix caching on (ADR-028); no further request runs."""
+    code, _o, err = _run_driver(tmp_path, fake_vllm, env={"FAKE_VLLM": "cached"})
+    assert code == 4, err
+    out = tmp_path / "out"
+    requests, markers, clock = _trace(out)
+    assert [r["request_index"] for r in requests] == [0]  # written, then stopped
+    assert any(n.startswith("prefix_cache_hit") for n in requests[0]["notes"])
+    assert {m["name"] for m in markers if m["request_index"] == 0} >= {
+        "request_start",
+        "decode_end",
+    }
+    assert clock["end"] is not None
+    driver = read_json(out / "engine" / "driver.json")
+    assert any("empty KV cache" in n and "request 0" in n for n in driver["notes"])
+    assert any(n.startswith("prefix_cache_hit: 1 request(s)") for n in driver["notes"])
+    assert driver["resolved"]["warnings"] == []
+
+
+def test_an_unreadable_prefix_caching_flag_is_a_structured_warning(
+    tmp_path: Path, fake_vllm: Path
+) -> None:
+    code, _o, err = _run_driver(tmp_path, fake_vllm, env={"FAKE_VLLM": "noprefixflag"})
+    assert code == 0, err
+    assert "WARNING enable_prefix_caching is not readable" in err
+    out = tmp_path / "out"
+    assert _problems(out) == []
+    resolved = read_json(out / "engine" / "driver.json")["resolved"]
+    assert resolved["enable_prefix_caching"] is None
+    assert [w["code"] for w in resolved["warnings"]] == ["prefix_caching_unverified"]
+    assert resolved["warnings"][0]["fields"] == ["resolved.enable_prefix_caching"]
+    assert resolved["warnings"][0]["message"]
+
+
+def test_missing_engine_stamps_are_noted(tmp_path: Path, fake_vllm: Path) -> None:
+    code, _o, err = _run_driver(tmp_path, fake_vllm, env={"FAKE_VLLM": "nometrics"})
     assert code == 0, err
     requests, _m, _c = _trace(tmp_path / "out")
-    notes = " ".join(requests[1]["notes"])
-    assert "prefix_cache_hit" in notes and "engine-core timestamps unavailable" in notes
+    assert "engine-core timestamps unavailable" in " ".join(requests[1]["notes"])
     assert requests[1]["engine_timestamps"]["first_token_ns"] is None
-    driver_notes = read_json(tmp_path / "out" / "engine" / "driver.json")["notes"]
-    assert any("prefix_cache_hit" in n for n in driver_notes)
+    assert not any("prefix_cache_hit" in n for r in requests for n in r.get("notes", []))
 
 
 def test_a_final_item_without_tokens_gets_no_stamp(tmp_path: Path, fake_vllm: Path) -> None:

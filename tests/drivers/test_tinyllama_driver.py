@@ -494,6 +494,50 @@ def test_greedy_tokens_equal_tinyllama_cli(
     assert len(cli["generated"]) >= 1
 
 
+def _adapter_threads(sockets: int, cores: int) -> str:
+    """`--threads` exactly as the TinyLlama.c adapter computes it for a `ddr` placement on the
+    harness's own virtual topology (the twin of LLAMA_TOPOLOGY=virtual:SxT), never hand-written."""
+    from datetime import datetime, timezone
+
+    from bench.engines import tinyllama
+    from bench.engines.base import CellPlan, RunPaths
+    from bench.placement import resolve
+    from bench.topology import virtual
+
+    engine = tinyllama.ENGINE(ENGINE)
+    model, suite = c.load_model("llama-3.2-1b"), c.load_workload("smoke")
+    shape = suite.shape("32x8")
+    cell = c.Cell("tinyllama", model.key, "fp32", f"ddr-{sockets}s", suite.key, shape.id, 32, 8)
+    plan = CellPlan(
+        cell=cell,
+        run_id=cell.run_id(datetime(2026, 11, 30, tzinfo=timezone.utc)),
+        engine=ENGINE,
+        model=model,
+        shape=shape,
+        protocol=c.Protocol(),
+        manifest_sha256="ab" * 32,
+    )
+    placement = resolve("ddr", sockets, topology=virtual(sockets, cores), ranks=engine.rank_mode)
+    argv = engine.driver_arguments(plan, placement, RunPaths.placeholder(plan.run_id))
+    return argv[argv.index("--threads") + 1]
+
+
+def test_two_socket_threads_from_the_adapter_are_the_team_size_per_socket(
+    tl_build: Build, tmp_path: Path
+) -> None:
+    """F1: with two sockets of 2 CPUs the adapter passes 2, and TinyLlama.c starts two teams of 2
+    (LLAMA_THREADS is per socket at the pin); the old union count (4) would start teams of 4."""
+    threads = _adapter_threads(2, 2)
+    assert threads == "2"
+    run = _driver(tl_build, tmp_path, env=_engine_env(2, 2), overrides={"--threads": threads})
+    assert run.code == 0, run.stderr
+    assert _validate(run) == []
+    resolved = run.driver["resolved"]
+    assert resolved["sockets"] == 2 and resolved["threads"] == 2
+    assert resolved["llama_env"]["LLAMA_THREADS"] == "2"
+    assert not any("threads per team" in n or "different sizes" in n for n in run.driver["notes"])
+
+
 # --------------------------------------------------------------------------------------------------
 # refusals and exit codes
 # --------------------------------------------------------------------------------------------------
@@ -811,3 +855,34 @@ def test_argmax_takes_the_first_maximum(selftest: Path) -> None:
     assert _selftest(selftest, "argmax", "1", "3", "3", "2").strip() == "1"
     assert _selftest(selftest, "argmax", "-5").strip() == "0"
     assert _selftest(selftest, "argmax", "-1", "-0.5", "-0.5").strip() == "1"
+
+
+@pytest.mark.parametrize(
+    "values",
+    [["1", "nan", "3"], ["nan", "1"], ["2", "inf"], ["-inf", "0"], ["nan"], ["0", "1", "-nan"]],
+)
+def test_argmax_refuses_non_finite_logits(selftest: Path, values: list[str]) -> None:
+    """F17: with strict > a NaN never wins, so it used to pass silently; now any NaN or infinite
+    logit makes the argmax return -1 and the core fails the request."""
+    assert _selftest(selftest, "argmax", *values).strip() == "-1"
+
+
+def test_non_finite_logits_fail_the_request_with_exit_4(tl_build: Build, tmp_path: Path) -> None:
+    """F17 end to end: the final RMS-norm weights of a copy of the synthetic fp32 checkpoint are
+    NaN. With the shared classifier (`fixtures.create(shared=True)`) they are the last `dim` floats
+    of the v3 file (`fixtures.py`: ... norms, FFN, final norm; the v0 tables are dropped), so
+    attention stays finite (TinyLlama.c refuses NaN in its softmax itself) and only the logits are
+    NaN. The core takes no token, notes how many logits were not finite and exits 4
+    (drivers/README.md §5)."""
+    dim = MODEL_CONFIG[0]
+    source = (tl_build.models / CHECKPOINT["fp32"]).read_bytes()
+    poisoned = tmp_path / "nan-final-norm.bin"
+    poisoned.write_bytes(source[: -4 * dim] + struct.pack("<f", float("nan")) * dim)
+    run = _driver(tl_build, tmp_path, overrides={"--model": str(poisoned)}, control_pipe=False)
+    assert run.code == 4, run.stderr
+    _assert_files_kept(run)
+    assert any(
+        f"{VOCAB} of {VOCAB} logits for token 0 are NaN or infinite" in note
+        for note in run.driver["notes"]
+    ), run.driver["notes"]
+    assert run.requests() == []

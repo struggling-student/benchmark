@@ -477,6 +477,16 @@ gets placement evidence, what happens when the engine ends the process, when the
 The order "vocabulary after load" differs from `drivers/README.md` §2 step 2 (reported as a contract gap). The driver
 must follow TinyLlama.c's CMake target names and `report.c` globals at every new pin; the configure step fails with
 a message if a target is missing. WP-3.2 links `bench_common` and implements `BenchEngine` for llama.cpp.
+*Amendment (R-1, review F1 and F17, 2026-12-01).* **Threads per socket.** At the pin `LLAMA_THREADS` is the team
+size of each socket (`TinyLlama.c@c5c73e3:docs/configuration.md:92`) and a planned placement fails when it exceeds one
+socket's allowed CPUs (`src/kernels/kernels_simd.c:295-332`); the adapter passed the CPUs of all sockets, so every
+2-socket cell would have failed. The TinyLlama.c adapter now resolves its placement with one rank per socket
+(`rank_mode = "per-socket"`), passes `--threads` = the CPUs of one socket (contract §1: "per rank") and refuses a
+placement whose sockets have unequal CPU counts (one `LLAMA_THREADS` serves every socket). The process and its
+`numactl --physcpubind` list are unchanged (the union); `run.yaml` `placement.resolved` now lists one rank per socket.
+llama.cpp keeps the union: one ggml threadpool over the allowed CPUs (ADR-036). **Non-finite logits.** The core's
+argmax returns -1 when a logit is NaN or infinite (strict `>` let NaN pass silently); the core then writes that request
+as observed, notes how many logits were not finite and exits 4 (engine error) without running further requests.
 
 ### ADR-028 — vLLM adapter and driver details — **accepted** (WP-3.3; manager, 2026-11-30)
 
@@ -512,6 +522,12 @@ adapter and the driver needed a few more choices; none changes a contract (`driv
 - **Server mode** is kept small: `vllm serve` subprocess or `--server-url`, SSE parsing, an idle `/health` round-trip probe as the
   only transport figure.
 *Consequences.* 2026-11-30. Nothing here is cluster-validated; V-VLLM-1, -3, -5, -6 are the checks.
+*Amendment (R-1, review F11, 2026-12-01).* Brief §4.1 asks for an empty KV cache per request, and a prefix-cache hit
+was only a note. A request whose output reports `num_cached_tokens > 0` is now written as observed (its
+`prefix_cache_hit` note makes `prefix_cache_off` fail) and then ends the run with exit 4, the code this ADR already
+gives to "prefix caching is on"; no new exit code, no contract change. An `enable_prefix_caching` the driver cannot read
+from the engine config is a structured warning `prefix_caching_unverified` in `engine/driver.json` `resolved.warnings`
+(a list of `{code, message, fields}`, empty when nothing was found) instead of a bare note; the run goes on.
 
 ### ADR-029 — `bench prepare`: revisions, snapshots, artifacts — **accepted** (WP-3.5 design; confirmed by the manager at review, 2026-11-30)
 
@@ -959,6 +975,16 @@ placement threshold, "short" FP32 agreement, how exact "no multiplexing" is). Co
 *Consequences.* 2026-11-30. Not wired into the store: the manager calls it (WP-5.2 report). Nothing here is
 cluster-validated: V-CHK-1 to V-CHK-4.
 *Manager review (2026-11-30).* `run.yaml` `amx_expected` must be the adapter's refined value (`engine.amx_expected(plan)`, ADR-030), fixed in I-1. `variant_detected`/`variant_check` go into `summary.json` (I-3); `placement.json` stays as the monitor wrote it (rule 4). `variant_mismatch` stays a warning: in the harmful case (labelled patched, stock memory) `placement_match` already fails on the HBM share. Agreement keeps every cross-engine pair, including `vllm` vs `vllm-hbm`, whose tokens should be identical. The store keeps adding its `harness` check.
+*Amendment (R-1, review F14, 2026-12-01).* Nothing on the run path enforced an AMX build (`bench build --require-amx` is
+off by default) and without perf `amx_prefill` is `skipped`, so a Q8 cell on a non-AMX build was `valid`. New check
+`amx_build`, registered after `amx_unexpected`: where `run.yaml` `amx_expected` is true for any phase it fails when the
+recorded build facts in `run.yaml` `engine.build` say AMX was not compiled in (an `amx_compiled` fact at
+`engine.build.amx_compiled` or `engine.build.options.amx_compiled` when present, else the `isa` sentence of
+`scripts/build-tinyllama.sh`/`build-llamacpp.sh`, matched on fixed phrases that a test keeps in step with the
+scripts); `skipped` with `build_amx_unknown` (vLLM image: `isa: null`) or `build_not_recorded`, and with
+`not_applicable` for the fake engine; `pass` where no phase expects AMX. `engine.build` does not carry `amx_compiled`
+today (`bench.build.build_block` copies only the §7.1 block); copying `options.amx_compiled` there would make the
+structured fact the source instead of the sentence.
 
 ### ADR-039 — Campaign runner (WP-6.1) — **accepted** (manager, 2026-11-30) (local tests only; cluster check pending)
 

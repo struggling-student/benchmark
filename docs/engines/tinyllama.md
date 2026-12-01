@@ -47,8 +47,12 @@ above: the adapter refuses that, so a value has exactly one source.
 
 - `LLAMA_BENCH_PREWARM_SECONDS`: it exists only with the CLI's `--benchmark` (TL-config:110), which the driver does not
   use (C10). The driver prewarms itself from `--prewarm-seconds`, ADR-013.
-- `LLAMA_THREADS`: the driver receives `--threads` (the number of CPUs in the list) and sets `LLAMA_THREADS` itself
-  (ADR-027). A different value already in the environment is refused with exit 2; every `LLAMA_*` value is recorded in
+- `LLAMA_THREADS`: the driver receives `--threads` and sets `LLAMA_THREADS` itself (ADR-027). At the pin
+  `LLAMA_THREADS` is the team size **per socket** ("each socket's allowed physical cores with two sockets", TL-config:92),
+  and with a planned placement a value above one socket's allowed CPUs is fatal (`TinyLlama.c@c5c73e3:src/kernels/kernels_simd.c:295-332`).
+  So `--threads` is the number of CPUs of **one socket** of the resolved placement (the adapter resolves one rank per
+  socket, `rank_mode = "per-socket"`), not of the whole `--physcpubind` list: on two sockets of 56 cores (brief §2.4) it is 56, not
+  112. One value serves every socket, so a placement whose sockets have unequal CPU counts is refused by the adapter. A different value already in the environment is refused with exit 2; every `LLAMA_*` value is recorded in
   `engine/driver.json` `resolved.llama_env`. `LLAMA_PROFILE` other than `0` is refused too (it times inside the measured
   windows, R-8).
 - `LLAMA_TOPOLOGY` (auto), `LLAMA_PRECISION` (FP32 stays FP32; `bf16` would add AMX-BF16 to FP32 prefill, which ADR-012
@@ -110,6 +114,7 @@ blocks (ADR-010); TinyLlama.c's own gs64 export and the W8A8 import (recorded as
 | `LLAMA_SOCKETS=1` with `--physcpubind` on socket 1 runs on socket 1's HBM | not verified (V-TL-3) |
 | SNC4 behaviour of `LLAMA_PLACEMENT` | not verified |
 | The driver honours `--threads` and `--prefill-batch` alongside the environment above | local test (`tests/drivers`, V-TL-4); not cluster-validated |
+| A 2-socket cell's `--threads` (one socket's CPUs) starts one team of that size per socket | local test with `LLAMA_TOPOLOGY=virtual:2x2` and the adapter's own `--threads` (`tests/drivers/test_tinyllama_driver.py`); not cluster-validated (R-07) |
 | AMX-INT8 prefill is used for the gs32 repack of the 1B and 8B models | not verified (V-AMX-1) |
 
 ## 8. The driver, the Q8 repack and requests to the engine
