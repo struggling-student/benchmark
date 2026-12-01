@@ -375,8 +375,16 @@ the memory really landed on the requested tier is measured and recorded in `plac
   it exists. A re-run of a cell always has a new run id.
 - `index.csv` has one row per run and one per skipped cell. It is append-only. Read `status` (`valid`, `invalid`,
   `skipped`), `reasons` and the headline medians there, then open `summary.json` of a run for the checks and warnings.
-- Only cluster campaigns are committed to the repository, under `results/`. Nothing in the code does that. Copy a finished
-  campaign directory in by hand and review it first (BRIEF §7).
+- Only cluster campaigns are committed to the repository, under `results/`, and only as the copy `bench publish`
+  makes (ADR-019 amendment). Review the campaign first (BRIEF §7). `bench publish <results root>/<id>` copies it to
+  `results/<id>/` with every site path written as a `${NAME}` token: the checkout, the home directory, the results
+  root, the cache and other `BENCH_*` paths, the Hugging Face caches, the temporary directory, each run's directory and
+  its control-pipe directory, also inside `engine/driver.json`, the engine logs and the `.gz` files. The source is
+  never changed, and an existing `results/<id>/` is refused. Run it in the environment the campaign ran in, so the same
+  roots are known. An absolute path left outside the system directories (`/usr`, `/proc`, ...) stops the copy: it is
+  listed on stderr; add `--root NAME=PATH` for it and run again (`--allow-leftovers` after reviewing them). A run
+  without `summary.json` is refused unless `--include-incomplete`. `--dry-run` checks without writing.
+  `publish.json` in the copy lists the tokens and each scrubbed file with its sha256 before and after.
 - Every file is described in [results-format.md](results-format.md). Every `null` has a warning in `summary.json`.
 
 ## 6. Exit codes
@@ -386,6 +394,7 @@ the memory really landed on the requested tier is measured and recorded in `plac
 | `bench run` | every cell valid (or a dry run) | at least one cell is `invalid` | usage, configuration, placement, engine or artifact error |
 | `bench campaign` | every selected cell valid | a selected cell is invalid, either run now or kept invalid without `--retry-invalid` | an error: a cell that could not start, a refused `campaign.yaml`, bad arguments |
 | `bench check` | no config error | a config failed to load | usage error |
+| `bench publish` | published (or a dry run found no leftover) | leftovers found: nothing installed (also in a dry run) | a refusal: existing destination, incomplete runs, local results, a bad `--root` |
 | `bench plan`, `bench build`, `bench prepare` | success | not used by `plan` and `build` | error. `bench prepare` also returns 2 when it refuses (missing token, tokenizer mismatch, an existing different artifact). |
 
 `bench` returns 130 when interrupted. In a Slurm job the exit code is the one of `bench campaign`, except that the cpuset

@@ -300,8 +300,15 @@ the harness reads a path back from `run.yaml`. `campaign.yaml` already records m
 and uses the same tokens for one outside it. *Not covered, on purpose:* driver-written files
 (`engine/driver.json` `argv`, the engine's own logs) and raw kernel evidence (`placement/numa_maps-*`, which lists
 every mapped file, the model included) are kept byte-exact, because rewriting them would make them evidence of
-something the driver or the kernel did not write; they still hold site paths. Whether a commit step must scrub or
-refuse them before a campaign is committed is Lucian's decision. Campaign directory names must match the config-key
+something the driver or the kernel did not write; they still hold site paths in the results root. Lucian
+(2026-12-01): "Scrub them". A result is never rewritten (rule 4), so the scrub happens on the way into git:
+`bench publish` copies a campaign to `results/<id>/` with every text file's site roots written as tokens (also inside
+`.gz`; `CONTROL_DIR` by pattern, since a past run's temporary name is not known), copies binary files as they are, and
+records each scrubbed file's sha256 before and after in `publish.json`, so the copy can be checked against the
+cluster original. An absolute path left outside the system directories (`publish.SYSTEM_TOP`) stops the copy
+(stderr only; `--root NAME=PATH` adds a root, `--allow-leftovers` overrides). *Why a copy and not in place.* The
+results root stays the evidence, untouched; the commit is a derived, labelled view of it. *Why the leftover check.*
+A root unknown to the publishing environment (a project directory, a different mount) would otherwise pass silently. Campaign directory names must match the config-key
 pattern: `bench run --protocol-from PATH` files the run under the loaded campaign's key, and `--campaign-id` is
 checked, so no argument can place results outside the results root.
 

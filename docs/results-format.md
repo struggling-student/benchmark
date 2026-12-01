@@ -62,6 +62,7 @@ results/
     index.csv              one row per run or skipped cell (append-only)                                    §6.1
     agreement.csv          cross-engine greedy agreement (append-only)                                       §6.2
     idle/                  idle baseline: idle.yaml, summary.json, perf-<group>.csv.gz, power.csv.gz       §6.3
+    publish.json           only in the committed copy made by `bench publish` (site paths scrubbed)           §6.4
     <run id>/
       run.yaml             resolved config and provenance, written before launch                            §7.1
       requests.jsonl       one line per request: trace, token ids, per-request metrics                      §7.2
@@ -271,6 +272,18 @@ Additions (added 2026-12-01; pending Lucian's review, Q-10):
   character outside `A-Za-z0-9._-` replaced by `_`); `idle/` is the first node's. A run uses the baseline of its own
   node (`summary.power.idle_baseline`).
 
+### 6.4 `publish.json` (added 2026-12-01, ADR-019 amendment; pending Lucian's review, Q-10)
+
+Only in a campaign copied into the repository by `bench publish`. Every text file of the copy (also inside `.gz`)
+has its site roots written as `${NAME}` tokens (§7.1, `bench.sitepaths`; plus `CONTROL_DIR` for any
+`.../bench-control-*` directory and the `--root` names); binary files are copied as they are. Fields:
+`schema_version`, `campaign`, `published_utc`, `bench` (`git_commit`, `git_dirty`, `version` of the publishing
+checkout), `rule` (string), `path_tokens` (sorted list of the token names used anywhere in the copy), `files`
+(`total`, `scrubbed`), `scrubbed` (list of `{path, tokens, replacements, source_sha256, sha256}`: the file relative to
+the campaign directory, the tokens used in it, how many replacements, and the sha256 of the original and of the copy),
+`incomplete_runs` (run ids without `summary.json`, published only with `--include-incomplete`), `leftovers`
+(`allowed`: bool, `count`: int). No path value is written.
+
 ## 7. Run directory
 
 ### 7.1 `run.yaml`
@@ -364,7 +377,7 @@ form (symbolic links) is matched too. `environment.path_tokens` (list[string], s
 values are never written. A reader expands them with its own roots (`bench.sitepaths.expand`). Site paths can still
 appear in files the harness does not write: `engine/driver.json` (`argv`, as the driver reports it), the engine's
 own logs under `engine/`, and the raw `placement/numa_maps-*` files (every mapped file, the model included); these
-are kept byte-exact.
+are kept byte-exact in the results root; the committed copy made by `bench publish` scrubs them too (§6.4).
 
 Keys of `run.yaml` that the tables above do not list (added 2026-12-01; pending Lucian's review, Q-10):
 
