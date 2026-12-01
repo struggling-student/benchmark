@@ -695,6 +695,16 @@ unavailable (results-format §7.1). WP-5.1 aggregates `windows.json` (or re-slic
 `phases` Stats. WP-5.2 reads `amx_busy_cycles` per window and `min_running_pct`. Unverified on the cluster: V-PERF-1
 to V-PERF-8, V-AMX-1. 2026-11-30.
 
+*Amendment (R-3, review F6, F12, F13, 2026-12-01).* (1) A partly covered window is `null` for that event, no longer
+the covered sum: the warning (`perf_partial_cover`, or `event_not_counted` when part of the window is `<not counted>`)
+names the field and the cover fraction (F13, brief §4.5 "never an estimate"); the 0.999 tolerance is gone (stamps are
+integer ns, the arithmetic is exact). (2) A `<not counted>` row keeps its printed `running_pct` in the series but is
+left out of `min_running_pct` (per window and in `summary.perf`), and `PerfMonitor` adds one `event_not_counted`
+warning per group and event naming the requests (F12). (3) `derive_window(..., others=windows)` reports per event a
+`shared_fraction` (part of the value from intervals that also overlap another phase window; per socket and total) and
+the warnings `window_shared_interval` and `window_below_resolution` (window shorter than the longest overlapping
+interval); `Slice` gains `shared_value`, `exclusive_value`, `longest_interval_ns` (F6). No threshold: values are kept.
+
 ### ADR-033 — RAPL and process monitors — **accepted** (WP-4.2)
 
 *Context.* ADR-031 fixes the monitor lifecycle; brief §4.4/§4.5 and results-format §7.5/§7.7 fix the outputs. Open points were
@@ -727,6 +737,11 @@ sampling, wrap handling, window arithmetic, the idle baseline and what the proce
 *Consequences.* Local macOS runs give `power.available = false` and no `power.csv.gz`. The store sets
 `summary.power.idle_baseline`; `summary.peak_rss_bytes` comes from `ProcessMonitor`'s `summary`; phase fields
 (`energy_pkg_j`, `power_pkg_w`, `j_per_*_token[_net]`, results-format §8.3) are computed by WP-5.x from `PowerSeries`.
+
+*Amendment (R-3, review F6, F7, 2026-12-01).* `PowerSeries.window_attribution` gives the joules of a window that come
+from intervals shared with another phase window, and the longest interval, for `shared_fraction` and
+`window_below_resolution`. `PowerSeries` also carries perf's RAPL rows when `bench.metrics` falls back to them
+(ADR-037 amendment); the window arithmetic (full cover or `null`) is the same for both sources.
 
 ### ADR-034 — Placement evidence monitor (WP-4.3) — **accepted** (local tests only; cluster check pending)
 
@@ -924,6 +939,16 @@ the reference. V-MET-1 … V-MET-3. 2026-11-30.
 *Manager review (2026-11-30).* `itl_first_k = 8` is a recorded choice, not a sourced fact: it is written in `summary.parameters` of every run and is to be revisited against real ITL curves (V-MET-2). The 256-position depth bucket follows brief §4.4. Leaving the norm vectors out of `nominal_bytes_per_token` (0.013 % of 8B Q8) and the null nominal for W8A8 (scale dtype not verified) are accepted.
 
 
+*Amendment (R-3, review F6, F7, 2026-12-01).* **Energy source.** "Energy is powercap only" (STATUS I-2) is replaced by
+a fallback: per phase, powercap when it gives package and DRAM of every socket for every window; else perf's RAPL rows
+(`energy_pkg`, `energy_ram`, unit `Joules` only) when they do so for every request that ran perf; else whichever gives
+any value, powercap first. `phases.<phase>.energy_source` (`powercap` | `perf` | `null`) names it; `energy_source_perf`
+says why; nothing mixes sources. Idle subtraction uses the same source (`idle/perf-<group>.csv.gz` for perf; missing →
+`null` `_net` with `idle_baseline_unavailable`). **Attribution.** `phases.<phase>.shared_fraction` (field → Stat;
+`load`: field → value) for the counted and energy fields; `MetricsResult.amx_busy_cycles` adds
+`decode_outside_prefill` whenever decode was measured. New codes: `window_shared_interval`,
+`window_below_resolution`, `energy_source_perf`, `perf_energy_unit`. Not cluster-validated.
+
 ### ADR-038 — Validity checks and cross-engine agreement (WP-5.2) — **accepted** (manager, 2026-11-30) (local tests only; cluster check pending)
 
 *Context.* Brief §4.6 and results-format §9 list the checks; three of them need numbers no source gives yet (the
@@ -959,6 +984,13 @@ placement threshold, "short" FP32 agreement, how exact "no multiplexing" is). Co
 *Consequences.* 2026-11-30. Not wired into the store: the manager calls it (WP-5.2 report). Nothing here is
 cluster-validated: V-CHK-1 to V-CHK-4.
 *Manager review (2026-11-30).* `run.yaml` `amx_expected` must be the adapter's refined value (`engine.amx_expected(plan)`, ADR-030), fixed in I-1. `variant_detected`/`variant_check` go into `summary.json` (I-3); `placement.json` stays as the monitor wrote it (rule 4). `variant_mismatch` stays a warning: in the harmful case (labelled patched, stock memory) `placement_match` already fails on the HBM share. Agreement keeps every cross-engine pair, including `vllm` vs `vllm-hbm`, whose tokens should be identical. The store keeps adding its `harness` check.
+
+*Amendment (R-3, review F6, 2026-12-01).* `amx_unexpected` judges decode on `amx_busy_cycles.decode_outside_prefill`
+when the caller gives it (bench.metrics does whenever decode was measured): only decode intervals that do not overlap
+the request's prefill window count, and the detail says so with the value that includes the shared interval. Without
+the key the old value is used and the detail says it includes intervals shared with prefill. A key that is `null`
+while decode was measured means no such interval exists: the check is skipped (or notes it) with
+`window_below_resolution`. `amx_prefill` is unchanged.
 
 ### ADR-039 — Campaign runner (WP-6.1) — **accepted** (manager, 2026-11-30) (local tests only; cluster check pending)
 
