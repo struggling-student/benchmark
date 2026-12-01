@@ -7,6 +7,6 @@
 "schema_version":"1.0",
 "stream":"natural-v1",
 "stream_length":131072,
-"tokenizer":{"bos_token":"<|begin_of_text|>","json_sha256":"79e3e522635f3171300913bb421464a87de6222182a0570b9b2ccba2a964b2b4","sources":[{"mirror_of":"meta-llama/Llama-3.1-70B-Instruct","model":"llama-3.1-70b","official":false,"repo":"NousResearch/Meta-Llama-3.1-70B-Instruct","revision":"d50656ee28e2c2906d317cbbb6fcb55eb4055a84"},{"mirror_of":"meta-llama/Llama-3.1-8B-Instruct","model":"llama-3.1-8b","official":false,"repo":"NousResearch/Meta-Llama-3.1-8B-Instruct","revision":"d10aef7999a2b5ba950ab3974312feeedbfe0b77"}]},
+"tokenizer":{"bos_token":"<|begin_of_text|>","json_sha256":"79e3e522635f3171300913bb421464a87de6222182a0570b9b2ccba2a964b2b4","sources":[{"mirror_of":"meta-llama/Llama-3.1-70B-Instruct","model":"llama-3.1-70b","official":false,"repo":"NousResearch/Meta-Llama-3.1-70B-Instruct","revision":"d50656ee28e2c2906d317cbbb6fcb55eb4055a84"},{"mirror_of":"meta-llama/Llama-3.1-8B-Instruct","model":"llama-3.1-8b","official":false,"repo":"NousResearch/Meta-Llama-3.1-8B-Instruct","revision":"d10aef7999a2b5ba950ab3974312feeedbfe0b77"},{"mirror_of":null,"model":"llama-3.2-1b","official":true,"repo":"meta-llama/Llama-3.2-1B-Instruct","revision":"9213176726f574b556790deb65791e0c5aa438b6"}]},
 "vocab_size":128256
 }

@@ -169,7 +169,9 @@ Store changes no single WP owns; done by the manager once their inputs have merg
 - The CRESCO8 cluster is down. Nothing here is cluster-validated.
 - Long-prompt benchmark: RULER by default (Q-02).
 - Tokenizers (computed from ungated mirrors, manager re-hashed two): 8B and 70B `tokenizer.json` are byte-identical
-  (`79e3e522…`); 1B differs (`6b9e4e7f…`, merges serialised as pairs) → two manifests per stream.
+  (`79e3e522…`); the unsloth 1B mirror differed (`6b9e4e7f…`, merges serialised as pairs) → two manifests per stream.
+  **Superseded 2026-12-01:** the official 1B file is `79e3e522…` too; the 1B was re-pinned to the official repository and one
+  manifest per stream remains (token ids unchanged; see `docs/workloads.md`, V-WL-2).
 
 ## Local environment notes
 

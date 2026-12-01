@@ -95,7 +95,7 @@ Seen, abridged:
 ```
 # fake_llama-3.2-1b_fp32_ddr-1s_smoke-32x8
 # placement ddr-1s: {"treatment": "ddr-1s", "tier": "ddr", "sockets": 1, "policy": "membind", "ranks": [...], "notes": []}
-# manifest: <checkout>/configs/workloads/manifests/natural-v1/6b9e4e7f....json
+# manifest: <checkout>/configs/workloads/manifests/natural-v1/79e3e522....json
 # model: <model-artifact>
 # note: model: the engine writes its own test inputs into the run directory
 cd <checkout> && env PYTHONPATH=<checkout>/src <python> -m bench.engines.fake_driver --run-id ... --model '<model-artifact>' ...
