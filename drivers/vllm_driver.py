@@ -29,6 +29,13 @@ is loaded:
   wrong placement; the per-rank CPU counts of the thread bind must equal `--threads`;
 - the executor must be `mp` (the OMP binding manager only runs there).
 
+Brief §4.1 (every request starts with an empty KV cache, prefix caching off) is enforced twice:
+prefix caching on in the engine config after load exits 4, and a request whose output reports
+`num_cached_tokens > 0` is written as observed (with a `prefix_cache_hit` note, which the
+`prefix_cache_off` check fails on) and then ends the run with exit 4. A flag that cannot be read
+from the engine config is a structured warning in `engine/driver.json` `resolved.warnings`
+(`prefix_caching_unverified`); the per-request hit check still runs.
+
 Dependencies: Python standard library and `vllm` (imported lazily, so tests run without it). The
 Python version of the pinned image is not verified; the code uses `from __future__ import
 annotations` and nothing newer than Python 3.10 (vLLM v0.34.0 itself requires >= 3.11,
@@ -484,6 +491,7 @@ class InProcessBackend:
     def __init__(self, api: Any, args: argparse.Namespace) -> None:
         self.api, self.args, self.engine = api, args, None
         self.notes: list[str] = []
+        self.warnings: list[dict[str, Any]] = []  # {code, message, fields}, results-format §4.1
 
     async def start(self) -> None:
         args = self.args
@@ -555,7 +563,20 @@ class InProcessBackend:
         if resolved.get("enable_prefix_caching") not in (False, None):
             raise DriverExit(EXIT_ENGINE, "prefix caching is on after load; it must be off")
         if resolved.get("enable_prefix_caching") is None:
-            self.notes.append("enable_prefix_caching not readable from the engine config")
+            message = (
+                "enable_prefix_caching is not readable from the engine config "
+                "(vllm_config.cache_config): prefix caching off is not verified; every request is "
+                "still checked for cached prompt tokens"
+            )
+            self.warnings.append(
+                {
+                    "code": "prefix_caching_unverified",
+                    "message": message,
+                    "fields": ["resolved.enable_prefix_caching"],
+                }
+            )
+            self.notes.append(f"prefix_caching_unverified: {message}")
+            print(f"vllm_driver: WARNING {message}", file=sys.stderr, flush=True)
 
     def open(self, request_id: str, ids: list[int], max_tokens: int) -> AsyncIterator[Item]:
         """Build the request (untimed) and return the item stream. Nothing is sent until the
@@ -936,6 +957,7 @@ async def run(
     backend: Any = None
     resolved: dict[str, Any] = {}
     env_recorded: dict[str, str] = {}
+    warnings: list[dict[str, Any]] = []
     engine_info: dict[str, Any] | None = None
     prewarm_requests = 0
     code = EXIT_OK
@@ -955,8 +977,11 @@ async def run(
         flush_markers(markers_path, pending)
         engine_info = backend.engine_info()
         resolved = backend.resolved()
-        backend.check_resolved(resolved)
-        notes.extend(backend.notes)
+        try:
+            backend.check_resolved(resolved)
+        finally:
+            notes.extend(backend.notes)
+            warnings.extend(getattr(backend, "warnings", []))
 
         pending.append(marker("prewarm_start", time.monotonic_ns(), None))
         prewarm_requests = await prewarm(backend, args, prompt)
@@ -996,6 +1021,14 @@ async def run(
             pending.extend(markers)
             append_jsonl(requests_path, request)
             flush_markers(markers_path, pending)
+            if stats.prefix_cache_hits:  # brief 4.1: written as observed above, then the run fails
+                raise DriverExit(
+                    EXIT_ENGINE,
+                    f"request {index}: the engine reports {stats.prefix_cache_hits} cached prompt "
+                    "tokens although prefix caching is off; brief 4.1 requires an empty KV cache "
+                    "for every request (the request is written as observed, no further request "
+                    "runs)",
+                )
         if pipe is not None and (note := pipe.finish(total)) is not None:
             notes.append(note)
         if mismatched:
@@ -1041,7 +1074,9 @@ async def run(
         "frontend_minus_engine_last_token_ns": _summarize(totals.last_token_ipc_ns),
     }
     try:
-        finish(args, argv, start, out, engine_info, resolved, env_recorded, summary, notes)
+        finish(
+            args, argv, start, out, engine_info, resolved, env_recorded, summary, notes, warnings
+        )
     except OSError as exc:
         print(f"vllm_driver: cannot write an output file: {exc}", file=sys.stderr)
         return EXIT_WRITE
@@ -1058,6 +1093,7 @@ def finish(
     env_recorded: Mapping[str, str],
     summary: Mapping[str, Any],
     notes: list[str],
+    warnings: Sequence[Mapping[str, Any]] = (),
 ) -> None:
     write_json(
         out / "clock.json",
@@ -1080,6 +1116,7 @@ def finish(
         "env": dict(env_recorded),
         **{k: v for k, v in resolved.items() if k not in ("kv_dtype",)},
         "stream": dict(summary),
+        "warnings": [dict(w) for w in warnings],
     }
     write_json(
         out / "engine" / "driver.json",

@@ -522,6 +522,12 @@ adapter and the driver needed a few more choices; none changes a contract (`driv
 - **Server mode** is kept small: `vllm serve` subprocess or `--server-url`, SSE parsing, an idle `/health` round-trip probe as the
   only transport figure.
 *Consequences.* 2026-11-30. Nothing here is cluster-validated; V-VLLM-1, -3, -5, -6 are the checks.
+*Amendment (R-1, review F11, 2026-12-01).* Brief §4.1 asks for an empty KV cache per request, and a prefix-cache hit
+was only a note. A request whose output reports `num_cached_tokens > 0` is now written as observed (its
+`prefix_cache_hit` note makes `prefix_cache_off` fail) and then ends the run with exit 4, the code this ADR already
+gives to "prefix caching is on"; no new exit code, no contract change. An `enable_prefix_caching` the driver cannot read
+from the engine config is a structured warning `prefix_caching_unverified` in `engine/driver.json` `resolved.warnings`
+(a list of `{code, message, fields}`, empty when nothing was found) instead of a bare note; the run goes on.
 
 ### ADR-029 — `bench prepare`: revisions, snapshots, artifacts — **accepted** (WP-3.5 design; confirmed by the manager at review, 2026-11-30)
 
