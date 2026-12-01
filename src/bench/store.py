@@ -77,6 +77,7 @@ from . import __version__
 from .artifacts import ArtifactError
 from .checks import CHECK_NAMES, CheckResult, cv_flag, evaluate_run, index_status, write_agreement
 from .config import (
+    KEY_PATTERN,
     REPO_ROOT,
     Cell,
     PlacementConfig,
@@ -85,6 +86,7 @@ from .config import (
 from .engines.base import CellPlan, CollectedTrace, Command, Engine, RunPaths
 from .metrics import MetricsResult, compute_summary_metrics, inputs_from_run_yaml
 from .monitor import MonitorContext, MonitorResult, warning_from_text
+from .sitepaths import collect_roots, redact
 from .topology import Topology
 from .trace import REQUESTS_FILE, write_json
 from .types import ResolvedPlacement
@@ -393,8 +395,25 @@ class Reservation:
         return self.run_dir.parent
 
 
+def campaign_name_problem(campaign: str) -> str | None:
+    """Why `campaign` cannot name a campaign directory, or `None`. A name is one path component in
+    the config-key alphabet (`config.KEY_PATTERN`): a path such as `/abs/pilot.yaml` or `../x`
+    would otherwise put results outside the results root (`Path(root) / "/abs"` is `/abs`)."""
+    if not KEY_PATTERN.match(campaign):
+        return (
+            f"campaign name {campaign!r} must match {KEY_PATTERN.pattern} "
+            "(lowercase letters, digits, '.', '-'; no path)"
+        )
+    return None  # the first character is a letter or digit, so `.` and `..` cannot match
+
+
 def campaign_dir(results_root: Path, campaign: str | None) -> Path:
-    """`<results root>/<campaign>/`, or `<results root>/adhoc/` for an ad-hoc run."""
+    """`<results root>/<campaign>/`, or `<results root>/adhoc/` for an ad-hoc run. Raises
+    `ValueError` for a name that is not a plain campaign name (`campaign_name_problem`)."""
+    if campaign is not None:
+        problem = campaign_name_problem(campaign)
+        if problem:
+            raise ValueError(problem)
     return Path(results_root) / (campaign or ADHOC_CAMPAIGN)
 
 
@@ -1089,6 +1108,7 @@ class _Context:
     command: Command | None = None
     manifest_path: Path | None = None
     monitors: _Monitors | None = None
+    control_dir: Path | None = None
 
 
 def _relative_to(path: Path | None, base: Path) -> str | None:
@@ -1099,6 +1119,44 @@ def _relative_to(path: Path | None, base: Path) -> str | None:
         return str(path.relative_to(base))
     except ValueError:
         return str(path)
+
+
+#: Environment variables whose absolute-path values are site roots besides the private `BENCH_*`
+#: ones (`environment_info`): the Hugging Face caches and the temporary directory.
+SITE_ROOT_VARIABLES = ("HF_HOME", "HF_HUB_CACHE", "TMPDIR")
+
+
+def site_roots(named: list[tuple[str, Path | None]] = ()) -> list[Any]:
+    """Site roots written as `${NAME}` (`bench.sitepaths`, STATUS follow-up (a)): `named` plus the
+    checkout (`REPO`), the home directory (`HOME`), every private `BENCH_*` variable and
+    `SITE_ROOT_VARIABLES` whose value is an absolute path."""
+    private_bench = [
+        name for name in os.environ if name.startswith("BENCH_") and _value_is_private(name)
+    ]
+    return collect_roots(
+        [*named, ("REPO", REPO_ROOT), ("HOME", Path.home())],
+        env_names=[*private_bench, *SITE_ROOT_VARIABLES],
+    )
+
+
+def _site_roots(ctx: _Context) -> list[Any]:
+    run_dir = ctx.reservation.run_dir
+    return site_roots(
+        [
+            ("RUN_DIR", run_dir),
+            ("RESULTS_ROOT", run_dir.parent.parent),
+            ("CONTROL_DIR", ctx.control_dir),
+        ]
+    )
+
+
+def _write_run_yaml(ctx: _Context, record: dict[str, Any]) -> None:
+    """Write `run.yaml` with site roots as `${NAME}` tokens; `environment.path_tokens` lists the
+    names used (results-format §7.1)."""
+    used: set[str] = set()
+    redacted = redact(record, _site_roots(ctx), used)
+    redacted["environment"]["path_tokens"] = sorted(used)
+    _write_yaml(ctx.reservation.run_dir / RUN_FILE, redacted)
 
 
 def _run_record(ctx: _Context) -> dict[str, Any]:
@@ -1471,6 +1529,7 @@ def _execute_cell(
             ctx.manifest = dataclasses.replace(ctx.manifest, file_sha256=file_sha256(manifest_path))
         if use_control_pipe:
             pipe = ControlPipe()
+            ctx.control_dir = pipe.directory
         paths = RunPaths(
             run_dir=run_dir,
             model_path=model_path,
@@ -1479,7 +1538,7 @@ def _execute_cell(
         )
         engine.prepare_cell(plan, paths)
         ctx.command = engine.command(plan, placement, paths)
-        _write_yaml(run_dir / RUN_FILE, _run_record(ctx))  # before launch (results-format §7.1)
+        _write_run_yaml(ctx, _run_record(ctx))  # before launch (results-format §7.1)
         ctx.monitors.start(lambda slot: _monitor_context(ctx, slot))
         log.info("launching %s: %s", plan.run_id, ctx.command.render())
         process = engine.launch(ctx.command, paths)
@@ -1926,7 +1985,7 @@ def _finalize(
                 ["engine.resolved"],
             )
         )
-    _write_yaml(run_dir / RUN_FILE, record)
+    _write_run_yaml(ctx, record)
     if not (run_dir / PLACEMENT_FILE).exists():  # the placement monitor's file is never replaced
         write_json(run_dir / PLACEMENT_FILE, _placement_record(ctx))
 

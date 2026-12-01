@@ -47,6 +47,7 @@ from .launch import LaunchError
 from .logging import LOG_LEVELS, configure_logging
 from .placement import PlacementError, resolve
 from .store import (
+    ADHOC_CAMPAIGN,
     ManifestInfo,
     StoreError,
     Terminated,
@@ -227,7 +228,10 @@ PROTOCOL_OVERRIDES = (
 )
 
 
-def _protocol(args: argparse.Namespace, engine: EngineConfig) -> Protocol:
+def _protocol(args: argparse.Namespace, engine: EngineConfig) -> tuple[Protocol, str | None]:
+    """The run's protocol and the campaign it is filed under: the loaded campaign's `key`, never
+    the raw `--protocol-from` argument, which may be a path (`--protocol-from /x/pilot.yaml` files
+    the run under `<results>/pilot/`, as `bench campaign /x/pilot.yaml` does)."""
     if args.protocol_from:
         given = [flag for name, flag in PROTOCOL_OVERRIDES if getattr(args, name) is not None]
         if given:
@@ -237,7 +241,10 @@ def _protocol(args: argparse.Namespace, engine: EngineConfig) -> Protocol:
                 "campaign's, and the campaign would count the cell as done. Drop the option(s), "
                 "or leave out --protocol-from for an ad-hoc run."
             )
-    protocol = load_campaign(args.protocol_from).protocol if args.protocol_from else Protocol()
+    campaign = load_campaign(args.protocol_from) if args.protocol_from else None
+    if campaign is not None and campaign.key == ADHOC_CAMPAIGN:
+        raise CliError(f"{ADHOC_CAMPAIGN!r} is reserved for ad-hoc `bench run` results")
+    protocol = campaign.protocol if campaign is not None else Protocol()
     changes: dict[str, Any] = {}
     if args.warmup is not None:
         changes["warmup_requests"] = args.warmup
@@ -252,7 +259,7 @@ def _protocol(args: argparse.Namespace, engine: EngineConfig) -> Protocol:
     # mode is a transport cross-check and always runs without perf groups (ADR-004, `vllm.py`).
     if engine.family == "vllm" and engine.settings.get("mode") == "server":
         changes["perf_cycle"] = ("none",)
-    return dataclasses.replace(protocol, **changes)
+    return dataclasses.replace(protocol, **changes), campaign.key if campaign is not None else None
 
 
 def _manifest(
@@ -325,7 +332,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     model = load_model(args.model)
     suite = load_workload(args.workload)
     placement_config = load_placement(args.placement)
-    protocol = _protocol(args, engine_config)
+    protocol, campaign = _protocol(args, engine_config)
     shapes = suite.select(args.shape or None)
     adapter = _adapter(engine_config)
     engine = adapter(engine_config)
@@ -333,7 +340,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         _check_context(model, shape)
     topology = discover()
     placement = _placement(placement_config, topology, adapter)
-    results = campaign_dir(args.results_root or DEFAULT_RESULTS_ROOT, args.protocol_from)
+    results = campaign_dir(args.results_root or DEFAULT_RESULTS_ROOT, campaign)
     logger.info(
         "running %d cell(s) of %s/%s with %s: W=%d R=%d prewarm=%ss",
         len(shapes),
@@ -392,7 +399,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 suite=suite,
                 manifest=manifest,
                 reservation=reservation,
-                campaign=args.protocol_from,
+                campaign=campaign,
                 model_path=model_path,
                 manifest_path=manifest.path,
             )

@@ -70,6 +70,7 @@ from .engines.base import CellPlan, Engine
 from .monitor import warning_from_text
 from .monitor.rapl import MIN_IDLE_SECONDS, NOTE_HBM
 from .placement import PlacementError, resolve
+from .sitepaths import redact
 from .store import (
     ADHOC_CAMPAIGN,
     IDLE_DIR,
@@ -83,11 +84,13 @@ from .store import (
     Terminated,
     append_index,
     campaign_dir,
+    campaign_name_problem,
     execute_cell,
     git_state,
     idle_dir_for,
     idle_node_dir_name,
     reserve_run,
+    site_roots,
     warning,
 )
 from .topology import Topology, discover
@@ -542,8 +545,8 @@ def _manifest_records(
             tokenizer = {}
         try:
             shown = str(path.relative_to(REPO_ROOT))
-        except ValueError:
-            shown = str(path)
+        except ValueError:  # outside the checkout (e.g. the cache): site roots as `${NAME}`
+            shown = redact(str(path), site_roots())
         records[key] = {
             "path": shown,
             "sha256": file_sha256(path),
@@ -872,6 +875,9 @@ def run(options: Options, *, planner: Callable[..., estimate.CampaignPlan] | Non
         raise CampaignError("--record-skips writes rows; it cannot be combined with a dry run")
     config = load_campaign(options.name)
     campaign = options.campaign_id or config.key
+    problem = campaign_name_problem(campaign)
+    if problem:
+        raise CampaignError(f"--campaign-id: {problem}")
     if campaign == ADHOC_CAMPAIGN:
         raise CampaignError(f"{ADHOC_CAMPAIGN!r} is reserved for ad-hoc `bench run` results")
     directory = campaign_dir(options.results_root or cli.DEFAULT_RESULTS_ROOT, campaign)

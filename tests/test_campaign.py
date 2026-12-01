@@ -492,6 +492,13 @@ def test_campaign_id_names_the_directory(tmp_path: Path) -> None:
         go(tmp_path, campaign_id="adhoc")
 
 
+@pytest.mark.parametrize("campaign_id", ["../escape", "/tmp/escape", "Day-One"])
+def test_campaign_id_must_be_a_plain_name(tmp_path: Path, campaign_id: str) -> None:
+    with pytest.raises(CampaignError, match="--campaign-id: campaign name"):
+        go(tmp_path, campaign_id=campaign_id)
+    assert list(tmp_path.iterdir()) == []
+
+
 # --- idle baseline --------------------------------------------------------------------------------
 
 

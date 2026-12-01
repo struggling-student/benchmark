@@ -68,6 +68,17 @@ def test_campaign_dir_defaults_to_adhoc(tmp_path: Path) -> None:
     assert campaign_dir(tmp_path, "pilot") == tmp_path / "pilot"
 
 
+@pytest.mark.parametrize(
+    "name", ["/abs/pilot.yaml", "../pilot", "pilot/x", "Pilot", "pilot_1", "..", ""]
+)
+def test_campaign_dir_refuses_a_name_that_is_not_one_plain_component(
+    tmp_path: Path, name: str
+) -> None:
+    """`Path(root) / "/abs"` is `/abs`: a path must never name a campaign directory."""
+    with pytest.raises(ValueError, match="campaign name"):
+        campaign_dir(tmp_path, name)
+
+
 def test_execute_cell_refuses_a_run_directory_that_is_not_empty(tmp_path: Path) -> None:
     reservation = reserve_run(tmp_path, CELL, STARTED)
     (reservation.run_dir / "keep.txt").write_text("evidence")

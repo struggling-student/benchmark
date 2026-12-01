@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import csv
+import dataclasses
 import json
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -13,10 +15,24 @@ import yaml
 
 from bench import cli
 from bench.cli import build_parser, main
-from bench.config import load_campaign
+from bench.config import REPO_ROOT, load_campaign
 from bench.logging import LOG_LEVEL_ENV_VAR
 from bench.placement import PlacementError, resolve
+from bench.sitepaths import expand
 from bench.topology import virtual
+
+
+def _site_path(text: str, run_dir: Path) -> Path:
+    """A `run.yaml` path with its `${NAME}` site roots expanded (bench.sitepaths), resolved."""
+    roots = {
+        **os.environ,
+        "RUN_DIR": run_dir,
+        "RESULTS_ROOT": run_dir.parent.parent,
+        "REPO": REPO_ROOT,
+        "HOME": Path.home(),
+    }
+    return Path(os.path.realpath(expand(text, roots)))
+
 
 RUN = [
     "run",
@@ -242,9 +258,34 @@ def test_run_fake_writes_a_valid_run_per_shape(
         manifest = record["workload"]["manifest"]
         assert manifest["synthetic"] is False and "/natural-v1/" in manifest["path"]
         shape = directory.name.split("_")[4].split("-", 1)[1]
-        source = json.loads(Path(manifest["path"]).read_text())
+        assert manifest["path"].startswith("${REPO}/")  # site root as a token (follow-up (a))
+        source = json.loads(_site_path(manifest["path"], directory).read_text())
         assert manifest["prompt_sha256"] == source["lengths"][shape.split("x")[0]]
     assert len(_index(tmp_path)) == 2
+
+
+def test_run_yaml_writes_site_roots_as_tokens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Follow-up (a): no checkout, home, results, cache or Hugging Face path in run.yaml."""
+    cache, hub, results = tmp_path / "cache", tmp_path / "hub", tmp_path / "results"
+    monkeypatch.setenv("BENCH_CACHE", str(cache))
+    monkeypatch.setenv("HF_HUB_CACHE", str(hub))
+    assert main([*RUN, "--shape", "32x8", "--results-root", str(results)]) == 0
+    capsys.readouterr()
+    (directory,) = _run_dirs(results)
+    text = (directory / "run.yaml").read_text()
+    for private in {str(REPO_ROOT), str(Path.home()), str(tmp_path), os.path.realpath(tmp_path)}:
+        assert private not in text, private
+    record = yaml.safe_load(text)
+    tokens = record["environment"]["path_tokens"]
+    assert {"REPO", "RUN_DIR", "HF_HUB_CACHE"} <= set(tokens) and tokens == sorted(tokens)
+    assert record["environment"]["variables"]["HF_HUB_CACHE"] == "${HF_HUB_CACHE}"
+    assert "BENCH_CACHE" in record["environment"]["redacted"]
+    assert record["command"]["cwd"] == "${REPO}"
+    assert any(arg.startswith("${RUN_DIR}/") for arg in record["command"]["argv"])
+    # the driver's own self-report is kept byte-exact (results-format §7.1)
+    assert str(REPO_ROOT) in (directory / "engine" / "driver.json").read_text()
 
 
 def test_running_twice_gives_two_run_ids_and_two_index_rows(
@@ -263,7 +304,9 @@ def test_run_takes_the_protocol_from_a_campaign_and_files_under_it(
 ) -> None:
     # The fake test campaign's protocol (0 s prewarm) under the key `pilot`: since R-2 (F5) the
     # protocol cannot be overridden next to --protocol-from, and pilot's prewarm is 30 s.
+    # The run is filed under the loaded campaign's key, so the stand-in carries pilot's key.
     fake = load_campaign(Path(__file__).parent / "fixtures" / "campaign" / "fake.yaml")
+    fake = dataclasses.replace(fake, key="pilot")
     monkeypatch.setattr(cli, "load_campaign", lambda name: fake)
     args = [*RUN, "--shape", "32x8", "--protocol-from", "pilot", "--results-root", str(tmp_path)]
     assert main(args) == 0
@@ -274,6 +317,22 @@ def test_run_takes_the_protocol_from_a_campaign_and_files_under_it(
     assert record["protocol"] == {**fake.protocol.to_dict(), "placement_threshold": None}
     assert record["protocol"]["cv_threshold"] == 0.5  # from the campaign
     assert _index(tmp_path, "pilot")[0]["campaign"] == "pilot"
+
+
+def test_protocol_from_a_path_files_under_the_campaign_key(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Follow-up (b): a path to the campaign file names the directory by the campaign's key, as
+    `bench campaign PATH` does; before, `Path(root) / "/abs/fake.yaml"` left the results root."""
+    path = Path(__file__).parent / "fixtures" / "campaign" / "fake.yaml"
+    results = tmp_path / "results"
+    args = [*RUN, "--shape", "32x8", "--protocol-from", str(path), "--results-root", str(results)]
+    assert main(args) == 0
+    capsys.readouterr()
+    assert [p.name for p in results.iterdir()] == ["fake"]
+    (directory,) = [p for p in (results / "fake").iterdir() if p.is_dir()]
+    assert yaml.safe_load((directory / "run.yaml").read_text())["campaign"] == "fake"
+    assert _index(results, "fake")[0]["campaign"] == "fake"
 
 
 @pytest.mark.parametrize(
@@ -382,7 +441,10 @@ def test_run_with_a_manifest_file_uses_it(
     (directory,) = _run_dirs(tmp_path / "r")
     record = yaml.safe_load((directory / "run.yaml").read_text())
     assert record["workload"]["manifest"]["synthetic"] is False
-    assert record["workload"]["manifest"]["path"] == str(manifest)
+    path = record["workload"]["manifest"]["path"]
+    assert str(tmp_path) not in path and _site_path(path, directory) == Path(
+        os.path.realpath(manifest)
+    )
     from bench.store import file_sha256, prompt_sha256
 
     assert record["workload"]["manifest"]["file_sha256"] == file_sha256(manifest)
