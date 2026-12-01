@@ -34,6 +34,7 @@ from __future__ import annotations
 import importlib
 import math
 import shutil
+import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -76,6 +77,7 @@ PATCHED_MODULE = "vllm.v1.worker.cpu_worker"
 PATCH_TARGET_PLACEHOLDER = "<image site-packages>/vllm/v1/worker/cpu_worker.py"
 PATCH_SOURCE_PLACEHOLDER = "<patched cpu_worker.py>"
 IMAGE_PLACEHOLDER = "<vllm-image.sif>"
+HOME_PLACEHOLDER = "<container-home>"  # the node-local home exists only in a real run
 OFFLINE_ENV = {
     "HF_HUB_OFFLINE": "1",  # weights and tokenizer come from the local snapshot only
     "VLLM_NO_USAGE_STATS": "1",  # vllm/envs.py:892
@@ -102,10 +104,14 @@ def _is_placeholder(path: Path) -> bool:
 
 
 def _placeholder_wrapper(
-    image: str, command: Sequence[str], binds: Sequence[Bind], env: dict[str, str]
+    image: str,
+    command: Sequence[str],
+    binds: Sequence[Bind],
+    env: dict[str, str],
+    home: str,
 ) -> list[str]:
     """`launch.apptainer_command` for a dry run where the runtime or the image file is missing."""
-    wrapped = ["apptainer", "exec", "--cleanenv"]
+    wrapped = ["apptainer", "exec", "--cleanenv", "--home", home]
     for name, value in sorted(env.items()):
         wrapped.extend(("--env", f"{name}={value}"))
     for bind in binds:
@@ -122,6 +128,32 @@ class VllmEngine(Engine):
     def __init__(self, config: EngineConfig) -> None:
         super().__init__(config)
         self.patch_records: tuple[dict[str, Any], ...] = ()
+        self._home: Path | None = None  # the container's home of the current run (node-local temp)
+
+    # -- the container's home
+    # -------------------------------------------------------------------------------------------
+
+    def _container_home(self, plan: CellPlan, *, dry_run: bool) -> Path | str:
+        """A fresh, writable, node-local home for the container (removed at teardown).
+
+        Inside `--cleanenv` the container's HOME is the user's real home, and vLLM, Triton and
+        torch write caches below it. On CRESCO8 that is an AFS home with dangling links, and the
+        engine failed to start (`[Errno 2] ... ~/.triton/cache`, 2026-12-01). It is not inside the
+        run directory: compile caches would exceed the 20 MB size budget (ADR-019). A dry run
+        prints a placeholder and creates nothing."""
+        if dry_run:
+            return HOME_PLACEHOLDER
+        if self._home is None:
+            self._home = Path(tempfile.mkdtemp(prefix=f"bench-home-{plan.run_id}-"))
+        return self._home
+
+    def teardown(self, process: Any, *, grace_seconds: float = 30.0) -> int | None:
+        try:
+            return super().teardown(process, grace_seconds=grace_seconds)
+        finally:
+            if self._home is not None:
+                shutil.rmtree(self._home, ignore_errors=True)
+                self._home = None
 
     # -- provenance
     # -------------------------------------------------------------------------------------------
@@ -347,6 +379,7 @@ class VllmEngine(Engine):
         binds = self._binds(driver, model_path, paths)
         if patch is not None:
             binds.extend(patch.binds)
+        home = self._container_home(plan, dry_run=dry_run)
 
         if (
             image is not None
@@ -354,14 +387,16 @@ class VllmEngine(Engine):
             and (shutil.which("apptainer") or shutil.which("singularity"))
         ):
             try:
-                argv = apptainer_command(image, inner, binds=binds, env=env)
+                argv = apptainer_command(image, inner, binds=binds, env=env, home=home)
             except LaunchError as exc:
                 raise EngineError(f"{plan.run_id}: {exc}") from exc
         elif dry_run:
-            argv = _placeholder_wrapper(image or IMAGE_PLACEHOLDER, inner, binds, env)
+            argv = _placeholder_wrapper(image or IMAGE_PLACEHOLDER, inner, binds, env, str(home))
         else:
             try:
-                argv = apptainer_command(image or IMAGE_PLACEHOLDER, inner, binds=binds, env=env)
+                argv = apptainer_command(
+                    image or IMAGE_PLACEHOLDER, inner, binds=binds, env=env, home=home
+                )
             except LaunchError as exc:
                 raise EngineError(f"{plan.run_id}: {exc}") from exc
         return Command(argv=argv, env=env, cwd=REPO_ROOT)

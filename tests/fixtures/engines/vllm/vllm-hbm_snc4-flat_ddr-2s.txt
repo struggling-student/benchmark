@@ -3,6 +3,8 @@ argv:
   apptainer
   exec
   --cleanenv
+  --home
+  <container-home>
   --env
   BENCH_VLLM_MEMORY_NODES=0,1,2,3|4,5,6,7
   --env

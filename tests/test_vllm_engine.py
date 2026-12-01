@@ -941,6 +941,39 @@ def test_real_command_uses_the_build_image_the_given_paths_and_same_path_binds(
         assert argv[argv.index(f"{name}={value}") - 1] in ("--env", "--expect-env")
 
 
+def test_real_command_gives_the_container_a_fresh_node_local_home_removed_at_teardown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The container's HOME must be writable: on CRESCO8 the user's home held dangling links and
+    vLLM failed on `~/.triton/cache` (2026-12-01). The home is temp storage, not the run
+    directory (20 MB size budget), and a dry run creates nothing."""
+    plan = _plan()
+    _write_build(plan, tmp_path)
+    _stub_apptainer(tmp_path, monkeypatch)
+    temp_root = tmp_path / "tmp"
+    temp_root.mkdir()
+    monkeypatch.setenv("TMPDIR", str(temp_root))
+    monkeypatch.setattr(vllm_adapter.tempfile, "tempdir", None)  # re-read TMPDIR
+    paths = _real_paths(tmp_path)
+    engine = ENGINE(plan.engine)
+    placement = _placement("quadrant-flat", "hbm-1s")
+
+    engine.dry_run(plan, placement, _dry_paths(plan))
+    assert list(temp_root.iterdir()) == []  # a dry run creates no directory
+
+    argv = list(engine.command(plan, placement, paths).argv)
+    home = Path(argv[argv.index("--home") + 1])
+    assert home.is_dir() and home.parent == temp_root and home.name.startswith("bench-home-")
+    assert paths.run_dir not in home.parents  # never inside the results
+    assert argv.index("--home") < argv.index("--env")  # an option of apptainer, before the image
+    (home / "cache").mkdir()  # something the container wrote
+    assert list(engine.command(plan, placement, paths).argv) == argv  # one home per run
+
+    assert engine.teardown(None) is None
+    assert not home.exists()
+    assert list(temp_root.iterdir()) == []
+
+
 def test_real_command_without_a_build_names_the_command_that_creates_it(
     tmp_path: Path,
 ) -> None:

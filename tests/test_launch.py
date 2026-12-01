@@ -86,6 +86,16 @@ def test_apptainer_command_cleans_the_environment_and_binds_explicitly(
     assert argv[-3:] == [DIGEST, "python3", "convert.py"]
 
 
+def test_apptainer_command_passes_a_home_directory_only_when_asked(
+    tools: None, tmp_path: Path
+) -> None:
+    default = apptainer_command(DIGEST, ["python3"])
+    assert "--home" not in default
+    argv = apptainer_command(DIGEST, ["python3"], home=tmp_path / "home")
+    assert argv[argv.index("--home") + 1] == str(tmp_path / "home")
+    assert argv.index("--home") < argv.index(DIGEST)  # an option of `apptainer exec`
+
+
 def test_llamacpp_tools_live_in_app_with_their_library_path(tools: None) -> None:
     argv = apptainer_command(DIGEST, ["llama-quantize", "in", "out", "Q8_0"], llamacpp=True)
     assert "LD_LIBRARY_PATH=/app" in argv

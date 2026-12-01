@@ -97,18 +97,23 @@ def apptainer_command(
     env: Mapping[str, str] | None = None,
     llamacpp: bool = False,
     prefix: Sequence[str] = (),
+    home: Path | str | None = None,
 ) -> list[str]:
-    """`[prefix] apptainer exec --cleanenv [--env ...] [--bind ...] IMAGE COMMAND...`.
+    """`[prefix] apptainer exec --cleanenv [--home DIR] [--env ...] [--bind ...] IMAGE COMMAND...`.
 
     `prefix` (a `numactl_prefix`) goes outside the container so the binding applies to the whole
     process tree. Only the variables in `env` reach the container (`--cleanenv`). `llamacpp` adds
-    `LD_LIBRARY_PATH=/app` and maps the tool name to `/app/<tool>`.
+    `LD_LIBRARY_PATH=/app` and maps the tool name to `/app/<tool>`. `home` is the container's home
+    directory (a writable host path, mounted at the same path): without it the container uses the
+    user's real home, which may be a network file system or hold dangling links.
     """
     runtime = shutil.which("apptainer") or shutil.which("singularity")
     if runtime is None:
         raise LaunchError("apptainer/singularity executable is unavailable")
     check_image(image)
     wrapped = [runtime, "exec", "--cleanenv"]
+    if home is not None:
+        wrapped.extend(("--home", str(home)))
     variables = dict(env or {})
     if llamacpp:
         variables.setdefault("LD_LIBRARY_PATH", "/app")
