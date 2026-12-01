@@ -133,6 +133,15 @@ writes; the list is not claimed to be complete.
 | `idle_baseline_not_taken` | `campaign.yaml` | no idle baseline existed when the campaign started |
 | `campaign_config_warning`, `campaign_block_unavailable` | `campaign.yaml` | a warning of the campaign config or planner, or the engine or model block of a cell could not be built (the entry is `null`) |
 | `placement_threshold_unset` | `summary.json` | `placement_match` is `skipped`: no threshold has been chosen (ADR) |
+| `build_amx_unknown` | `summary.json` (`checks.amx_build`) | `amx_build` is `skipped`: the recorded build facts do not say whether AMX kernels were compiled in (vLLM images record `isa: null`) |
+| `prefix_caching_unverified` | `engine/driver.json` `resolved.warnings` (vLLM) | the engine's prefix-caching flag could not be read; the per-request hit check still runs |
+| `window_shared_interval` | perf windows, `summary.json` | part of a window's value comes from sampling intervals that also overlap another phase window; `shared_fraction` gives how much |
+| `window_below_resolution` | perf windows, `summary.json`, `checks.amx_unexpected` | the window is shorter than the longest sampling interval overlapping it; `amx_unexpected` may be skipped with this code |
+| `event_not_counted` | perf, perf windows | perf printed `<not counted>` for an event (fields `perf.events.<group>.<event>`, `perf.min_running_pct`); a window covered partly by such rows is `null` |
+| `perf_partial_cover` | perf windows | counted intervals do not cover the whole window: the value is `null` (since R-3; before, a partial sum) |
+| `energy_source_perf` | `summary.json` (`phases.<p>.energy_source`) | the phase's energy comes from perf's RAPL rows, not powercap |
+| `perf_energy_unit` | perf | a perf RAPL row did not carry the unit `Joules` and was not used for energy |
+| `idle_baseline_unavailable` | `summary.json` | no idle baseline from the phase's energy source: the `_net` values are `null` |
 | `variant_detection_unavailable`, `agreement_run_skipped`, `source_tree_dirty`, `build_fact_missing`, `build_not_recorded`, `build_script_warning`, `gguf_not_inspected` | various | the vLLM variant could not be decided; a run was left out of `agreement.csv`; a build or a model artifact lacks a fact |
 
 ### 4.2 Reason
@@ -160,7 +169,7 @@ Written when the campaign starts; later updates append to `notes` and `warnings`
 | `campaign` | string | campaign id (§2) |
 | `key` | string | campaign config key (`pilot`, `core`, `full`) |
 | `tier` | string | `pilot`, `core` or `full` |
-| `config` | object | the campaign config as loaded: `matrix`, `protocol` (`warmup_requests`, `measured_requests`, `prewarm_seconds`, `perf_interval_ms`, `perf_cycle`, `cv_threshold`) |
+| `config` | object | the campaign config as loaded: `matrix`, `protocol` (`warmup_requests`, `measured_requests`, `prewarm_seconds`, `perf_interval_ms`, `perf_cycle`, `cv_threshold`, and `placement_threshold` (float?, in (0, 1]; `null` until a sourced value is chosen; added 2026-12-01 by the review fixes R-1..R-3; pending Lucian's review, Q-10)) |
 | `cells_planned` | int | cells in the expanded matrix |
 | `engines` | object | per engine key: the `engine` provenance block of §7.1 (pin, build, variant, patched, patches) |
 | `models` | object | per model key: `hf_id`, `revision`, `tokenizer`, artifact sha256s (§7.1 `model`, `checkpoint`) |
@@ -281,7 +290,7 @@ verbatim from `configs/` (`schema_version` "1.0" of the config files).
 | `checkpoint` | object | see below |
 | `workload` | object | see below |
 | `placement` | object | see below |
-| `protocol` | object | `warmup_requests`, `measured_requests`, `prewarm_seconds`, `perf_interval_ms`, `perf_cycle` (list), `cv_threshold`; the values used, with `perf_cycle: [none]` when perf is unavailable |
+| `protocol` | object | `warmup_requests`, `measured_requests`, `prewarm_seconds`, `perf_interval_ms`, `perf_cycle` (list), `cv_threshold`, `placement_threshold` (float?, added 2026-12-01 by the review fixes R-1..R-3; pending Lucian's review, Q-10); the values used, with `perf_cycle: [none]` when perf is unavailable |
 | `amx_expected` | object | `{prefill: bool, decode: bool}` (ADR-012): `prefill` is `true` only for `q8` cells; `decode` is always `false`; FP32 cells are `false` in both |
 | `calibration` | object | factors used for derived bytes, each `{value, source}`: `ddr_cas_bytes` (64, brief §4.5), `hbm_cas_bytes` (32, brief §4.5; re-verified by VALIDATION V-PERF-2), `upi_flit_bytes` (64/9, an unverified assumption, V-PERF-3), `roofline_gbps` per tier per socket (brief §2.4 cites the hw-bench measurements), `ref_ghz` (nominal reference-cycle frequency, from the node); a factor without a source is `null` + warning |
 | `topology` | object | snapshot from `bench.topology` (WP-1.3; fields in `docs/hardware.md`): memory mode (`flat`/`cache`) and clustering (`quadrant`/`snc4`), sockets, NUMA nodes with their CPUs, `MemTotal`, kind (with cores / memory-only), socket pairing and the distance matrix, SMT |
@@ -340,7 +349,11 @@ the little-endian uint32 bytes of `ids[:input_tokens]`).
 `environment`: `hostname`, `slurm_job_id` (string?), `kernel`, `os`, `glibc` (string?), `python`, `variables` (object:
 variables with the prefixes `LLAMA_`, `GGML_`, `VLLM_`, `OMP_`, `KMP_`, `MKL_`, `ONEDNN_`, `DNNL_`, `TORCH`, `HF_HUB_`,
 `BENCH_`, and `CPU_VISIBLE_MEMORY_NODES`), `redacted` (list[string]: names of variables dropped because they look
-secret; their values are never written).
+secret; their values are never written). Since R-2 (added 2026-12-01; pending Lucian's review, Q-10) `redacted` also lists every `BENCH_*` variable
+outside an allowlist: a `BENCH_*` value is recorded only when it changes what the engine or harness does in the run
+and holds no site detail (`BENCH_LOG_LEVEL`, `BENCH_VLLM_MEMORY_NODES`, `BENCH_VLLM_IMAGE_CPU_WORKER`,
+`BENCH_TEST_ALLOWED_CPUS`, `BENCH_FAKE_*`; `bench.store.RUN_DESCRIBING_BENCH_VARIABLES`). Cluster values such as
+`BENCH_SLURM_*`, `BENCH_CONFIG` and `BENCH_CACHE` appear by name only.
 
 Keys of `run.yaml` that the tables above do not list (added 2026-12-01; pending Lucian's review, Q-10):
 
@@ -351,6 +364,9 @@ Keys of `run.yaml` that the tables above do not list (added 2026-12-01; pending 
 - `workload.manifest.synthetic` (bool).
 - `placement.resolved` also has `treatment` (the placement key) and `notes` (list[string]); each `ranks[]` entry also
   has `socket` (int).
+- TinyLlama.c 2-socket cells have one `ranks[]` entry per socket since R-1 (2026-12-01): the driver's `--threads`
+  is one socket's CPU count (the team size per socket), while the process still runs on both sockets' CPUs. Runs
+  before R-1 had one combined rank and twice the thread count; they are not comparable (review F1).
 - `topology` (the snapshot of `bench.topology`; field meaning in `docs/hardware.md`) has: `schema`
   (`bench.topology/1`), `source` (`sysfs`, `fallback` or `virtual`), `root`, `cpu_model` (string?), `xeon_max` (bool),
   `isa` (object of bools `avx512f`, `amx_tile`, `amx_int8`, `amx_bf16`, or `null`), `isa_source` (string?), `hbm_mode`
@@ -511,6 +527,11 @@ Additions (added 2026-12-01; pending Lucian's review, Q-10):
   `ddr_read_bytes`, `ddr_write_bytes`, `hbm_read_bytes`, `hbm_write_bytes`, `upi_rx_bytes`, `upi_tx_bytes`,
   `ddr_read_gbps`, `ddr_write_gbps`, `hbm_read_gbps`, `hbm_write_gbps`, `power_pkg_w`, `power_dram_w`. The `total` and
   `per_socket` values of §8.3 are aggregated from these windows.
+- Since R-3 (added 2026-12-01 by R-3; pending Lucian's review, Q-10): a value is `null` unless counted intervals cover the whole window (`perf_partial_cover`,
+  or `event_not_counted` when part of it was `<not counted>`); a partial sum is never written. `min_running_pct` is
+  taken over counted rows only. Each window has `shared_fraction` (`per_socket` list and `total`, keyed by the count
+  fields `cycles` … `upi_tx_flits`, `energy_pkg_j`, `energy_dram_j`): the part of the value that comes from sampling
+  intervals that also overlap another phase window, in [0, 1]; `null` where the value is `null`.
 
 ### 7.7 `power.csv.gz`
 
@@ -641,6 +662,17 @@ idle baseline (§6.3), referenced from `summary.json` `power.idle_baseline`.
 | `j_per_prompt_token`, `j_per_prompt_token_net` | J | prefill: `(energy_pkg_j + energy_dram_j) / prompt_tokens`; `_net` subtracts idle power × `duration_s` |
 | `j_per_output_token`, `j_per_output_token_net` | J | decode: same over `output_tokens − 1` |
 
+Additions (added 2026-12-01 by R-3; pending Lucian's review, Q-10):
+
+- `shared_fraction`: object, count or energy field → Stat (`load`: float?) of the per-window `shared_fraction`
+  (§7.6). It quantifies how much of prefill and decode values comes from intervals straddling `first_token`; the values
+  themselves are not corrected.
+- `energy_source`: `powercap`, `perf` or `null`. Chosen per phase: powercap when it gives package and DRAM for every
+  socket of every window of the phase, else perf's RAPL rows (unit `Joules`) when they do the same for every request
+  that ran perf, else whichever gives any value, powercap first. No value mixes the two sources; idle subtraction
+  uses the same source. Under `perf`, energy Stats cover only the requests that ran perf (a `none`-group request has
+  no energy: `not_measured`). `summary.json` `power.source` stays the powercap monitor's source.
+
 ## 9. Validity checks (`summary.json` → `checks`)
 
 A `fail` makes the run `invalid` with a Reason; `warn` adds a warning only.
@@ -664,6 +696,19 @@ A `fail` makes the run `invalid` with a Reason; `warn` adds a warning only.
 
 Additions (added 2026-12-01; pending Lucian's review, Q-10):
 
+- New checks (added 2026-12-01 by R-1 and R-2; pending Lucian's review, Q-10), in this order in `checks`: `prewarm`
+  after `request_count`: fails when `prewarm_end − prewarm_start` in `markers.jsonl` is below
+  `protocol.prewarm_seconds` (value: measured seconds; skipped for the fake engine and when the markers do not hold
+  exactly one of each); `amx_build` after `amx_unexpected`: fails when `amx_expected` is true in a phase and
+  `engine.build` says AMX kernels were not compiled in (`amx_compiled`, else the `isa` sentence; value
+  `{amx_compiled, source, phases}`; skipped with `build_amx_unknown`, `build_not_recorded` or `not_applicable`).
+- Since R-3, `amx_unexpected` judges decode only on perf intervals that do not overlap that request's prefill, and
+  `no_multiplexing` only on counted rows.
+- `placement_match` and the vLLM variant check use `protocol.placement_threshold` (R-2); while it is `null` they stay
+  `skipped` (`placement_threshold_unset`).
+- A run stopped by SIGTERM or SIGHUP (Slurm time limit, `scancel`) is finalized `invalid` with the Reason `harness`
+  `terminated: SIGTERM` (or `SIGHUP`), usually with `driver_exit` and `request_count` failures; `bench` exits
+  128 + the signal number (R-2).
 - The budget of `size_budget` is 20 MiB = 20 · 1024 · 1024 bytes (`SIZE_BUDGET_BYTES`), not 20 · 10⁶ bytes.
 - `summary.json` `checks` has one more entry, `harness`, written by the store, not by `bench.checks`. It is `pass`
   when the harness got through the run and its finalization, and `fail` (with a Reason `harness`) when the metrics or
