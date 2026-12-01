@@ -46,7 +46,7 @@ __all__ = ["CONTRACT_VERSION", "DRIVER_NAME", "DRIVER_VERSION", "FAIL_MODES", "m
 
 DRIVER_NAME = "fake_driver"
 DRIVER_VERSION = "1.0"
-CONTRACT_VERSION = "1.1"  # drivers/README.md
+CONTRACT_VERSION = "1.2"  # drivers/README.md
 FAIL_MODES = ("none", "token_count", "merged_item", "non_monotonic", "crash", "error")
 
 EXIT_OK = 0

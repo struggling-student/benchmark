@@ -108,7 +108,7 @@ def test_bye_follows_on_done_and_the_driver_is_alive_during_it(tmp_path: Path) -
     clock = json.loads((result.run_dir / "clock.json").read_text(encoding="utf-8"))
     assert probe.returned_ns is not None and clock["end"]["monotonic_ns"] > probe.returned_ns
     driver = json.loads((result.run_dir / "engine" / "driver.json").read_text(encoding="utf-8"))
-    assert driver["driver"]["contract"] == "1.1"
+    assert driver["driver"]["contract"] == "1.2"
     assert not any(EOF_NOTE in note for note in driver["notes"])
     # the wait lies after t_done of the last request: no timed window contains it
     requests = read_trace(result.run_dir).requests

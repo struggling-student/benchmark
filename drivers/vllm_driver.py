@@ -67,7 +67,7 @@ from typing import Any, TextIO
 DRIVER_NAME = "vllm_driver"
 DRIVER_VERSION = "1.0"
 DRIVER_SOURCE = "drivers/vllm_driver.py"
-CONTRACT_VERSION = "1.1"  # drivers/README.md
+CONTRACT_VERSION = "1.2"  # drivers/README.md
 SCHEMA_VERSION = "1.0"
 CLOCK = "CLOCK_MONOTONIC"
 ENGINE_CLOCK_LABEL = (

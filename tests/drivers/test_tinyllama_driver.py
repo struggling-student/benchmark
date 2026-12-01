@@ -355,7 +355,7 @@ def test_driver_output_validates_through_the_control_pipe(
         "name": PROGRAMS[checkpoint],
         "version": "1.0",
         "source": "drivers/tinyllama_driver.c",
-        "contract": "1.1",
+        "contract": "1.2",
     }
     resolved = driver["resolved"]
     assert (

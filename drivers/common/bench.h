@@ -20,7 +20,7 @@
 extern "C" {
 #endif
 
-#define BENCH_CONTRACT_VERSION "1.1"     /* drivers/README.md */
+#define BENCH_CONTRACT_VERSION "1.2"     /* drivers/README.md */
 #define BENCH_TRACE_SCHEMA_VERSION "1.0" /* bench.trace.TRACE_SCHEMA_VERSION */
 #define BENCH_CLOCK "CLOCK_MONOTONIC"
 
@@ -42,7 +42,8 @@ enum {
 uint64_t bench_monotonic_ns(void);
 uint64_t bench_realtime_ns(void);
 
-/* Greedy decoding: the first index of the maximum (strict >), as TinyLlama.c@6647545:tools/xengine70/bench.h. */
+/* Greedy decoding: the first index of the maximum (strict >), as TinyLlama.c@6647545:tools/xengine70/bench.h.
+   Returns -1 when any logit is NaN or infinite (review F17): the caller fails the request with exit 4. */
 int bench_argmax(const float *logits, int n);
 
 /* ---- SHA-256 (FIPS 180-4) --------------------------------------------------------------------------------------- */

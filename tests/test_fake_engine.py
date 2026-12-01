@@ -251,7 +251,7 @@ def test_driver_answers_the_whole_protocol_by_hand(tmp_path: Path) -> None:
         pipe.close()
     assert (tmp_path / "out" / "requests.jsonl").read_text().count("\n") == 3
     driver = json.loads((tmp_path / "out" / "engine" / "driver.json").read_text())
-    assert driver["driver"]["contract"] == fake_driver.CONTRACT_VERSION == "1.1"
+    assert driver["driver"]["contract"] == fake_driver.CONTRACT_VERSION == "1.2"
     assert not any("instead of 'bye'" in note for note in driver["notes"])
 
 

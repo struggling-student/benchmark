@@ -100,6 +100,12 @@ gcc-toolset-13 `-O3` builds crash in the AMX kernel (X8:584). 2026-11-30.
 - Engine self-reports are stored under `engine/` and never replace the trace.
 *Consequences.* WP-1.1 writes the schema (`src/bench/trace.py`, `docs/results-format.md`); every driver is tested
 against it. 2026-11-30.
+*Amendment (2026-12-01, manager; review F11, F17, R-1).* Two new engine errors end a run with exit 4, after the
+request that hit them is written as observed: native drivers take no token when any logit is NaN or infinite
+(`bench_argmax` returns -1; the request keeps the tokens before the bad logits), and the vLLM driver stops on a request
+that reports `num_cached_tokens > 0` (brief §4.1: every request starts from an empty KV cache). The output files do not
+change, so `TRACE_SCHEMA_VERSION` stays `1.0`; the contract version goes to 1.2 (`drivers/README.md` §7) so that a run
+from a 1.1 driver, which let both cases through, can be told apart in `engine/driver.json` `driver.contract`.
 
 ### ADR-004 — vLLM driver: in-process `AsyncLLM` — **accepted** (cluster check pending)
 

@@ -516,7 +516,7 @@ def test_driver_output_validates_through_the_control_pipe(
         "name": PROGRAM,
         "version": "1.0",
         "source": "drivers/llamacpp_driver.cpp",
-        "contract": "1.1",
+        "contract": "1.2",
     }
     assert driver["argv"][0].endswith(PROGRAM)
     resolved = run.resolved

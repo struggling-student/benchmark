@@ -84,8 +84,12 @@ Clock: every stamp is an integer number of nanoseconds of `CLOCK_MONOTONIC` (`cl
    atomically (temporary file + rename), write `engine/driver.json`, exit.
 
 Decoding rule: greedy, EOS and EOT ignored, exactly `output_tokens` tokens. Native drivers use one shared argmax: the
-first index of the maximum logit (strict `>`), as in `TinyLlama.c@6647545:tools/xengine70/bench.h`. vLLM uses
-`temperature=0`; its tie-break is the engine's and is recorded in `docs/engines/vllm.md`.
+first index of the maximum logit (strict `>`), as in `TinyLlama.c@6647545:tools/xengine70/bench.h`. If any logit is
+NaN or infinite no token is taken: the request is written as observed (the tokens before the bad logits) and the
+driver exits with code 4 without running further requests. vLLM uses `temperature=0`; its tie-break is the
+engine's and is recorded in `docs/engines/vllm.md`. A vLLM request that reports `num_cached_tokens > 0` (a prefix-cache
+hit, so the KV cache was not empty) is written as observed with a `prefix_cache_hit` note and the driver then exits
+with code 4.
 
 Streaming engines (vLLM): one stamp per received stream item, taken when the item arrives. If an item carries more
 than one token, all its tokens go to `token_ids` but only **one** stamp goes to `t_token_ns`. Never duplicate,
@@ -138,7 +142,7 @@ The harness redirects the driver's stdout and stderr to `engine/stdout.log` and 
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `schema_version` | string | `"1.0"` |
-| `driver` | object | `name`, `version` (string), `source` (path in this repository), `contract` (the version of this contract the driver implements, `"1.1"`) |
+| `driver` | object | `name`, `version` (string), `source` (path in this repository), `contract` (the version of this contract the driver implements, `"1.2"`) |
 | `engine` | object or null | what the engine reports about itself: version or commit, build info, ISA flags; `null` + a note if nothing |
 | `argv` | list of strings | the full command line as received, `argv[0]` (the program) included |
 | `resolved` | object | every setting with the value actually used, including defaults the engine chose: `threads`, `prefill_batch`, `context_cap`, `kv_dtype`, and engine-specific ones (`flash_attention`, `prefill_ubatch`, `load_mode`, `max_num_batched_tokens`, `tensor_parallel_size`, …) |
@@ -152,7 +156,7 @@ The harness redirects the driver's stdout and stderr to `engine/stdout.log` and 
 | 1 | internal error |
 | 2 | usage error (missing or malformed option, `input + output > context_cap`) |
 | 3 | input error: model or manifest unreadable, manifest sha256 mismatch, prompt longer than the manifest, token id outside the vocabulary |
-| 4 | engine error: load or forward failed |
+| 4 | engine error: load or forward failed, NaN or infinite logits (native drivers), a prefix-cache hit (vLLM) |
 | 5 | control pipe error: a line other than `go k` (after `ready k`) or `bye` (after `done n`), or end of file while waiting for `go k` |
 | 6 | at least one request produced a different number of tokens than requested (all lines written) |
 | 7 | an output file could not be written |
@@ -183,6 +187,7 @@ The contract version is recorded in `engine/driver.json` `driver.contract` (nati
 | --- | --- | --- | --- | --- |
 | 1.0 | 1.0 | 2026-11-30 | ADR-003, ADR-016 | first version |
 | 1.1 | 1.0 | 2026-11-30 | ADR-034 amendment | after `done n` the driver waits for `bye` or end of file (§2 step 6, §3); `driver.contract` in `engine/driver.json` for every driver. A 1.1 driver needs a 1.1 harness (`bench.store.ControlPipe`): a 1.0 harness never writes `bye` and keeps `to-driver` open until the driver exits, so the run ends only at the harness timeout (with no timeout, never) |
+| 1.2 | 1.0 | 2026-12-01 | ADR-003 amendment | exit 4 also for NaN or infinite logits (native drivers) and for a prefix-cache hit (vLLM), after the request is written as observed (§2, §5). Outputs unchanged; harness unchanged |
 
 ## 8. Engine-specific options
 

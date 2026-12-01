@@ -299,7 +299,7 @@ verbatim from `configs/` (`schema_version` "1.0" of the config files).
 | `patched` | bool | `true` for any modified engine; a patched result is never labelled stock (brief §12.3) |
 | `patches` | list[object] | `path`, `sha256` of each patch file, and `applied_file_sha256` of the patched source as mounted |
 | `pin` | object | `repo`, `ref`, `commit` (string?), `image` (string?), `image_digest` (string?), `source` (ADR) |
-| `build` | object? | `commit`, `compiler`, `compiler_version`, `flags` (list), `isa` (e.g. `sapphirerapids`), `openmp` (bool?), `built_utc`, `binary_sha256`; `null` + warning for a prebuilt image whose build facts are unknown |
+| `build` | object? | `commit`, `compiler`, `compiler_version`, `flags` (list), `isa` (e.g. `sapphirerapids`), `openmp` (bool?), `built_utc`, `binary_sha256`, `amx_compiled` (bool?; native builds only, from `build.json` `options.amx_compiled`; pending Q-10 review); `null` + warning for a prebuilt image whose build facts are unknown |
 | `driver` | object | `source`, `program`, `program_sha256` |
 | `adapter` | string | Python class that built the command |
 | `settings` | object | the engine config's `settings`, verbatim (`kv_dtype` policy, `prefill_batch`, `thread_policy`, and per-family fields such as `flash_attention`, `load_mode`, `prefix_caching`, `mode`) |
@@ -569,7 +569,7 @@ Keys of `placement.json` that the table above does not list (added 2026-12-01; p
 
 | File | Content |
 | --- | --- |
-| `driver.json` | driver self-description: `schema_version`, `driver`, `engine`, `argv`, `resolved`, `notes` (`drivers/README.md` §4); `driver` is `{name, version, source, contract}` (`contract` is the driver contract version, `1.1` today), `engine` is a string or `null` (as the driver reports it), `argv` the driver's own command line, `resolved` the values actually used (copied to `run.yaml` `engine.resolved`), `notes` list[string] (added 2026-12-01; pending Lucian's review, Q-10) |
+| `driver.json` | driver self-description: `schema_version`, `driver`, `engine`, `argv`, `resolved`, `notes` (`drivers/README.md` §4); `driver` is `{name, version, source, contract}` (`contract` is the driver contract version, `1.2` today), `engine` is a string or `null` (as the driver reports it), `argv` the driver's own command line, `resolved` the values actually used (copied to `run.yaml` `engine.resolved`; the vLLM driver adds `resolved.warnings`, a list of `{code, message, fields}` objects such as `prefix_caching_unverified` when the engine's prefix-caching flag could not be read, added 2026-12-01 pending Q-10), `notes` list[string] (added 2026-12-01; pending Lucian's review, Q-10) |
 | `stdout.log`, `stderr.log` | the driver's output streams |
 | other files | raw engine self-reports, kept as produced (TinyLlama.c `--json` report, llama.cpp system info and buffer lines, vLLM worker logs, `llama-bench` cross-check output); never used in place of the trace |
 

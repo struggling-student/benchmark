@@ -543,7 +543,7 @@ def test_control_pipe_through_the_store_pipe_runs_every_request(
     assert int(shutdown.read_text()) > returned[0]
     out = tmp_path / "out"
     driver = read_json(out / "engine" / "driver.json")
-    assert driver["driver"]["contract"] == "1.1"
+    assert driver["driver"]["contract"] == "1.2"
     assert not any("instead of 'bye'" in note for note in driver["notes"])
     requests, markers, clock = _trace(out)
     assert [r["perf_group"] for r in requests] == [None, "mem", "compute", "none"]
