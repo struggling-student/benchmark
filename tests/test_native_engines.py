@@ -350,7 +350,9 @@ def test_two_rank_placement_is_collapsed_to_the_union() -> None:
 # Stores: build and model
 
 
-def _store_build(config: c.EngineConfig, programs: list[str]) -> Path:
+def _store_build(
+    config: c.EngineConfig, programs: list[str], options: dict | None = None
+) -> Path:
     directory = a.build_dir(config)
     (directory / "bin").mkdir(parents=True)
     entries = {}
@@ -371,6 +373,8 @@ def _store_build(config: c.EngineConfig, programs: list[str]) -> Path:
         "programs": entries,
         "build": {"commit": config.pin.commit, "compiler": "gcc", "isa": "sapphirerapids"},
     }
+    if options is not None:
+        record["options"] = options
     (directory / "build.json").write_text(json.dumps(record), encoding="utf-8")
     return directory
 
@@ -387,6 +391,17 @@ def test_the_program_comes_from_the_build_store_and_describe_carries_the_build()
     assert engine.describe()["build"]["compiler"] == "gcc"
     block = engine.build_block(plan)
     assert block is not None and block["binary_sha256"] == name_hash("tinyllama_driver_q8")
+    assert "amx_compiled" not in block  # no `options` in the record: nothing to copy
+
+
+@pytest.mark.parametrize("amx", [True, False, None])
+def test_build_block_carries_the_structured_amx_fact(amx: bool | None) -> None:
+    """Review F14: `options.amx_compiled` of build.json reaches run.yaml `engine.build`."""
+    config = c.load_engine("tinyllama")
+    _store_build(config, ["tinyllama_driver_q8"], options={"amx_compiled": amx})
+    engine, plan, _ = _command("tinyllama", "q8")
+    block = engine.build_block(plan)
+    assert block is not None and block["amx_compiled"] is amx
 
 
 def test_without_a_build_describe_has_none_and_a_real_command_raises() -> None:

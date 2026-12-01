@@ -139,6 +139,11 @@ def build_block(
     except artifacts.ArtifactMissing:
         return None
     block = dict(build.record.get("build") or {})
+    # The structured AMX fact of the native build scripts (`options.amx_compiled`: true, false or
+    # null), so the `amx_build` check need not parse the `isa` sentence. Absent for image engines.
+    options = build.record.get("options")
+    if isinstance(options, dict) and "amx_compiled" in options:
+        block["amx_compiled"] = options["amx_compiled"]
     _, digest = build.program(program)
     block["binary_sha256"] = digest
     return block
