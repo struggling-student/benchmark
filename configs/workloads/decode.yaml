@@ -1,0 +1,12 @@
+# Decode-dominated, memory-bandwidth-bound (brief §5.2, ADR-015). 128x128 is also depth 0 (ADR-014).
+schema_version: "1.0"
+kind: workload
+key: decode
+description: "decode: 128-token prompt, 128 to 2048 output tokens"
+# Prompt = ids[:input_tokens] of the stream, one BOS at index 0, counted in input_tokens (ADR-015, ADR-023).
+# Context cap of every shape = ceil128(input_tokens + output_tokens); computed, never written (ADR-015).
+manifest: {stream: natural-v1}
+shapes:
+  - {id: 128x128, input_tokens: 128, output_tokens: 128, tag: decode-heavy, source: "brief §5.2"}
+  - {id: 128x512, input_tokens: 128, output_tokens: 512, tag: decode-heavy, source: "brief §5.2"}
+  - {id: 128x2048, input_tokens: 128, output_tokens: 2048, tag: decode-heavy, source: "brief §5.2"}

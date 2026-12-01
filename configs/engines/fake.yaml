@@ -1,0 +1,28 @@
+# Test engine (WP-1.2): a Python driver that implements drivers/README.md with synthetic timing and token ids.
+# It loads no model and has no upstream; every number it produces is synthetic and proves function only
+# (CLAUDE.md rule 2). The all-zero commit below is a placeholder required by the engine schema (ADR-002), not a
+# real revision.
+schema_version: "1.0"
+kind: engine
+key: fake
+family: fake
+variant: stock
+patched: false
+patches: []
+pin:
+  repo: "synthetic: the fake engine has no upstream repository"
+  ref: "n/a"
+  commit: "0000000000000000000000000000000000000000"
+  image: null
+  image_digest: null
+  source: "WP-1.2 (placeholder pin, not a real revision)"
+driver:
+  source: src/bench/engines/fake_driver.py
+  programs: {fp32: "bench.engines.fake_driver", q8: "bench.engines.fake_driver"}   # run as `python -m <module>`
+settings:
+  kv_dtype: {fp32: f32, q8: f32}
+  prefill_batch: null
+  thread_policy: all-cores
+env: {}
+notes: >-
+  Synthetic timing and failure injection are set with BENCH_FAKE_* variables (see src/bench/engines/fake.py).

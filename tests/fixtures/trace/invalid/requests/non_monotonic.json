@@ -1,0 +1,34 @@
+{
+  "schema_version": "1.0",
+  "run_id": "llamacpp_llama-3.2-1b_fp32_ddr-1s_smoke-32x8_20261130T120000Z",
+  "request_index": 2,
+  "kind": "measured",
+  "perf_group": "compute",
+  "prompt_tokens": 32,
+  "output_tokens_requested": 8,
+  "manifest_sha256": "b4366dcc6a65c1201bc6499f3cf4ab71f2d6cf063e78bd139e4ec7e9a72033a5",
+  "t_submit_ns": 5032886373000,
+  "t_first_token_ns": 5032931375000,
+  "t_token_ns": [
+    5032931375000,
+    5032951412000,
+    5032971486000,
+    5033011745000,
+    5032991597000,
+    5033031930000,
+    5033052152000,
+    5033072411000
+  ],
+  "t_done_ns": 5033072411000,
+  "token_ids": [
+    791,
+    1176,
+    315,
+    279,
+    1917,
+    374,
+    264,
+    3363
+  ],
+  "clock": "CLOCK_MONOTONIC"
+}

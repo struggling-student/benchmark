@@ -1,0 +1,178 @@
+# Refactor status
+
+Live board for the three-engine refactor. The brief is `docs/refactor/BRIEF.md`.
+Last update: 2026-12-01.
+
+## Phase
+
+**Phase 7 — done (2026-12-01; started 2026-11-30; Lucian: "Start Phase 7 when Phase 6 is merged").** WP-7.1 is split in two
+with disjoint files: WP-7.1a (README, `docs/README.md`, overview, running, metrics, VALIDATION §2 runbook) and WP-7.1b
+(setup, hardware, workloads, engines; retires `docs/02_*`/`docs/03_*` to `docs/history/`). WP-7.2 builds the link and
+consistency checker (`tools/check_docs.py`) in parallel; the manager runs it on the new docs after 7.1 merges. WP-7.3
+(fresh Opus review with only the brief and the repository) follows. WP-7.1a/b, WP-7.2 and WP-7.3 are done; the review's 20 findings
+(`docs/refactor/REVIEW.md`) are being fixed in R-1..R-4: all four are merged (`REVIEW.md` has the fix of each
+finding). Final state after follow-ups (a)/(b) and `bench publish`: 1291 passed, 6 skipped; ruff and `tools/check_docs.py` clean. F2 is plumbing only: the
+threshold is `null` until Lucian chooses it. Everything is local; nothing is cluster-validated.
+
+**Phase 6 — done (2026-11-30).** WP-6.1 (`bench campaign`), WP-6.2 (Slurm scripts, `cresco8.example.env`,
+`scripts/_env.sh`), F-1 and the manager integration I-4 merged. `slurm/submit-campaign.sh --dry-run` ran end to end
+with the real `bench campaign` on the `quadrant-flat` fixture (8 runnable cells of `pilot`, one `sbatch` line each).
+Everything is local: no cluster job was submitted, and nothing here is cluster-validated (V-CAMP-*, V-SLURM-*, R-12).
+
+**Phase 5 — done (2026-11-30).** WP-5.1 (metrics), WP-5.2 (checks, agreement) and I-3 (finalize) merged; the bye
+contract fix (driver contract 1.1) merged after it.
+
+**Phases 3 and 4 — done (started and merged 2026-11-30).** Lucian said "Start Phase 3", then "Start Phase 4 in
+parallel" and chose to lift the parallel-WP cap from 4 to 7 (brief §11.3) for it. Phase 3 first wave: WP-3.1, WP-3.3,
+WP-3.5, WP-3.6; WP-3.2 follows WP-3.1, WP-3.4 follows WP-3.3. Phase 4: WP-4.1, WP-4.2, WP-4.3. Before each wave the
+manager fixed the shared interfaces: build and model stores (ADR-026, `bench.artifacts`) and the monitor interface
+(ADR-031, `bench.monitor`; the manager wires monitors into the store after Phase 4 merges). No model weights are
+downloaded (`HF_TOKEN` is not set); local tests use synthetic fixtures. Lucian (2026-11-30): "Merge them now, I'll review the format later" —
+result-writing merges (I-1, I-2, I-3) no longer wait for his review of `docs/results-format.md` (Q-10); his review
+later may change the format (schema bump + migration note if campaign results exist by then).
+
+Phase 2: workloads — done (2026-11-30).
+
+Deviation from `PLAN.md`: the plan lists WP-2.2 as depending on WP-2.1. The estimator needs only the suite shapes
+(already in `configs/workloads/*.yaml` and parsed by `config.py`), not the manifests, so the two run in parallel. If
+WP-2.1 changes a shape, WP-2.2 is rebased on it before its merge.
+
+Phase 1: skeleton — done (2026-11-30).
+
+Phase 0 done; Lucian said "go with defaults" on 2026-11-30, so every `OPEN_QUESTIONS.md` default and every pending
+ADR is accepted.
+
+Integration branch: `refactor/three-engine` (from `develop` at `0ed09ae`). Pushed to `origin` on 2026-12-01 at Lucian's request (new branch `origin/refactor/three-engine`); `develop` is unchanged.
+
+## Phase 0 outputs
+
+| File | Content |
+| --- | --- |
+| `PLAN.md` | phases → WPs with model, owned paths, dependencies, acceptance criteria |
+| `INVENTORY.md` | every tracked file: keep 2 / adapt 31 / delete 24 / history 16 |
+| `DECISIONS.md` | 22 corrections to the brief (Part A) and ADR-001 … ADR-021 (Part B); 5 need Lucian |
+| `OPEN_QUESTIONS.md` | Q-01 … Q-12 with proposed defaults |
+| `VALIDATION.md` | feature status table (all "—") and the first-day cluster runbook draft |
+| `phase0/` | the four discovery notes with citations |
+
+## Work board
+
+| WP | Title | Model | Branch / worktree | State | Last update |
+| --- | --- | --- | --- | --- | --- |
+| P0-inventory | Inventory of this repository | Sonnet | none (read-only) | done | 2026-11-30 |
+| P0-priorart | Mine `TinyLlama.c@6647545` and `develop` engine API | Sonnet | none (read-only) | done | 2026-11-30 |
+| P0-engines | Verify the engine facts marked "verify" | Opus | none (read-only) | done | 2026-11-30 |
+| P0-workloads | Workloads, capacity and cost, long-prompt shortlist | Sonnet | none (read-only) | done | 2026-11-30 |
+| WP-1.0 | Tree moves and dead-path removal | Haiku | merged (`2e8413a`) | done | 2026-11-30 |
+| WP-1.1 | Core contracts: config, trace, engine base, results format | Opus | merged | done | 2026-11-30 |
+| WP-1.2 | CLI, fake engine, store, old-code removal | Sonnet | merged | done | 2026-11-30 |
+| WP-1.3 | Topology and placement | Opus | merged | done | 2026-11-30 |
+| WP-2.1 | Token-ID manifests and suites | Sonnet | merged (`3011afe`); manifests built by the manager | done | 2026-11-30 |
+| WP-2.2 | Capacity and cost estimator, `bench plan` | Sonnet | merged (`424dde4`) | done | 2026-11-30 |
+| WP-2.3 | Long-prompt importer (RULER at `db43f92`) | Sonnet | merged (`5286713`) | done | 2026-11-30 |
+| WP-3.1 | Native timing core + TinyLlama.c driver | Opus | merged | done (ADR-027 accepted; requests R-1..R-10 in `docs/requests/tinyllama.md`) | 2026-11-30 |
+| WP-3.2 | llama.cpp driver | Opus | merged | done (ADR-036 accepted) | 2026-11-30 |
+| WP-3.3 | vLLM driver and adapter | Sonnet | merged (`a59fe59`) | done (ADR-028 accepted; manager fix: SIF declared as the `image` program) | 2026-11-30 |
+| WP-3.4 | vLLM HBM patch | Opus | merged | done (ADR-035; manager: driver verifies the imported `cpu_worker` hash) | 2026-11-30 |
+| WP-3.5 | Model preparation | Sonnet | merged (`0ac00c8`) | done (ADR-029 accepted) | 2026-11-30 |
+| WP-3.6 | llama.cpp and TinyLlama.c adapters, `bench build` | Sonnet | merged (`1807084`) | done | 2026-11-30 |
+| WP-4.1 | perf groups and slicing | Opus | merged | done (ADR-032) | 2026-11-30 |
+| WP-4.2 | RAPL, process sampling, power | Sonnet | merged | done (ADR-033) | 2026-11-30 |
+| WP-4.3 | Placement evidence | Sonnet | merged | done (ADR-034) | 2026-11-30 |
+| WP-5.1 | Metrics | Opus | merged | done (ADR-037 accepted; `itl_first_k = 8` is a recorded choice) | 2026-11-30 |
+| WP-5.2 | Checks, agreement | Sonnet | merged | done (ADR-038 accepted) | 2026-11-30 |
+| bye | Control pipe `bye` after `done n` (driver contract 1.1) | Sonnet | merged (`24b7224`) | done (ADR-034 amendment) | 2026-11-30 |
+| I-3 | Metrics and checks at finalize | Opus (manager) | merged (`796d54e`) | done | 2026-11-30 |
+| WP-6.1 | Campaign runner, `bench campaign`, idle baseline, agreement lock | Sonnet | merged (`3f409ce`) | done (ADR-039 accepted) | 2026-11-30 |
+| I-4 | Idle baseline per node in the store, `index.csv` header race, Slurm wiring | Opus (manager) | `36db292`, `4e1e274` | done | 2026-11-30 |
+| WP-6.2 | Slurm scripts, `cresco8.example.env`, `scripts/_env.sh` | Sonnet | merged (`9d984a0`) | done (ADR-040 accepted after the end-to-end dry run; V-SLURM-1..5, R-12) | 2026-11-30 |
+| F-1 | Follow-ups: monitor warning fields, `metrics.py` per-group nulls and AMX totals | Sonnet | merged (`2c2f1c9`) | done | 2026-11-30 |
+| WP-7.1a | Docs: README, index, overview, running, metrics, cluster runbook | Sonnet | merged (`4ebec06`) | done | 2026-12-01 |
+| WP-7.1b | Docs: setup, hardware, workloads, engines; retire legacy guides | Sonnet | merged (`bb74b7a`) | done | 2026-12-01 |
+| WP-7.2 | Docs link, path, CLI, ADR and V-row checker | Haiku | merged (`b17e333`); manager: record-file rule, strict repo test | done | 2026-12-01 |
+| WP-7.3 | Fresh independent review (read-only; brief + repository only) | Opus | done; report in `docs/refactor/REVIEW.md` (1 blocker, 8 major, 11 minor/nit) | done | 2026-12-01 |
+| R-1 | Review fixes: TinyLlama.c 2-socket threads (F1), vLLM prefix-cache hit (F11), AMX build check (F14), NaN logits (F17) | Opus | merged (`3f97469`) | done (driver contract 1.2, ADR-003 amendment) | 2026-12-01 |
+| R-2 | Review fixes: placement threshold plumbing (F2), SIGTERM (F3), private env values (F4), protocol overrides + prewarm check (F5), in-flight resubmits (F15), dry-run paths (F16) | Opus | merged (`f07ff7f`) | done (ADR-038/039/040 amendments; V-RUN-1..4, V-SLURM-6, V-CAMP-5) | 2026-12-01 |
+| R-3 | Review fixes: phase leakage (F6), perf RAPL energy fallback (F7), not-counted rows (F12), partial cover (F13) | Opus | merged (`08b6923`) | done (ADR-032/033/037/038 amendments) | 2026-12-01 |
+| R-4 | Review fixes: results-format completeness (F9), cluster values in inventories (F10), comments (F18), SNC null (F19), guard tests (F20), vLLM frontend runbook step R-21 (F8) | Sonnet | merged (`46b6c6e`, `fbc37d2`) | done | 2026-12-01 |
+
+## Manager integration backlog
+
+Store changes no single WP owns; done by the manager once their inputs have merged.
+
+- I-1 (done, `76f4362`): `bench run` passes the adapter's model path to `execute_cell` (today real engines get none);
+  `run.yaml` `engine.build` from `Engine.describe()["build"]` + `build_block(cell)` instead of `null` +
+  `build_not_recorded`; the adapter's `amx_expected(cell)` (ADR-030 refines ADR-012) written to `run.yaml` (today `plan.cell.amx_expected`; `amx_prefill` reads it); vLLM:
+  `VllmEngine.resolve_model_path(plan)` and `engine.patch_records` into `store._engine_block` (WP-3.3).
+- Follow-ups from I-2: (a) [done, `24b7224`, driver contract 1.1] `done n` → driver exits at once, so the `on_done` placement snapshot can lose the race on
+  Linux (falls back to the last `on_ready`); fix = a `bye` line from the harness after `done n`, a contract amendment for
+  all drivers; (b) nothing writes `<campaign>/idle/` yet (`idle.yaml` with `node`, `summary.json` per §6.3) — campaign
+  runner (done: WP-6.1 writes it, I-4 reads it per node); (c) placement/RAPL/process text warnings lose `fields` — use perf's `code: message [fields]` form
+  (F-1, done `2c2f1c9`).
+- I-3 (done, `796d54e`): metrics and checks at finalize; `requests.jsonl` gets `metrics` once (driver bytes kept, one
+  atomic replace); `checks.harness` always present; agreement campaign-only; adapter `collect` problems fail `trace_valid`.
+- I-2 (done, merged): wire the Phase 4 monitors into `execute_cell` through the ADR-031 lifecycle. Notes from the
+  reports: split `"code: message"` warnings into `{code, message, fields}`; fill `summary.power.idle_baseline` from
+  the campaign's `idle/` run (`measure_idle_baseline`, WP-4.2); call `PlacementMonitor.on_done(n)` at `done n` (duck-typed,
+  else the last request has no after-run snapshot); set `expect_engine_report=True` and `wrapper_argv` for TinyLlama.c;
+  vLLM worker pids for `assign_rank` are not yet obtainable (open).
+  perf (WP-4.1): `probe_perf(xeon_max=...)` before the driver command (unavailable → `perf_cycle: [none]`), pass it
+  as `PerfMonitor(probe=...)`, `on_process` right after launch (covers load), `on_ready(k, protocol.perf_group(k))` from
+  `ControlPipe.serve`, `stop()` only after `markers.jsonl`/`clock.json` are complete; merge `summary["perf"]`.
+  Energy source for `phases.*.energy_*`: powercap (WP-4.2) — independent of perf availability and carries DRAM; the
+  perf RAPL events stay as a cross-check (manager decision, 2026-11-30).
+- Follow-ups from I-3: `metrics.py` should name empty `metrics_by_perf_group` Stats and expose per-phase AMX totals
+  (done in F-1, `2c2f1c9`; the store patches are removed); `agreement.csv` appends are locked (WP-6.1, `checks.campaign_lock`);
+  `index.csv` header race closed (I-4).
+- Results-format points from WP-6.1 for the Q-10 review: `skip_reason` holds only `capacity` / `placement:<reason>`
+  (a detail column?); `idle/summary.json` extra keys `power`, `perf`; `idle.yaml` extra `requested_s`;
+  `campaign.yaml` `nodes` lists only the creating node (later nodes are in `run.yaml` and `idle/nodes/`).
+- Follow-ups from Phase 7 docs (WP-7.1a/b reports; not done): a `bench check` probe for perf availability and the
+  engine's detected ISA (the runbook uses `python -m bench.monitor.perf probe` and the run's `summary.perf` today);
+  `reserve_cores_per_socket` is a `placement.resolve()` parameter that no config sets (always 0; the prior art kept one
+  core per socket spare); the ADR-014 `D/1` skip is not implemented; `bench run --dry-run` of a per-length long-prompt
+  shape writes its content-addressed prompt file into `$BENCH_CACHE/prompts/` (cache, not results) while printing
+  that nothing was written.
+- Results-format points from Phase 7 for the Q-10 review: [documented by R-4 as additions pending Q-10] §9 lists 14
+  checks, the store also writes `harness`; the size budget is 20 MiB in code (`20*1024*1024`), "20 MB" in §1/§9.
+- Results-format additions of R-1..R-3 (manager, `f078bff`, pending Q-10): `engine.build.amx_compiled`,
+  `protocol.placement_threshold`, the `BENCH_*` redaction rule, checks `prewarm` and `amx_build`, `terminated:` harness
+  reason, `shared_fraction`, `energy_source`, null partial windows, new warning codes; driver contract 1.2.
+- Follow-ups from R-2/R-3: (a) [done, `db4a8dc`, ADR-019 amendment] `run.yaml` writes site roots as `${NAME}` tokens
+  (`environment.path_tokens`); `engine/driver.json` `argv`, the engine logs and raw `placement/numa_maps-*` stay
+  byte-exact in the results root and are scrubbed on the way into git (Lucian: "Scrub them"; `bench publish`,
+  `87ec981`; cluster check V-PUB-1 / R-22); (b) [done, `db4a8dc`] campaign
+  directory names must match the key pattern: `--protocol-from PATH` files under the campaign key, `--campaign-id` is
+  checked (it could also escape the root); (c) a SIGTERM during the idle baseline leaves the hidden recording directory
+  behind (never a result); (d) `window_shared_interval` will fire on nearly every real run while `shared_fraction`
+  already carries the number: keep as a warning or make it data only (Lucian); (e) `index.csv` cannot name skipped
+  checks (a column means a schema bump); (f) tests that failed once under full-suite load and never on rerun: one
+  unidentified (R-2), `test_rapl.py::test_monitor_thread_end_to_end_writes_power_csv` (R-1 integration, edits landing
+  mid-run), `test_store.py::test_a_failing_ready_hook_kills_the_driver_and_keeps_the_run` (2026-12-01; passed 11 reruns;
+  hypothesis, not verified: since contract 1.1 the driver may exit on end of file before SIGKILL lands, so
+  `driver_signal` is not `SIGKILL`); (g) `ruff format --check` lists 5 files at HEAD (style only; `ruff check` is clean).
+- F8 (vLLM frontend on the worker cores), Lucian 2026-12-01: "Go with the runbook step for F8". No core is reserved
+  now (`reserve_cores_per_socket` stays 0 for every engine); VALIDATION's runbook step decides with cluster data.
+- Calibration: `roofline_gbps`/`ref_ghz` stay null (`calibration_missing`). Candidate for the Xeon Max node profile:
+  552 GB/s HBM and 262 GB/s DDR read per socket (prior art, `docs/hardware.md` §8, not re-measured on the pinned stack);
+  decide with WP-6.x whether a node profile may fill them, labelled.
+- Results-format additions to put to Lucian with Q-10 (applied by R-4 as additions marked pending Q-10, F9): `process.csv.gz`;
+  `summary.power.sockets`/`notes`; §7.8 additive placement fields and raw files `placement/numa_maps-*.txt.gz`,
+  `placement/numastat-*.txt`; new warning codes from WP-4.2/4.3 (`process_unavailable`, `numa_maps_*`, `process_vanished`,
+  `numastat_*`, `placement_*`, `topology_unavailable`, `topology_not_provable`, `rank_attribution_unverified`).
+  From WP-4.1: `perf/windows.json`, `perf/mem-load.raw.txt.gz`, empty `request_index` for load/idle rows (§7.6 says
+  `int`), idle files `perf-<group>.csv.gz`; `summary.perf` extra keys (`reason`, `command_prefix`, `events`, `sessions`).
+
+## Blockers
+
+- The CRESCO8 cluster is down. Nothing here is cluster-validated.
+- Long-prompt benchmark: RULER by default (Q-02).
+- Tokenizers (computed from ungated mirrors, manager re-hashed two): 8B and 70B `tokenizer.json` are byte-identical
+  (`79e3e522…`); 1B differs (`6b9e4e7f…`, merges serialised as pairs) → two manifests per stream.
+
+## Local environment notes
+
+- `scripts/setup-venv.sh` creates `.venv` (Python 3.14.2 locally); `.venv/bin/python -m pytest -q` → 1291 passed, 6 skipped on 2026-12-01 (Linux-only affinity test, 5 need `shellcheck`; TinyLlama.c driver tests need `BENCH_TINYLLAMA_REPO=<local clone>`, else they skip).
+- `slurm/benchmark.sbatch` and `scripts/_common.sh` were removed by WP-6.2 (INVENTORY); the Slurm entry points are
+  `slurm/run-cell.sbatch`, `run-campaign.sbatch` and `submit-campaign.sh`.
+- Local machine: macOS arm64. Engine runs here prove function only (brief §6.2, §12).

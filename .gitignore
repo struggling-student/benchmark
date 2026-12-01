@@ -5,13 +5,14 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 build/
+drivers/**/build/
 dist/
 .pytest_cache/
 .ruff_cache/
 
 # Local cluster configuration and credentials
 configs/cluster/*.env
-!configs/cluster/sapienza.example.env
+!configs/cluster/*.example.env
 .env
 .env.*
 !.env.example
@@ -27,9 +28,10 @@ huggingface-cache/
 *.gguf
 *.sif
 
-# Benchmark products (retain only the empty-directory marker)
-results/*
-!results/.gitkeep
+# Local benchmark products (rule 4): runs on a laptop go to results/_local/ and are not committed.
+# Cluster results are written outside the checkout; a reviewed campaign is then copied into results/<campaign>/
+# and committed (brief §7, ADR-019, docs/running.md §5).
+results/_local/
 
 # Local scratch: extracted paper text, PDFs, and other working material
 tmp/

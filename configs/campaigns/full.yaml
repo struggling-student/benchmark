@@ -1,0 +1,101 @@
+# Full campaign (OPEN_QUESTIONS.md Q-08; phase0/workloads-capacity-cost.md §5): core union everything, with the reduced
+# 70B set. 1B and 8B: every non-optional shape of the six suites on four placements (648 cells each; 130944x128 `xl` is
+# optional and not included). 70B: FP32 on ddr-2s only, Q8 class on ddr-1s, ddr-2s and hbm-2s; decode 128x128 and 128x512,
+# prefill-sweep 128-8192 (4 points), depth 2048 and 8192, shapes 1024x1024 (9 shapes). Estimate: 1404 cells listed, 9 skip: capacity, 1395 to run, about 207.6 h of node time with R=6 (phase0 §5 with its 126-cell 70B set: 234.5 h at R=6) (±35%).
+schema_version: "1.0"
+kind: campaign
+key: full
+tier: full
+protocol:                    # brief §4.2, ADR-013, ADR-016
+  warmup_requests: 1         # W
+  measured_requests: 6       # R: 2 mem, 2 compute, 2 without perf
+  prewarm_seconds: 30
+  perf_interval_ms: 200
+  perf_cycle: [mem, compute, none]
+  cv_threshold: 0.05
+  # placement_threshold: null   # share on the requested tier below which placement_match fails
+  #   (brief §4.6, ADR-038). Left unset until a value is sourced from cluster data (R-09, Lucian's
+  #   decision); unset = placement_match and the vLLM variant check are skipped with a warning.
+matrix:
+  # 1B, every non-optional shape of every suite, 4 placements
+  - engines: [llamacpp, tinyllama, vllm-hbm]
+    models: [llama-3.2-1b]
+    checkpoints: [fp32, q8]
+    placements: [hbm-1s, hbm-2s]
+    suites:
+      - {suite: smoke}
+      - {suite: prefill-sweep}
+      - {suite: decode}
+      - {suite: depth}
+      - {suite: shapes}
+      - {suite: long-prompt}
+  # 1B on DDR
+  - engines: [llamacpp, tinyllama, vllm]
+    models: [llama-3.2-1b]
+    checkpoints: [fp32, q8]
+    placements: [ddr-1s, ddr-2s]
+    suites:
+      - {suite: smoke}
+      - {suite: prefill-sweep}
+      - {suite: decode}
+      - {suite: depth}
+      - {suite: shapes}
+      - {suite: long-prompt}
+  # 8B, every non-optional shape of every suite (a superset of core)
+  - engines: [llamacpp, tinyllama, vllm-hbm]
+    models: [llama-3.1-8b]
+    checkpoints: [fp32, q8]
+    placements: [hbm-1s, hbm-2s]
+    suites:
+      - {suite: smoke}
+      - {suite: prefill-sweep}
+      - {suite: decode}
+      - {suite: depth}
+      - {suite: shapes}
+      - {suite: long-prompt}
+  # 8B on DDR
+  - engines: [llamacpp, tinyllama, vllm]
+    models: [llama-3.1-8b]
+    checkpoints: [fp32, q8]
+    placements: [ddr-1s, ddr-2s]
+    suites:
+      - {suite: smoke}
+      - {suite: prefill-sweep}
+      - {suite: decode}
+      - {suite: depth}
+      - {suite: shapes}
+      - {suite: long-prompt}
+  # 70B reduced set (Q-08): FP32 on ddr-2s only (no 70B cell fits an HBM placement; ddr-1s FP32 is not run)
+  - engines: [llamacpp, tinyllama, vllm]
+    models: [llama-3.1-70b]
+    checkpoints: [fp32]
+    placements: [ddr-2s]
+    suites:
+      - {suite: decode, shapes: [128x128, 128x512]}
+      - {suite: prefill-sweep, shapes: [128x1, 512x1, 2048x1, 8192x1]}
+      - {suite: depth, shapes: [2048x128, 8192x128]}
+      - {suite: shapes, shapes: [1024x1024]}
+  # 70B Q8 class on DDR
+  - engines: [llamacpp, tinyllama, vllm]
+    models: [llama-3.1-70b]
+    checkpoints: [q8]
+    placements: [ddr-1s, ddr-2s]
+    suites:
+      - {suite: decode, shapes: [128x128, 128x512]}
+      - {suite: prefill-sweep, shapes: [128x1, 512x1, 2048x1, 8192x1]}
+      - {suite: depth, shapes: [2048x128, 8192x128]}
+      - {suite: shapes, shapes: [1024x1024]}
+  # 70B Q8 class on hbm-2s where it fits; TinyLlama.c Q8 does not (skip: capacity, ADR-017); hbm-1s is omitted: nothing fits
+  - engines: [llamacpp, tinyllama, vllm-hbm]
+    models: [llama-3.1-70b]
+    checkpoints: [q8]
+    placements: [hbm-2s]
+    suites:
+      - {suite: decode, shapes: [128x128, 128x512]}
+      - {suite: prefill-sweep, shapes: [128x1, 512x1, 2048x1, 8192x1]}
+      - {suite: depth, shapes: [2048x128, 8192x128]}
+      - {suite: shapes, shapes: [1024x1024]}
+notes: >-
+  vLLM runs as the patched vllm-hbm variant on HBM placements and as stock vllm on DDR (VALIDATION R-09). The 70B Q8
+  hbm-2s TinyLlama.c cells are listed on purpose: they are recorded as skip: capacity (141.6 GiB over 112 GiB, ADR-017).
+  70B with all suites is about 500 h and is not proposed (Q-08).

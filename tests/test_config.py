@@ -1,299 +1,379 @@
+"""Config schema 1.0 (bench.config)."""
+
 from __future__ import annotations
 
+import re
+import shutil
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+import yaml
 
-from llm_bench.config import (
-    ConfigurationError,
-    load_composed_experiment,
-    load_execution_profile,
-    load_experiment,
-    load_model_manifest,
-    load_workload,
-    resolve_experiment,
-)
+from bench import config as c
 
 ROOT = Path(__file__).parents[1]
 
 
-def test_shipped_manifests_compose_complete_f16_matrix() -> None:
-    models = [load_model_manifest(path) for path in (ROOT / "configs/models").glob("*.yaml")]
-    workloads = [load_workload(path) for path in (ROOT / "configs/workloads").glob("*.yaml")]
-    profiles = [
-        load_execution_profile(path) for path in (ROOT / "configs/profiles").glob("*.yaml")
+def _copy_configs(tmp_path: Path) -> Path:
+    shutil.copytree(
+        ROOT / "configs", tmp_path / "configs", ignore=shutil.ignore_patterns("cluster")
+    )
+    return tmp_path
+
+
+def _edit(path: Path, change) -> None:
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    change(data)
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+
+@pytest.mark.parametrize("kind", sorted(c.KIND_DIRS))
+def test_every_shipped_config_loads(kind: str) -> None:
+    keys = c.config_keys(kind)
+    assert keys, f"no {kind} configs shipped"
+    for key in keys:
+        loaded = c.load_config(kind, key)
+        assert loaded.key == key
+        # Loading by path gives the same object.
+        assert c.load_config(None, c.config_path(kind, key)) == loaded
+
+
+def test_shipped_keys_are_the_brief_tree() -> None:
+    assert c.config_keys("model") == ["llama-3.1-70b", "llama-3.1-8b", "llama-3.2-1b"]
+    assert c.config_keys("engine") == ["fake", "llamacpp", "tinyllama", "vllm", "vllm-hbm"]
+    assert c.config_keys("workload") == [
+        "decode",
+        "depth",
+        "long-prompt",
+        "prefill-sweep",
+        "shapes",
+        "smoke",
     ]
+    assert c.config_keys("placement") == ["ddr-1s", "ddr-2s", "hbm-1s", "hbm-2s"]
+    assert c.config_keys("campaign") == ["core", "full", "pilot"]
 
-    resolved = [
-        resolve_experiment(
-            model,
-            workload,
-            profile,
-            provider="native",
-            variant="f16",
-            artifact_root="/opt/llm-bench-artifacts",
-        )
-        for model in models
-        for workload in workloads
-        for profile in profiles
+
+@pytest.mark.parametrize(
+    ("kind", "key", "change", "path"),
+    [
+        ("model", "llama-3.2-1b", lambda d: d.update(hf_revision="x"), "hf_revision"),
+        (
+            "model",
+            "llama-3.2-1b",
+            lambda d: d["architecture"]["layers"].update(note="x"),
+            "architecture.layers.note",
+        ),
+        (
+            "model",
+            "llama-3.1-8b",
+            lambda d: d["checkpoints"]["q8"]["vllm"].update(weight_formt="x"),
+            "checkpoints.q8.vllm.weight_formt",
+        ),
+        ("engine", "llamacpp", lambda d: d["pin"].update(branch="master"), "pin.branch"),
+        (
+            "engine",
+            "vllm",
+            lambda d: d["settings"]["kv_dtype"].update(bf16="bf16"),
+            "settings.kv_dtype.bf16",
+        ),
+        ("workload", "smoke", lambda d: d["shapes"][1].update(depth=0), "shapes[1].depth"),
+        ("placement", "hbm-1s", lambda d: d.update(nodes=[2]), "nodes"),
+        ("campaign", "pilot", lambda d: d["protocol"].update(repeats=5), "protocol.repeats"),
+        (
+            "campaign",
+            "pilot",
+            lambda d: d["matrix"][0]["suites"][0].update(shape=["32x8"]),
+            "matrix[0].suites[0].shape",
+        ),
+    ],
+)
+def test_unknown_field_is_rejected_with_its_path(tmp_path: Path, kind, key, change, path) -> None:
+    root = _copy_configs(tmp_path)
+    _edit(c.config_path(kind, key, root), change)
+    with pytest.raises(c.ConfigError) as info:
+        c.load_config(kind, key, root)
+    assert info.value.path == path
+    assert "unknown field" in str(info.value)
+
+
+def test_header_rules(tmp_path: Path) -> None:
+    root = _copy_configs(tmp_path)
+    path = c.config_path("placement", "hbm-2s", root)
+    _edit(path, lambda d: d.update(schema_version=1.0))
+    with pytest.raises(c.ConfigError, match='must be the string "1.0"'):
+        c.load_placement("hbm-2s", root)
+    _edit(path, lambda d: d.update(schema_version="1.0", kind="engine"))
+    with pytest.raises(c.ConfigError, match="kind"):
+        c.load_placement("hbm-2s", root)
+    _edit(path, lambda d: d.update(kind="placement", key="hbm-two"))
+    with pytest.raises(c.ConfigError, match="file name stem"):
+        c.load_placement("hbm-2s", root)
+
+
+def test_context_cap_is_computed_never_written(tmp_path: Path) -> None:
+    assert c.context_cap(32, 8) == 128
+    assert c.context_cap(128, 1) == 256
+    assert c.context_cap(127, 1) == 128
+    assert c.context_cap(32768, 128) == 32896
+    assert c.context_cap(130944, 128) == 131072
+    depth = c.load_workload("depth")
+    assert [s.context_cap for s in depth.shapes] == [2176, 8320, 32896]
+    assert [s.depth for s in depth.shapes] == [2048, 8192, 32768]
+    assert c.load_workload("decode").shapes[0].depth is None
+
+    root = _copy_configs(tmp_path)
+    _edit(
+        c.config_path("workload", "smoke", root), lambda d: d["shapes"][0].update(context_cap=128)
+    )
+    with pytest.raises(c.ConfigError, match="computed") as info:
+        c.load_workload("smoke", root)
+    assert info.value.path == "shapes[0].context_cap"
+
+
+def test_suite_shapes_match_adr_015() -> None:
+    def labels(key: str) -> list[str]:
+        return [s.label for s in c.load_workload(key).shapes]
+
+    assert labels("smoke") == ["32x8", "128x16"]
+    assert labels("prefill-sweep") == [
+        f"{n}x1" for n in (128, 512, 1024, 2048, 4096, 8192, 16384, 32768)
     ]
+    assert labels("decode") == ["128x128", "128x512", "128x2048"]
+    assert labels("depth") == ["2048x128", "8192x128", "32768x128"]
+    shapes_in_order = "1024x1024 1024x8192 8192x1024 1500x13 1020x129 2048x128 128x2048 5000x500"
+    assert labels("shapes") == shapes_in_order.split()
+    long_prompt = c.load_workload("long-prompt")
+    assert [s.label for s in long_prompt.select()] == ["16384x128", "32768x128", "65536x128"]
+    assert long_prompt.shape("130944x128").optional
+    shapes = c.load_workload("shapes")
+    for shape in shapes.shapes:
+        if shape.label in ("2048x128", "128x2048", "5000x500"):
+            assert "not verified" in shape.source
 
-    assert (len(models), len(workloads), len(profiles)) == (2, 10, 13)
-    assert len(resolved) == len(models) * len(workloads) * len(profiles)
-    assert {item.backend for item in resolved} == {"vllm", "llamacpp"}
-    assert {item.benchmark_type for item in resolved} == {"offline"}
-    assert {item.max_model_len for item in resolved} == {131072}
-    assert all(item.tokenizer == item.model_id for item in resolved)
+
+def test_workload_manifest_names_a_stream() -> None:
+    smoke = c.load_workload("smoke")
+    assert smoke.manifest == c.ManifestRef(stream="natural-v1")
+    long_prompt = c.load_workload("long-prompt")
+    assert long_prompt.manifest.stream == "long-prompt-v1"
+    # WP-2.3 built long-prompt-v1: no "not built" warning.
+    assert not any("long-prompt-v1" in w and "not built" in w for w in long_prompt.warnings)
 
 
-def test_literature_matched_workloads_preserve_reported_token_shapes() -> None:
-    expected = {
-        "fixed_32_32": (32, 32),
-        "fixed_128_32": (128, 32),
-        "fixed_256_32": (256, 32),
-        "fixed_512_32": (512, 32),
-        "fixed_1024_32": (1024, 32),
-        "fixed_128_128": (128, 128),
-        "fixed_512_8": (512, 8),
-        "fixed_512_128": (512, 128),
-        "fixed_1024_128": (1024, 128),
-        "fixed_30000_10000": (30000, 10000),
+def test_workload_manifest_is_strict(tmp_path: Path) -> None:
+    root = tmp_path
+    (root / "configs" / "workloads").mkdir(parents=True)
+    base = (
+        'schema_version: "1.0"\nkind: workload\nkey: tiny\ndescription: "t"\n{manifest}\n'
+        "shapes:\n  - {{id: 8x8, input_tokens: 8, output_tokens: 8, tag: balanced, source: s}}\n"
+    )
+    target = root / "configs" / "workloads" / "tiny.yaml"
+    for manifest in ("manifest: {path: null, sha256: null}", "manifest: {stream: x, extra: 1}"):
+        target.write_text(base.format(manifest=manifest), encoding="utf-8")
+        with pytest.raises(c.ConfigError):
+            c.load_workload("tiny", root)
+    target.write_text(base.format(manifest="manifest: {stream: null}"), encoding="utf-8")
+    suite = c.load_workload("tiny", root)
+    assert suite.manifest.stream is None
+    assert any("stream is null" in warning for warning in suite.warnings)
+    target.write_text(base.format(manifest="manifest: {stream: unbuilt}"), encoding="utf-8")
+    assert any("not built" in w for w in c.load_workload("tiny", root).warnings)
+
+
+def test_model_facts_and_revisions() -> None:
+    small = c.load_model("llama-3.2-1b")
+    assert small.revision is None
+    assert any("revision is null" in w for w in small.warnings)
+    assert small.fact("tied_embeddings") is True
+    assert small.fact("head_dim") == 64
+    assert all(fact.source for fact in small.architecture.values())
+
+    big = c.load_model("llama-3.1-70b")
+    assert big.revision == "d50656ee28e2c2906d317cbbb6fcb55eb4055a84"
+    assert big.warnings == ()
+    assert big.fact("layers") == 80
+    assert big.architecture["head_dim"].source.startswith("derived")
+
+    vllm_q8 = c.load_model("llama-3.1-8b").artifact("q8", "vllm")
+    assert vllm_q8.weight_format == "int8-w8a8-per-channel"
+    assert vllm_q8.base_revision == "unstated"
+    assert vllm_q8.source_revision == "024e24cbe4153670f747383ea3265d0fb197c727"
+    tl_q8 = c.load_model("llama-3.1-8b").artifact("q8", "tinyllama")
+    assert (tl_q8.weight_format, tl_q8.group_size, tl_q8.scale_dtype) == ("q8_0", 32, "f16")
+
+
+def test_artifact_from_another_repo_needs_base_revision(tmp_path: Path) -> None:
+    root = _copy_configs(tmp_path)
+    _edit(
+        c.config_path("model", "llama-3.1-8b", root),
+        lambda d: d["checkpoints"]["q8"]["vllm"].pop("base_revision"),
+    )
+    with pytest.raises(c.ConfigError) as info:
+        c.load_model("llama-3.1-8b", root)
+    assert info.value.path == "checkpoints.q8.vllm.base_revision"
+
+
+def test_engine_rules(tmp_path: Path) -> None:
+    hbm = c.load_engine("vllm-hbm")
+    assert (hbm.variant, hbm.patched, hbm.patches) == (
+        "hbm-patched",
+        True,
+        ("patches/vllm-cpu-worker-hbm.patch",),
+    )
+    stock = c.load_engine("vllm")
+    assert (stock.variant, stock.patched) == ("stock", False)
+    assert stock.kv_dtype("fp32") == "f32" and stock.kv_dtype("q8") == "bf16"
+    assert c.load_engine("llamacpp").kv_dtype("q8") == "f16"
+    assert c.load_engine("tinyllama").kv_dtype("q8") == "f32"
+    assert c.load_engine("llamacpp").settings["flash_attention"] == "on"
+
+    root = _copy_configs(tmp_path)
+    cases = [
+        ("vllm", lambda d: d["settings"].update(prefix_caching=True), "settings.prefix_caching"),
+        ("vllm", lambda d: d["env"].update(OMP_PROC_BIND="close"), "env.OMP_PROC_BIND"),
+        ("llamacpp", lambda d: d["env"].update(HF_TOKEN="x"), "env.HF_TOKEN"),
+        (
+            "llamacpp",
+            lambda d: d["settings"]["kv_dtype"].update(fp32="f16"),
+            "settings.kv_dtype.fp32",
+        ),
+        ("tinyllama", lambda d: d["settings"]["kv_dtype"].update(q8="f16"), "settings.kv_dtype.q8"),
+        ("vllm-hbm", lambda d: d.update(variant="stock"), "variant"),
+        ("vllm", lambda d: d.update(patched=True), "patches"),
+        ("llamacpp", lambda d: d["pin"].update(commit="b12864"), "pin.commit"),
+        ("llamacpp", lambda d: d["settings"].pop("load_mode"), "settings.load_mode"),
+    ]
+    for key, change, path in cases:
+        original = c.config_path("engine", key, root).read_text(encoding="utf-8")
+        _edit(c.config_path("engine", key, root), change)
+        with pytest.raises(c.ConfigError) as info:
+            c.load_engine(key, root)
+        assert info.value.path == path, (key, path, str(info.value))
+        c.config_path("engine", key, root).write_text(original, encoding="utf-8")
+
+
+def test_unknown_engine_setting_is_kept_and_warned(tmp_path: Path) -> None:
+    root = _copy_configs(tmp_path)
+    _edit(
+        c.config_path("engine", "tinyllama", root),
+        lambda d: d["settings"].update(attention="tiled"),
+    )
+    engine = c.load_engine("tinyllama", root)
+    assert engine.settings["attention"] == "tiled"
+    assert any("settings.attention" in w for w in engine.warnings)
+
+
+def test_placements_have_no_node_ids() -> None:
+    for key in c.config_keys("placement"):
+        placement = c.load_placement(key)
+        tier, sockets = key.split("-")
+        assert (placement.tier, f"{placement.sockets}s") == (tier, sockets)
+        assert placement.socket == (0 if placement.sockets == 1 else None)
+    text = "".join(p.read_text() for p in (ROOT / "configs/placements").glob("*.yaml"))
+    assert not re.search(r"node", re.sub(r"#.*", "", text))
+
+
+def test_two_socket_placement_rejects_socket(tmp_path: Path) -> None:
+    root = _copy_configs(tmp_path)
+    _edit(c.config_path("placement", "ddr-2s", root), lambda d: d.update(socket=1))
+    with pytest.raises(c.ConfigError) as info:
+        c.load_placement("ddr-2s", root)
+    assert info.value.path == "socket"
+
+
+def test_pilot_campaign_expands_to_24_cells() -> None:
+    campaign = c.load_campaign("pilot")
+    assert campaign.protocol == c.Protocol()
+    assert [campaign.protocol.perf_group(k) for k in range(7)] == [
+        None, "mem", "compute", "none", "mem", "compute", "none"
+    ]  # fmt: skip
+    cells = c.expand_campaign(campaign)
+    assert len(cells) == 24
+    assert len({cell.cell_id for cell in cells}) == 24
+    assert sum(cell.model == "llama-3.2-1b" for cell in cells) == 12
+    assert {cell.engine for cell in cells if cell.placement == "hbm-1s"} == {
+        "llamacpp",
+        "tinyllama",
+        "vllm-hbm",
+    }
+    assert {cell.engine for cell in cells if cell.placement == "ddr-1s"} == {
+        "llamacpp",
+        "tinyllama",
+        "vllm",
     }
 
-    actual = {}
-    for path in (ROOT / "configs/workloads").glob("*.yaml"):
-        workload = load_workload(path)
-        actual[workload.workload_key] = (workload.input_length, workload.output_length)
 
-    assert actual == expected
-
-
-def test_literature_results_document_covers_every_shipped_workload() -> None:
-    documentation = (ROOT / "docs/06_LITERATURE_RESULTS.md").read_text(encoding="utf-8")
-
-    for path in (ROOT / "configs/workloads").glob("*.yaml"):
-        workload = load_workload(path)
-        assert f"`{workload.workload_key}`" in documentation
+def test_campaign_rejects_unknown_shape_and_duplicates(tmp_path: Path) -> None:
+    root = _copy_configs(tmp_path)
+    path = c.config_path("campaign", "pilot", root)
+    _edit(path, lambda d: d["matrix"][1]["suites"][0].update(shapes=["128x129"]))
+    with pytest.raises(c.ConfigError, match="no shape"):
+        c.expand_campaign(c.load_campaign("pilot", root), root)
+    _edit(path, lambda d: d["matrix"][1]["suites"][0].update(shapes=["128x128"]))
+    _edit(path, lambda d: d["matrix"].append(d["matrix"][0]))
+    with pytest.raises(c.ConfigError, match="listed twice"):
+        c.expand_campaign(c.load_campaign("pilot", root), root)
 
 
-def test_cpu_isa_and_hbm_mode_are_part_of_resolved_profile() -> None:
-    config = load_composed_experiment(
-        ROOT / "configs/models/llama32_1b.yaml",
-        ROOT / "configs/workloads/fixed_128_32.yaml",
-        ROOT / "configs/profiles/llamacpp_cpu_amx_hbm_cache.yaml",
-        provider="native",
-        variant="f16",
-        artifact_root="/models",
+def test_cell_id_and_run_id_format() -> None:
+    cell = c.Cell(
+        engine="vllm-hbm",
+        model="llama-3.1-8b",
+        checkpoint="q8",
+        placement="hbm-2s",
+        suite="prefill-sweep",
+        shape_id="2048x1",
+        input_tokens=2048,
+        output_tokens=1,
     )
-
-    assert config.hardware_type == "cpu"
-    assert config.cpu_isa_target == "amx"
-    assert "amx_int8" in config.cpu_features_required
-    assert config.memory_type == "hbm2e+ddr5"
-    assert config.memory_mode == "cache"
-
-
-def test_vllm_cpu_amx_profile_resolves_bf16_runtime_controls() -> None:
-    config = load_composed_experiment(
-        ROOT / "configs/models/llama32_1b.yaml",
-        ROOT / "configs/workloads/fixed_32_32.yaml",
-        ROOT / "configs/profiles/vllm_cpu_amx_hbm_cache.yaml",
-        provider="native",
-        variant="bf16",
-        artifact_root="/models",
-    )
-
-    assert config.backend == "vllm"
-    assert config.hardware_type == "cpu"
-    assert config.dtype == "bfloat16"
-    assert config.cpu_isa_target == "amx"
-    assert config.tensor_parallel_size == 2
-    assert config.vllm_cpu_kvcache_space_gib == 8
-    assert config.vllm_cpu_omp_threads_bind == "auto"
-    assert config.vllm_cpu_num_reserved_cpu == 1
+    assert cell.cell_id == "vllm-hbm_llama-3.1-8b_q8_hbm-2s_prefill-sweep-2048x1"
+    assert cell.context_cap == 2176
+    assert cell.amx_expected == {"prefill": True, "decode": False}
+    started = datetime(2026, 12, 1, 9, 5, 7, tzinfo=timezone(timedelta(hours=1)))
+    run_id = cell.run_id(started)
+    assert run_id == "vllm-hbm_llama-3.1-8b_q8_hbm-2s_prefill-sweep-2048x1_20261201T080507Z"
+    parts = c.parse_run_id(run_id)
+    names = ("engine", "model", "checkpoint", "placement", "suite")
+    expected = ["vllm-hbm", "llama-3.1-8b", "q8", "hbm-2s", "prefill-sweep"]
+    assert [parts[name] for name in names] == expected
+    assert (parts["input"], parts["output"], parts["suffix"]) == (2048, 1, None)
+    assert parts["started"] == started
+    assert c.parse_run_id(run_id + "-2")["suffix"] == 2
+    for bad in (run_id + "-1", run_id.replace("Z", ""), run_id.replace("_q8_", "_q4_")):
+        with pytest.raises(ValueError):
+            c.parse_run_id(bad)
+    with pytest.raises(ValueError, match="timezone"):
+        cell.run_id(datetime(2026, 12, 1))
+    with pytest.raises(ValueError):
+        c.Cell("vllm_hbm", "m", "q8", "p", "s", "x", 1, 1)
+    fp32 = c.Cell("llamacpp", "llama-3.2-1b", "fp32", "ddr-1s", "smoke", "32x8", 32, 8)
+    assert fp32.amx_expected == {"prefill": False, "decode": False}
 
 
-@pytest.mark.parametrize("isa", ["amx", "avx512"])
-def test_vllm_cpu_flat_profile_binds_a_single_memory_tier(isa: str) -> None:
-    config = load_composed_experiment(
-        ROOT / "configs/models/llama32_1b.yaml",
-        ROOT / "configs/workloads/fixed_32_32.yaml",
-        ROOT / f"configs/profiles/vllm_cpu_{isa}_hbm_flat.yaml",
-        provider="native",
-        variant="bf16",
-        artifact_root="/models",
-    )
-
-    assert config.backend == "vllm"
-    assert config.hardware_type == "cpu"
-    assert config.cpu_isa_target == isa
-    assert config.memory_mode == "flat"
-    assert config.memory_type == "hbm2e"
-    assert config.memory_binding == "hbm"
+# --- R-2 (F2): the campaign protocol's optional placement_threshold ---
 
 
-def test_vllm_gpu_profile_still_rejects_memory_binding(tmp_path: Path) -> None:
-    original = (ROOT / "configs/profiles/vllm_gpu.yaml").read_text(encoding="utf-8")
-    profile = tmp_path / "gpu.yaml"
-    profile.write_text(
-        original.replace("memory_binding: null", "memory_binding: hbm"), encoding="utf-8"
-    )
-
-    with pytest.raises(ConfigurationError, match="GPU profiles cannot contain CPU memory"):
-        load_execution_profile(profile)
+def test_shipped_campaigns_leave_placement_threshold_unset() -> None:
+    for key in c.config_keys("campaign"):
+        protocol = c.load_campaign(key).protocol
+        assert protocol.placement_threshold is None
+        assert protocol.to_dict()["placement_threshold"] is None
 
 
-def test_vllm_profile_still_rejects_llamacpp_controls(tmp_path: Path) -> None:
-    original = (
-        ROOT / "configs/profiles/vllm_cpu_amx_hbm_flat.yaml"
-    ).read_text(encoding="utf-8")
-    profile = tmp_path / "vllm-threads.yaml"
-    profile.write_text(
-        original.replace("thread_count: null", "thread_count: 112"), encoding="utf-8"
-    )
-
-    with pytest.raises(ConfigurationError, match="llama.cpp execution controls"):
-        load_execution_profile(profile)
+@pytest.mark.parametrize("value", [0.9, 1, None])
+def test_placement_threshold_accepts_a_share_or_null(tmp_path: Path, value) -> None:
+    root = _copy_configs(tmp_path)
+    path = c.config_path("campaign", "pilot", root)
+    _edit(path, lambda d: d["protocol"].update(placement_threshold=value))
+    protocol = c.load_campaign("pilot", root).protocol
+    assert protocol.placement_threshold == value
 
 
-def test_flat_single_tier_profile_requires_memory_binding(tmp_path: Path) -> None:
-    original = (
-        ROOT / "configs/profiles/llamacpp_cpu_amx_hbm_flat.yaml"
-    ).read_text(encoding="utf-8")
-    profile = tmp_path / "flat.yaml"
-    profile.write_text(
-        original.replace("memory_binding: hbm", "memory_binding: null"),
-        encoding="utf-8",
-    )
-
-    with pytest.raises(ConfigurationError, match="requires an explicit memory_binding"):
-        load_execution_profile(profile)
-
-
-def test_flat_profile_can_select_discovered_ddr_tier(tmp_path: Path) -> None:
-    original = (
-        ROOT / "configs/profiles/llamacpp_cpu_avx512_hbm_flat.yaml"
-    ).read_text(encoding="utf-8")
-    profile = tmp_path / "flat-ddr.yaml"
-    profile.write_text(
-        original.replace("memory_binding: hbm", "memory_binding: ddr").replace(
-            "memory_type: hbm2e", "memory_type: ddr5"
-        ),
-        encoding="utf-8",
-    )
-
-    loaded = load_execution_profile(profile)
-
-    assert loaded.memory_mode == "flat"
-    assert loaded.memory_type == "ddr5"
-    assert loaded.memory_binding == "ddr"
-
-
-def test_quantized_variants_are_llamacpp_only() -> None:
-    model = load_model_manifest(ROOT / "configs/models/llama32_1b.yaml")
-    workload = load_workload(ROOT / "configs/workloads/fixed_128_32.yaml")
-    llama = load_execution_profile(ROOT / "configs/profiles/llamacpp_cpu.yaml")
-    vllm = load_execution_profile(ROOT / "configs/profiles/vllm_gpu.yaml")
-
-    config = resolve_experiment(
-        model,
-        workload,
-        llama,
-        provider="docker",
-        variant="q4_k_m",
-        artifact_root="/models",
-    )
-    assert config.quantization == "Q4_K_M"
-    assert config.artifact_path == "/models/llama32_1b/llama32-1b-instruct-q4_k_m.gguf"
-
-    with pytest.raises(ConfigurationError, match="does not support backend"):
-        resolve_experiment(model, workload, vllm, provider="native", variant="q4_k_m")
-
-
-def test_legacy_monolithic_experiment_is_rejected(tmp_path: Path) -> None:
-    legacy = tmp_path / "experiment.yaml"
-    legacy.write_text("backend: vllm\nmodel_id: model\n", encoding="utf-8")
-
-    with pytest.raises(ConfigurationError, match="legacy monolithic"):
-        load_experiment(legacy)
-
-
-def test_unknown_workload_field_is_rejected(tmp_path: Path) -> None:
-    workload = tmp_path / "workload.yaml"
-    workload.write_text(
-        """
-schema_version: "2.0"
-workload_key: smoke
-benchmark_type: smoke
-seed: 1
-number_of_prompts: 1
-input_length: 8
-output_length: 4
-repetitions: 1
-warmup_runs: 0
-telemetry_interval_ms: 1000
-temperature: 0.0
-top_p: 1.0
-ignore_eos: true
-request_rate: null
-maximum_concurrency: 1
-reqeust_rate: 2
-""".lstrip(),
-        encoding="utf-8",
-    )
-
-    with pytest.raises(ConfigurationError, match="reqeust_rate"):
-        load_workload(workload)
-
-
-def test_serving_workload_requires_rate(tmp_path: Path) -> None:
-    workload = tmp_path / "serving.yaml"
-    workload.write_text(
-        """
-schema_version: "2.0"
-workload_key: serving_fixture
-benchmark_type: serving
-seed: 42
-number_of_prompts: 2
-input_length: 32
-output_length: 16
-temperature: 0.0
-top_p: 1.0
-ignore_eos: true
-request_rate: null
-maximum_concurrency: 1
-repetitions: 1
-warmup_runs: 0
-telemetry_interval_ms: 1000
-""".lstrip(),
-        encoding="utf-8",
-    )
-
-    with pytest.raises(ConfigurationError, match="request_rate"):
-        load_workload(workload)
-
-
-def test_profile_rejects_cpu_gpu_offload(tmp_path: Path) -> None:
-    original = (ROOT / "configs/profiles/llamacpp_cpu.yaml").read_text(encoding="utf-8")
-    profile = tmp_path / "profile.yaml"
-    profile.write_text(original.replace("gpu_layers: 0", "gpu_layers: 4"), encoding="utf-8")
-
-    with pytest.raises(ConfigurationError, match="CPU llama.cpp"):
-        load_execution_profile(profile)
-
-
-def test_model_context_must_fit_workload(tmp_path: Path) -> None:
-    original = (ROOT / "configs/models/llama32_1b.yaml").read_text(encoding="utf-8")
-    model_path = tmp_path / "model.yaml"
-    model_path.write_text(
-        original.replace("max_model_len: 131072", "max_model_len: 100"), encoding="utf-8"
-    )
-
-    with pytest.raises(ConfigurationError, match=r"input_length \+ output_length"):
-        load_composed_experiment(
-            model_path,
-            ROOT / "configs/workloads/fixed_128_32.yaml",
-            ROOT / "configs/profiles/vllm_gpu.yaml",
-            provider="native",
-            variant="f16",
-        )
+@pytest.mark.parametrize("value", [0, -0.1, 1.5, True, "0.9", float("nan")])
+def test_placement_threshold_outside_0_1_is_refused(tmp_path: Path, value) -> None:
+    root = _copy_configs(tmp_path)
+    path = c.config_path("campaign", "pilot", root)
+    _edit(path, lambda d: d["protocol"].update(placement_threshold=value))
+    with pytest.raises(c.ConfigError, match="placement_threshold"):
+        c.load_campaign("pilot", root)

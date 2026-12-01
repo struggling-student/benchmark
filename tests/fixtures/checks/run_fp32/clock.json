@@ -1,0 +1,12 @@
+{
+  "schema_version": "1.0",
+  "clock": "CLOCK_MONOTONIC",
+  "start": {
+    "realtime_ns": 1796074325268506000,
+    "monotonic_ns": 374205549384833
+  },
+  "end": {
+    "realtime_ns": 1796074325294556000,
+    "monotonic_ns": 374205575434958
+  }
+}

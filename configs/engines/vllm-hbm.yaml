@@ -1,0 +1,36 @@
+# vLLM CPU backend, patched so each rank's memory comes from the HBM node(s) given by topology discovery
+# (brief §6.3, ADR-007). Always labelled patched; never presented as stock.
+schema_version: "1.0"
+kind: engine
+key: vllm-hbm
+family: vllm
+variant: hbm-patched
+patched: true
+patches:
+  - patches/vllm-cpu-worker-hbm.patch        # WP-3.4; applied by bind-mounting a patched cpu_worker.py (ADR-007)
+pin:
+  repo: https://github.com/vllm-project/vllm
+  ref: v0.34.0
+  commit: 62d4bc3c7e33b1b6c906e233e6af2d3506c482ca
+  image: docker.io/vllm/vllm-openai-cpu:v0.34.0-x86_64
+  image_digest: sha256:b14c3a46a4b08852b32528643e070d57f3731cccb0fa33ef86d4f3b3f8ac36c4
+  source: "ADR-002"
+driver:
+  source: drivers/vllm_driver.py
+  programs: {fp32: vllm_driver.py, q8: vllm_driver.py}
+settings:
+  kv_dtype: {fp32: f32, q8: bf16}
+  prefill_batch: null
+  thread_policy: all-cores
+  mode: in-process
+  dtype: {fp32: float32, q8: auto}
+  prefix_caching: false
+  max_num_seqs: 1
+  kv_cache_bytes: null                       # null = sized per cell by the adapter (ADR-028)
+  tensor_parallel: one-rank-per-socket
+env:
+  VLLM_ENABLE_V1_MULTIPROCESSING: "1"
+notes: >-
+  BENCH_VLLM_MEMORY_NODES is computed per cell from the resolved placement by the adapter (ADR-007), so it is not
+  set here. The patch and its mount are bench.engines.vllm_patch (WP-3.4, ADR-035); the driver verifies with
+  --expect-module-sha256 that Python imports the patched file. A dry run shows where the file will be mounted.

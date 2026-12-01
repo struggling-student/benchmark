@@ -1,0 +1,7 @@
+Name:	VLLM::Worker_0
+State:	S (sleeping)
+Pid:	2001
+PPid:	2000
+Cpus_allowed:	ff
+Cpus_allowed_list:	0-3
+Mems_allowed_list:	0-3

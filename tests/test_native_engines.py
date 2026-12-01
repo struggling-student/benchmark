@@ -1,0 +1,511 @@
+"""The llama.cpp and TinyLlama.c adapters (WP-3.6): dry-run command dumps against golden files for
+every placement x topology fixture x engine x checkpoint, settings variations, the no-node-literal
+scan and one lifecycle through stub `numactl` and driver programs. Nothing here runs an engine or a
+compiler.
+
+Golden files: `tests/fixtures/engines/<engine>/<fixture>.txt`. They change only when the command
+line changes on purpose; regenerate and review the diff with
+
+    BENCH_UPDATE_GOLDEN=1 .venv/bin/python -m pytest tests/test_native_engines.py -q
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from bench import artifacts as a
+from bench import config as c
+from bench.engines import llamacpp, tinyllama
+from bench.engines.base import CellPlan, EngineError, RunPaths
+from bench.placement import PlacementError, resolve
+from bench.topology import Topology, discover, format_cpulist
+
+ROOT = Path(__file__).parent
+TOPOLOGIES = ROOT / "fixtures" / "topology"
+GOLDEN = ROOT / "fixtures" / "engines"
+TRACE = ROOT / "fixtures" / "trace" / "valid"
+SRC = ROOT.parent / "src" / "bench"
+UPDATE = bool(os.environ.get("BENCH_UPDATE_GOLDEN"))
+SHA = "ab" * 32
+STARTED = datetime(2026, 11, 30, 12, 0, 0, tzinfo=timezone.utc)
+FIXTURES = [
+    "quadrant-flat",
+    "quadrant-flat-interleaved",
+    "quadrant-flat-smt",
+    "snc4-flat",
+    "cache",
+    "laptop",
+]
+PLACEMENTS = ["hbm-1s", "hbm-2s", "ddr-1s", "ddr-2s"]
+ENGINES = {"llamacpp": llamacpp.ENGINE, "tinyllama": tinyllama.ENGINE}
+
+
+@pytest.fixture(autouse=True)
+def empty_stores(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Dry runs must not depend on what is built or prepared on this machine."""
+    monkeypatch.setenv("BENCH_BUILD_ROOT", str(tmp_path / "builds"))
+    monkeypatch.setenv("BENCH_MODEL_ROOT", str(tmp_path / "models"))
+
+
+def _plan(
+    engine_key: str, checkpoint: str, placement_key: str, config: c.EngineConfig | None = None
+):
+    engine = config or c.load_engine(engine_key)
+    model = c.load_model("llama-3.2-1b")
+    suite = c.load_workload("smoke")
+    shape = suite.shape("32x8")
+    cell = c.Cell(engine_key, model.key, checkpoint, placement_key, suite.key, shape.id, 32, 8)
+    return CellPlan(
+        cell=cell,
+        run_id=cell.run_id(STARTED),
+        engine=engine,
+        model=model,
+        shape=shape,
+        protocol=c.Protocol(),
+        manifest_sha256=SHA,
+    )
+
+
+def _resolve(placement_key: str, topology: Topology, ranks: str = "single"):
+    """As the harness does (`bench.cli._placement`): `ranks` is the adapter's `rank_mode`."""
+    config = c.load_placement(placement_key)
+    resolved = resolve(
+        config.tier, config.sockets, config.socket or 0, topology=topology, ranks=ranks
+    )
+    return dataclasses.replace(resolved, treatment=placement_key)
+
+
+def _with_settings(config: c.EngineConfig, **settings: Any) -> c.EngineConfig:
+    return dataclasses.replace(config, settings={**config.settings, **settings})
+
+
+def dump(engine_key: str, fixture: str) -> str:
+    topology = discover(TOPOLOGIES / fixture)
+    engine = ENGINES[engine_key](c.load_engine(engine_key))
+    lines = [
+        f"# {engine_key}, topology fixture {fixture}: dry-run dumps (tests/test_native_engines.py)"
+    ]
+    for placement_key in PLACEMENTS:
+        for checkpoint in c.CHECKPOINT_CLASSES:
+            lines.append(f"## {placement_key} {checkpoint}")
+            try:
+                placement = _resolve(placement_key, topology, engine.rank_mode)
+            except PlacementError as exc:
+                lines.append(f"refused: {exc.reason}")
+                continue
+            plan = _plan(engine_key, checkpoint, placement_key)
+            command = engine.dry_run(plan, placement)
+            lines.append(f"placement: {json.dumps(placement.to_dict(), sort_keys=True)}")
+            lines.append(f"wrapper: {' '.join(engine.placement_wrapper(plan, placement))}")
+            lines.append(f"amx_expected: {json.dumps(engine.amx_expected(plan), sort_keys=True)}")
+            for note in getattr(engine, "placement_notes", lambda _: [])(placement):
+                lines.append(f"note: {note}")
+            lines.append(f"command: {command.render()}")
+    return "\n".join(lines) + "\n"
+
+
+@pytest.mark.parametrize("fixture", FIXTURES)
+@pytest.mark.parametrize("engine_key", sorted(ENGINES))
+def test_dry_run_dumps_match_the_golden_files(engine_key: str, fixture: str) -> None:
+    actual = dump(engine_key, fixture)
+    path = GOLDEN / engine_key / f"{fixture}.txt"
+    if UPDATE:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(actual, encoding="utf-8")
+    assert path.is_file(), f"{path} missing: BENCH_UPDATE_GOLDEN=1 regenerates the golden files"
+    assert actual == path.read_text(encoding="utf-8")
+
+
+def test_golden_files_cover_every_fixture_and_nothing_else() -> None:
+    for engine_key in ENGINES:
+        on_disk = sorted(p.stem for p in (GOLDEN / engine_key).glob("*.txt"))
+        assert on_disk == sorted(FIXTURES)
+
+
+def test_hbm_is_refused_cleanly_on_a_node_without_hbm() -> None:
+    text = dump("llamacpp", "cache")
+    assert "## hbm-1s fp32\nrefused: no_hbm_nodes" in text
+    assert "## ddr-1s fp32\nplacement:" in text
+    assert "numactl" in text
+
+
+# --------------------------------------------------------------------------------------------------
+# What the command contains
+
+
+def _command(
+    engine_key: str, checkpoint="fp32", placement_key="ddr-1s", fixture="quadrant-flat", config=None
+):
+    topology = discover(TOPOLOGIES / fixture)
+    engine_config = config or c.load_engine(engine_key)
+    engine = ENGINES[engine_key](engine_config)
+    plan = _plan(engine_key, checkpoint, placement_key, engine_config)
+    return engine, plan, engine.dry_run(plan, _resolve(placement_key, topology, engine.rank_mode))
+
+
+def _option(argv: tuple[str, ...], name: str) -> str:
+    return argv[argv.index(name) + 1]
+
+
+def test_llamacpp_command_follows_adr_011_and_adr_009() -> None:
+    _, _, command = _command("llamacpp", "fp32", "hbm-1s")
+    argv = command.argv
+    assert argv[:3] == ("numactl", "--physcpubind=0-3", "--membind=2")
+    assert argv[3] == "<build:llamacpp/llamacpp_driver>"
+    assert _option(argv, "--threads") == "4"  # threads = cores used
+    assert _option(argv, "--load-mode") == "none"
+    assert _option(argv, "--flash-attn") == "on"
+    assert (_option(argv, "--cache-type-k"), _option(argv, "--cache-type-v")) == ("f32", "f32")
+    assert _option(argv, "--repack") == "1"
+    assert "--numa" not in argv and "--prefill-batch" not in argv and "--prefill-ubatch" not in argv
+    assert command.env == {}  # GGML_OPENMP=OFF: no OMP_* variables
+    _, _, q8 = _command("llamacpp", "q8", "hbm-1s")
+    assert (_option(q8.argv, "--cache-type-k"), _option(q8.argv, "--cache-type-v")) == (
+        "f16",
+        "f16",
+    )
+
+
+def test_llamacpp_two_sockets_interleave_and_the_snc4_node_set_comes_from_the_topology() -> None:
+    _, _, quadrant = _command("llamacpp", placement_key="hbm-2s")
+    assert quadrant.argv[1:3] == ("--physcpubind=0-7", "--interleave=2,3")
+    assert _option(quadrant.argv, "--threads") == "8"
+    _, _, snc4 = _command("llamacpp", placement_key="hbm-1s", fixture="snc4-flat")
+    assert snc4.argv[2].startswith("--interleave=") and "," in snc4.argv[2]
+
+
+def test_llamacpp_smt_node_uses_one_thread_per_physical_core() -> None:
+    topology = discover(TOPOLOGIES / "quadrant-flat-smt")
+    placement = _resolve("ddr-1s", topology)
+    _, _, command = _command("llamacpp", fixture="quadrant-flat-smt")
+    cpus = placement.ranks[0].cpus
+    assert command.argv[1] == f"--physcpubind={format_cpulist(list(cpus))}"
+    assert int(_option(command.argv, "--threads")) == len(cpus)
+
+
+def test_llamacpp_optional_settings_are_passed_and_recorded() -> None:
+    config = _with_settings(
+        c.load_engine("llamacpp"),
+        prefill_batch=256,
+        prefill_ubatch=64,
+        flash_attention="off",
+        repack=False,
+        thread_policy="all-cores-but-one",
+    )
+    engine, plan, command = _command("llamacpp", "q8", config=config)
+    assert _option(command.argv, "--prefill-batch") == "256"
+    assert _option(command.argv, "--prefill-ubatch") == "64"
+    assert _option(command.argv, "--flash-attn") == "off"
+    assert _option(command.argv, "--repack") == "0"
+    assert _option(command.argv, "--threads") == "3"
+    assert engine.amx_expected(plan) == {"prefill": False, "decode": False}  # no repack, no AMX
+
+
+def test_amx_expected_per_phase_adr_012() -> None:
+    for key in ENGINES:
+        engine = ENGINES[key](c.load_engine(key))
+        assert engine.amx_expected(_plan(key, "fp32", "ddr-1s")) == {
+            "prefill": False,
+            "decode": False,
+        }
+        assert engine.amx_expected(_plan(key, "q8", "ddr-1s")) == {
+            "prefill": True,
+            "decode": False,
+        }
+
+
+def test_tinyllama_environment_and_wrapper() -> None:
+    _, _, command = _command("tinyllama", "q8", "hbm-1s")
+    assert command.argv[:2] == ("numactl", "--physcpubind=0-3")  # CPU set only, no memory policy
+    assert not any(arg.startswith(("--membind", "--interleave")) for arg in command.argv)
+    assert command.argv[2] == "<build:tinyllama/tinyllama_driver_q8>"
+    assert command.env == {
+        "LLAMA_KERNELS": "auto",
+        "LLAMA_PLACEMENT": "hbm-only",
+        "LLAMA_PLACEMENT_STRICT": "1",
+        "LLAMA_SOCKETS": "1",
+    }
+    assert "LLAMA_BENCH_PREWARM_SECONDS" not in command.env  # the driver prewarms (ADR-013, C10)
+    _, _, ddr = _command("tinyllama", "fp32", "ddr-2s")
+    assert ddr.env["LLAMA_PLACEMENT"] == "ddr" and ddr.env["LLAMA_SOCKETS"] == "2"
+    assert ddr.argv[2] == "<build:tinyllama/tinyllama_driver_fp32>"
+
+
+@pytest.mark.parametrize("fixture", ["quadrant-flat", "quadrant-flat-interleaved", "snc4-flat"])
+def test_tinyllama_threads_are_per_socket(fixture: str) -> None:
+    """F1: at the pin LLAMA_THREADS is the team size of each socket (TL-config:92), so a 2-socket
+    cell gets the CPUs of ONE socket; the numactl CPU set stays the union of both sockets."""
+    topology = discover(TOPOLOGIES / fixture)
+    for key in ("ddr-2s", "hbm-2s"):
+        placement = _resolve(key, topology, tinyllama.ENGINE.rank_mode)
+        assert len(placement.ranks) == 2
+        per_socket = {len(rank.cpus) for rank in placement.ranks}
+        assert len(per_socket) == 1
+        _, _, command = _command("tinyllama", "q8", key, fixture=fixture)
+        assert int(_option(command.argv, "--threads")) == per_socket.pop()
+        union = sorted(cpu for rank in placement.ranks for cpu in rank.cpus)
+        assert command.argv[1] == f"--physcpubind={format_cpulist(union)}"
+        assert command.env["LLAMA_SOCKETS"] == "2"
+    for key in ("ddr-1s", "hbm-1s"):  # one socket: unchanged, the socket's CPUs
+        placement = _resolve(key, topology, tinyllama.ENGINE.rank_mode)
+        _, _, command = _command("tinyllama", "fp32", key, fixture=fixture)
+        assert int(_option(command.argv, "--threads")) == len(placement.ranks[0].cpus)
+
+
+def test_tinyllama_refuses_unequal_sockets_and_a_collapsed_two_socket_placement() -> None:
+    topology = discover(TOPOLOGIES / "quadrant-flat")
+    engine = tinyllama.ENGINE(c.load_engine("tinyllama"))
+    plan = _plan("tinyllama", "fp32", "ddr-2s")
+    placement = _resolve("ddr-2s", topology, "per-socket")
+    first, second = placement.ranks
+    unequal = dataclasses.replace(
+        placement, ranks=(first, dataclasses.replace(second, cpus=second.cpus[:-1]))
+    )
+    with pytest.raises(EngineError, match="unequal CPU counts"):
+        engine.dry_run(plan, unequal)
+    with pytest.raises(EngineError, match="one rank per socket"):
+        engine.dry_run(plan, placement.union())
+
+
+def test_llamacpp_threads_stay_the_cpus_of_both_sockets() -> None:
+    """llama.cpp runs one ggml threadpool over the process's allowed CPUs (ADR-036): its 2-socket
+    thread count is the union, unlike TinyLlama.c's per-socket teams."""
+    topology = discover(TOPOLOGIES / "quadrant-flat")
+    for key in ("ddr-2s", "hbm-2s"):
+        placement = _resolve(key, topology, llamacpp.ENGINE.rank_mode)
+        _, _, command = _command("llamacpp", "q8", key)
+        assert (
+            int(_option(command.argv, "--threads"))
+            == len(placement.ranks[0].cpus)
+            == len(placement.union().ranks[0].cpus)
+        )
+
+
+def test_tinyllama_settings_variations() -> None:
+    config = _with_settings(
+        c.load_engine("tinyllama"), prefill_batch=128, kernels="avx512", placement_strict=False
+    )
+    engine, plan, ddr = _command("tinyllama", "q8", "ddr-1s", config=config)
+    assert ddr.env["LLAMA_PREFILL_BATCH"] == "128"
+    assert _option(ddr.argv, "--prefill-batch") == "128"
+    assert ddr.env["LLAMA_KERNELS"] == "avx512" and ddr.env["LLAMA_PLACEMENT_STRICT"] == "0"
+    assert engine.amx_expected(plan) == {"prefill": False, "decode": False}
+    assert any(
+        "not enforced" in note
+        for note in engine.placement_notes(
+            _resolve("ddr-1s", discover(TOPOLOGIES / "quadrant-flat"))
+        )
+    )
+    with pytest.raises(EngineError, match="requires placement_strict"):
+        _command("tinyllama", "q8", "hbm-1s", config=config)
+
+
+def test_tinyllama_snc4_is_flagged_as_not_verified() -> None:
+    engine, _, _ = _command("tinyllama", "fp32", "hbm-1s", fixture="snc4-flat")
+    notes = engine.placement_notes(_resolve("hbm-1s", discover(TOPOLOGIES / "snc4-flat")))
+    assert any("not verified" in note for note in notes)
+    quiet = engine.placement_notes(_resolve("hbm-1s", discover(TOPOLOGIES / "quadrant-flat")))
+    assert quiet == []
+
+
+def test_tinyllama_refuses_a_config_env_that_shadows_a_derived_variable() -> None:
+    config = dataclasses.replace(c.load_engine("tinyllama"), env={"LLAMA_SOCKETS": "1"})
+    with pytest.raises(EngineError, match="LLAMA_SOCKETS"):
+        tinyllama.ENGINE(config)
+    extra = dataclasses.replace(c.load_engine("tinyllama"), env={"LLAMA_PROFILE": "1"})
+    _, _, command = _command("tinyllama", config=extra)
+    assert command.env["LLAMA_PROFILE"] == "1"  # other variables pass through, recorded
+
+
+def test_adapters_refuse_the_wrong_family() -> None:
+    with pytest.raises(EngineError, match="family"):
+        llamacpp.ENGINE(c.load_engine("tinyllama"))
+    with pytest.raises(EngineError, match="family"):
+        tinyllama.ENGINE(c.load_engine("llamacpp"))
+
+
+def test_two_rank_placement_is_collapsed_to_the_union() -> None:
+    topology = discover(TOPOLOGIES / "quadrant-flat")
+    ranks = resolve("hbm", 2, topology=topology)  # per-socket ranks, as vLLM would get
+    assert len(ranks.ranks) == 2
+    engine = llamacpp.ENGINE(c.load_engine("llamacpp"))
+    command = engine.dry_run(_plan("llamacpp", "fp32", "hbm-2s"), ranks)
+    assert command.argv[1:3] == ("--physcpubind=0-7", "--interleave=2,3")
+    assert _option(command.argv, "--threads") == "8"
+
+
+# --------------------------------------------------------------------------------------------------
+# Stores: build and model
+
+
+def _store_build(
+    config: c.EngineConfig, programs: list[str], options: dict | None = None
+) -> Path:
+    directory = a.build_dir(config)
+    (directory / "bin").mkdir(parents=True)
+    entries = {}
+    for name in programs:
+        program = directory / "bin" / name
+        program.write_text(
+            f"#!{sys.executable}\n"
+            "import shutil, sys\n"
+            "out = sys.argv[sys.argv.index('--output-dir') + 1]\n"
+            f"shutil.copytree({str(TRACE)!r}, out, dirs_exist_ok=True)\n",
+            encoding="utf-8",
+        )
+        program.chmod(program.stat().st_mode | stat.S_IXUSR)
+        entries[name] = {"path": f"bin/{name}", "sha256": name_hash(name)}
+    record = {
+        "schema": "bench.build/1",
+        "engine": config.key,
+        "programs": entries,
+        "build": {"commit": config.pin.commit, "compiler": "gcc", "isa": "sapphirerapids"},
+    }
+    if options is not None:
+        record["options"] = options
+    (directory / "build.json").write_text(json.dumps(record), encoding="utf-8")
+    return directory
+
+
+def name_hash(name: str) -> str:
+    return hashlib.sha256(name.encode()).hexdigest()
+
+
+def test_the_program_comes_from_the_build_store_and_describe_carries_the_build() -> None:
+    config = c.load_engine("tinyllama")
+    directory = _store_build(config, ["tinyllama_driver_fp32", "tinyllama_driver_q8"])
+    engine, plan, command = _command("tinyllama", "q8")
+    assert command.argv[2] == str(directory / "bin" / "tinyllama_driver_q8")
+    assert engine.describe()["build"]["compiler"] == "gcc"
+    block = engine.build_block(plan)
+    assert block is not None and block["binary_sha256"] == name_hash("tinyllama_driver_q8")
+    assert "amx_compiled" not in block  # no `options` in the record: nothing to copy
+
+
+@pytest.mark.parametrize("amx", [True, False, None])
+def test_build_block_carries_the_structured_amx_fact(amx: bool | None) -> None:
+    """Review F14: `options.amx_compiled` of build.json reaches run.yaml `engine.build`."""
+    config = c.load_engine("tinyllama")
+    _store_build(config, ["tinyllama_driver_q8"], options={"amx_compiled": amx})
+    engine, plan, _ = _command("tinyllama", "q8")
+    block = engine.build_block(plan)
+    assert block is not None and block["amx_compiled"] is amx
+
+
+def test_without_a_build_describe_has_none_and_a_real_command_raises() -> None:
+    engine, plan, _ = _command("llamacpp")
+    assert engine.describe()["build"] is None
+    assert engine.build_block(plan) is None
+    with pytest.raises(a.ArtifactMissing, match="bench build llamacpp"):
+        engine.command(
+            plan,
+            _resolve("ddr-1s", discover(TOPOLOGIES / "quadrant-flat")),
+            RunPaths.placeholder("x"),
+        )
+
+
+def _store_model(family: str, checkpoint: str, filename: str) -> Path:
+    directory = a.model_dir("llama-3.2-1b", checkpoint, family)
+    directory.mkdir(parents=True)
+    (directory / filename).write_bytes(b"weights")
+    name = "gguf" if family == "llamacpp" else "checkpoint"
+    record = {
+        "schema": "bench.artifact/1",
+        "model": "llama-3.2-1b",
+        "class": checkpoint,
+        "family": family,
+        "files": {name: {"path": filename, "bytes": 7, "sha256": SHA}},
+    }
+    (directory / "artifact.json").write_text(json.dumps(record), encoding="utf-8")
+    return directory / filename
+
+
+@pytest.mark.parametrize(("key", "family_file"), [("llamacpp", "m.gguf"), ("tinyllama", "m.bin")])
+def test_the_model_path_comes_from_the_model_store(key: str, family_file: str) -> None:
+    path = _store_model(key, "fp32", family_file)
+    engine = ENGINES[key](c.load_engine(key))
+    assert engine.model_path(_plan(key, "fp32", "ddr-1s")) == path
+    with pytest.raises(a.ArtifactMissing, match="bench prepare"):
+        engine.model_path(_plan(key, "q8", "ddr-1s"))
+
+
+# --------------------------------------------------------------------------------------------------
+# Lifecycle through stub numactl and driver programs
+
+
+@pytest.mark.parametrize("key", sorted(ENGINES))
+def test_lifecycle_with_a_stub_numactl_and_driver(
+    key: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = c.load_engine(key)
+    name = config.driver.programs["fp32"]
+    _store_build(config, [name])
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    numactl = bin_dir / "numactl"
+    numactl.write_text(
+        "#!/bin/sh\n"
+        'while [ $# -gt 0 ]; do case "$1" in --*) shift;; *) break;; esac; done\n'
+        'exec "$@"\n',
+        encoding="utf-8",
+    )
+    numactl.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    model = _store_model(key, "fp32", "model.bin")
+    manifest = tmp_path / "ids.json"
+    manifest.write_text("{}", encoding="utf-8")
+    engine = ENGINES[key](config)
+    plan = _plan(key, "fp32", "ddr-1s")
+    paths = RunPaths(tmp_path / "run", model, manifest)
+    paths.run_dir.mkdir()
+    placement = _resolve("ddr-1s", discover(TOPOLOGIES / "quadrant-flat"))
+    engine.prepare_cell(plan, paths)
+    command = engine.command(plan, placement, paths)
+    assert command.cwd == paths.run_dir
+    process = engine.launch(command, paths)
+    assert engine.teardown(process) == 0
+    collected = engine.collect(paths, cell=None)
+    assert collected.problems == []
+    assert len(collected.requests) == 7
+
+
+def test_prepare_cell_refuses_a_missing_numactl_or_program(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = llamacpp.ENGINE(c.load_engine("llamacpp"))
+    plan = _plan("llamacpp", "fp32", "ddr-1s")
+    paths = RunPaths(tmp_path / "run", tmp_path / "m.gguf", tmp_path / "ids.json")
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    with pytest.raises(EngineError, match="numactl not found"):
+        engine.prepare_cell(plan, paths)
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/numactl")
+    with pytest.raises(a.ArtifactMissing):  # no build
+        engine.prepare_cell(plan, paths)
+
+
+# --------------------------------------------------------------------------------------------------
+# Rule 3: no node or core literals
+
+
+@pytest.mark.parametrize("module", ["engines/llamacpp.py", "engines/tinyllama.py", "build.py"])
+def test_no_node_or_core_literals_in_source(module: str) -> None:
+    text = (SRC / module).read_text(encoding="utf-8")
+    code = "\n".join(
+        line for line in text.splitlines() if not line.lstrip().startswith(("#", '"""'))
+    )
+    assert not re.findall(r"node[s]?\s*=\s*\[?[0-9]", code)
+    assert not re.findall(r"(?:membind|interleave|physcpubind|cpunodebind)\s*=\s*\S*[0-9]", code)
+    assert not re.findall(r"(?:threads|cores|cpus|sockets)\s*=\s*[0-9]", code)
+    assert not re.findall(r"LLAMA_(?:SOCKETS|THREADS)\"\]?\s*[=:]\s*\"?[0-9]", code)

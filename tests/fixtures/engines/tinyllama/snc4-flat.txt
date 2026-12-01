@@ -1,0 +1,49 @@
+# tinyllama, topology fixture snc4-flat: dry-run dumps (tests/test_native_engines.py)
+## hbm-1s fp32
+placement: {"notes": [], "policy": "interleave", "ranks": [{"cpu_nodes": [0, 1, 2, 3], "cpus": [0, 1, 2, 3, 4, 5, 6, 7], "mem_nodes": [8, 9, 10, 11], "socket": 0}], "sockets": 1, "tier": "hbm", "treatment": "hbm-1s"}
+wrapper: numactl --physcpubind=0-7
+amx_expected: {"decode": false, "prefill": false}
+note: sub-NUMA clustering: TinyLlama.c documents Flat/Quadrant nodes only (TL-config:138); LLAMA_PLACEMENT on SNC4 is not verified
+command: cd '<results>/tinyllama_llama-3.2-1b_fp32_hbm-1s_smoke-32x8_20261130T120000Z' && env LLAMA_KERNELS=auto LLAMA_PLACEMENT=hbm-only LLAMA_PLACEMENT_STRICT=1 LLAMA_SOCKETS=1 numactl --physcpubind=0-7 '<build:tinyllama/tinyllama_driver_fp32>' --run-id tinyllama_llama-3.2-1b_fp32_hbm-1s_smoke-32x8_20261130T120000Z --model '<model-artifact>' --manifest '<manifest>' --manifest-sha256 abababababababababababababababababababababababababababababababab --input-tokens 32 --output-tokens 8 --context-cap 128 --warmup-requests 1 --measured-requests 6 --prewarm-seconds 30 --perf-cycle mem,compute,none --threads 8 --output-dir '<results>/tinyllama_llama-3.2-1b_fp32_hbm-1s_smoke-32x8_20261130T120000Z'
+## hbm-1s q8
+placement: {"notes": [], "policy": "interleave", "ranks": [{"cpu_nodes": [0, 1, 2, 3], "cpus": [0, 1, 2, 3, 4, 5, 6, 7], "mem_nodes": [8, 9, 10, 11], "socket": 0}], "sockets": 1, "tier": "hbm", "treatment": "hbm-1s"}
+wrapper: numactl --physcpubind=0-7
+amx_expected: {"decode": false, "prefill": true}
+note: sub-NUMA clustering: TinyLlama.c documents Flat/Quadrant nodes only (TL-config:138); LLAMA_PLACEMENT on SNC4 is not verified
+command: cd '<results>/tinyllama_llama-3.2-1b_q8_hbm-1s_smoke-32x8_20261130T120000Z' && env LLAMA_KERNELS=auto LLAMA_PLACEMENT=hbm-only LLAMA_PLACEMENT_STRICT=1 LLAMA_SOCKETS=1 numactl --physcpubind=0-7 '<build:tinyllama/tinyllama_driver_q8>' --run-id tinyllama_llama-3.2-1b_q8_hbm-1s_smoke-32x8_20261130T120000Z --model '<model-artifact>' --manifest '<manifest>' --manifest-sha256 abababababababababababababababababababababababababababababababab --input-tokens 32 --output-tokens 8 --context-cap 128 --warmup-requests 1 --measured-requests 6 --prewarm-seconds 30 --perf-cycle mem,compute,none --threads 8 --output-dir '<results>/tinyllama_llama-3.2-1b_q8_hbm-1s_smoke-32x8_20261130T120000Z'
+## hbm-2s fp32
+placement: {"notes": [], "policy": "interleave", "ranks": [{"cpu_nodes": [0, 1, 2, 3], "cpus": [0, 1, 2, 3, 4, 5, 6, 7], "mem_nodes": [8, 9, 10, 11], "socket": 0}, {"cpu_nodes": [4, 5, 6, 7], "cpus": [8, 9, 10, 11, 12, 13, 14, 15], "mem_nodes": [12, 13, 14, 15], "socket": 1}], "sockets": 2, "tier": "hbm", "treatment": "hbm-2s"}
+wrapper: numactl --physcpubind=0-15
+amx_expected: {"decode": false, "prefill": false}
+note: sub-NUMA clustering: TinyLlama.c documents Flat/Quadrant nodes only (TL-config:138); LLAMA_PLACEMENT on SNC4 is not verified
+command: cd '<results>/tinyllama_llama-3.2-1b_fp32_hbm-2s_smoke-32x8_20261130T120000Z' && env LLAMA_KERNELS=auto LLAMA_PLACEMENT=hbm-only LLAMA_PLACEMENT_STRICT=1 LLAMA_SOCKETS=2 numactl --physcpubind=0-15 '<build:tinyllama/tinyllama_driver_fp32>' --run-id tinyllama_llama-3.2-1b_fp32_hbm-2s_smoke-32x8_20261130T120000Z --model '<model-artifact>' --manifest '<manifest>' --manifest-sha256 abababababababababababababababababababababababababababababababab --input-tokens 32 --output-tokens 8 --context-cap 128 --warmup-requests 1 --measured-requests 6 --prewarm-seconds 30 --perf-cycle mem,compute,none --threads 8 --output-dir '<results>/tinyllama_llama-3.2-1b_fp32_hbm-2s_smoke-32x8_20261130T120000Z'
+## hbm-2s q8
+placement: {"notes": [], "policy": "interleave", "ranks": [{"cpu_nodes": [0, 1, 2, 3], "cpus": [0, 1, 2, 3, 4, 5, 6, 7], "mem_nodes": [8, 9, 10, 11], "socket": 0}, {"cpu_nodes": [4, 5, 6, 7], "cpus": [8, 9, 10, 11, 12, 13, 14, 15], "mem_nodes": [12, 13, 14, 15], "socket": 1}], "sockets": 2, "tier": "hbm", "treatment": "hbm-2s"}
+wrapper: numactl --physcpubind=0-15
+amx_expected: {"decode": false, "prefill": true}
+note: sub-NUMA clustering: TinyLlama.c documents Flat/Quadrant nodes only (TL-config:138); LLAMA_PLACEMENT on SNC4 is not verified
+command: cd '<results>/tinyllama_llama-3.2-1b_q8_hbm-2s_smoke-32x8_20261130T120000Z' && env LLAMA_KERNELS=auto LLAMA_PLACEMENT=hbm-only LLAMA_PLACEMENT_STRICT=1 LLAMA_SOCKETS=2 numactl --physcpubind=0-15 '<build:tinyllama/tinyllama_driver_q8>' --run-id tinyllama_llama-3.2-1b_q8_hbm-2s_smoke-32x8_20261130T120000Z --model '<model-artifact>' --manifest '<manifest>' --manifest-sha256 abababababababababababababababababababababababababababababababab --input-tokens 32 --output-tokens 8 --context-cap 128 --warmup-requests 1 --measured-requests 6 --prewarm-seconds 30 --perf-cycle mem,compute,none --threads 8 --output-dir '<results>/tinyllama_llama-3.2-1b_q8_hbm-2s_smoke-32x8_20261130T120000Z'
+## ddr-1s fp32
+placement: {"notes": [], "policy": "interleave", "ranks": [{"cpu_nodes": [0, 1, 2, 3], "cpus": [0, 1, 2, 3, 4, 5, 6, 7], "mem_nodes": [0, 1, 2, 3], "socket": 0}], "sockets": 1, "tier": "ddr", "treatment": "ddr-1s"}
+wrapper: numactl --physcpubind=0-7
+amx_expected: {"decode": false, "prefill": false}
+note: sub-NUMA clustering: TinyLlama.c documents Flat/Quadrant nodes only (TL-config:138); LLAMA_PLACEMENT on SNC4 is not verified
+command: cd '<results>/tinyllama_llama-3.2-1b_fp32_ddr-1s_smoke-32x8_20261130T120000Z' && env LLAMA_KERNELS=auto LLAMA_PLACEMENT=ddr LLAMA_PLACEMENT_STRICT=1 LLAMA_SOCKETS=1 numactl --physcpubind=0-7 '<build:tinyllama/tinyllama_driver_fp32>' --run-id tinyllama_llama-3.2-1b_fp32_ddr-1s_smoke-32x8_20261130T120000Z --model '<model-artifact>' --manifest '<manifest>' --manifest-sha256 abababababababababababababababababababababababababababababababab --input-tokens 32 --output-tokens 8 --context-cap 128 --warmup-requests 1 --measured-requests 6 --prewarm-seconds 30 --perf-cycle mem,compute,none --threads 8 --output-dir '<results>/tinyllama_llama-3.2-1b_fp32_ddr-1s_smoke-32x8_20261130T120000Z'
+## ddr-1s q8
+placement: {"notes": [], "policy": "interleave", "ranks": [{"cpu_nodes": [0, 1, 2, 3], "cpus": [0, 1, 2, 3, 4, 5, 6, 7], "mem_nodes": [0, 1, 2, 3], "socket": 0}], "sockets": 1, "tier": "ddr", "treatment": "ddr-1s"}
+wrapper: numactl --physcpubind=0-7
+amx_expected: {"decode": false, "prefill": true}
+note: sub-NUMA clustering: TinyLlama.c documents Flat/Quadrant nodes only (TL-config:138); LLAMA_PLACEMENT on SNC4 is not verified
+command: cd '<results>/tinyllama_llama-3.2-1b_q8_ddr-1s_smoke-32x8_20261130T120000Z' && env LLAMA_KERNELS=auto LLAMA_PLACEMENT=ddr LLAMA_PLACEMENT_STRICT=1 LLAMA_SOCKETS=1 numactl --physcpubind=0-7 '<build:tinyllama/tinyllama_driver_q8>' --run-id tinyllama_llama-3.2-1b_q8_ddr-1s_smoke-32x8_20261130T120000Z --model '<model-artifact>' --manifest '<manifest>' --manifest-sha256 abababababababababababababababababababababababababababababababab --input-tokens 32 --output-tokens 8 --context-cap 128 --warmup-requests 1 --measured-requests 6 --prewarm-seconds 30 --perf-cycle mem,compute,none --threads 8 --output-dir '<results>/tinyllama_llama-3.2-1b_q8_ddr-1s_smoke-32x8_20261130T120000Z'
+## ddr-2s fp32
+placement: {"notes": [], "policy": "interleave", "ranks": [{"cpu_nodes": [0, 1, 2, 3], "cpus": [0, 1, 2, 3, 4, 5, 6, 7], "mem_nodes": [0, 1, 2, 3], "socket": 0}, {"cpu_nodes": [4, 5, 6, 7], "cpus": [8, 9, 10, 11, 12, 13, 14, 15], "mem_nodes": [4, 5, 6, 7], "socket": 1}], "sockets": 2, "tier": "ddr", "treatment": "ddr-2s"}
+wrapper: numactl --physcpubind=0-15
+amx_expected: {"decode": false, "prefill": false}
+note: sub-NUMA clustering: TinyLlama.c documents Flat/Quadrant nodes only (TL-config:138); LLAMA_PLACEMENT on SNC4 is not verified
+command: cd '<results>/tinyllama_llama-3.2-1b_fp32_ddr-2s_smoke-32x8_20261130T120000Z' && env LLAMA_KERNELS=auto LLAMA_PLACEMENT=ddr LLAMA_PLACEMENT_STRICT=1 LLAMA_SOCKETS=2 numactl --physcpubind=0-15 '<build:tinyllama/tinyllama_driver_fp32>' --run-id tinyllama_llama-3.2-1b_fp32_ddr-2s_smoke-32x8_20261130T120000Z --model '<model-artifact>' --manifest '<manifest>' --manifest-sha256 abababababababababababababababababababababababababababababababab --input-tokens 32 --output-tokens 8 --context-cap 128 --warmup-requests 1 --measured-requests 6 --prewarm-seconds 30 --perf-cycle mem,compute,none --threads 8 --output-dir '<results>/tinyllama_llama-3.2-1b_fp32_ddr-2s_smoke-32x8_20261130T120000Z'
+## ddr-2s q8
+placement: {"notes": [], "policy": "interleave", "ranks": [{"cpu_nodes": [0, 1, 2, 3], "cpus": [0, 1, 2, 3, 4, 5, 6, 7], "mem_nodes": [0, 1, 2, 3], "socket": 0}, {"cpu_nodes": [4, 5, 6, 7], "cpus": [8, 9, 10, 11, 12, 13, 14, 15], "mem_nodes": [4, 5, 6, 7], "socket": 1}], "sockets": 2, "tier": "ddr", "treatment": "ddr-2s"}
+wrapper: numactl --physcpubind=0-15
+amx_expected: {"decode": false, "prefill": true}
+note: sub-NUMA clustering: TinyLlama.c documents Flat/Quadrant nodes only (TL-config:138); LLAMA_PLACEMENT on SNC4 is not verified
+command: cd '<results>/tinyllama_llama-3.2-1b_q8_ddr-2s_smoke-32x8_20261130T120000Z' && env LLAMA_KERNELS=auto LLAMA_PLACEMENT=ddr LLAMA_PLACEMENT_STRICT=1 LLAMA_SOCKETS=2 numactl --physcpubind=0-15 '<build:tinyllama/tinyllama_driver_q8>' --run-id tinyllama_llama-3.2-1b_q8_ddr-2s_smoke-32x8_20261130T120000Z --model '<model-artifact>' --manifest '<manifest>' --manifest-sha256 abababababababababababababababababababababababababababababababab --input-tokens 32 --output-tokens 8 --context-cap 128 --warmup-requests 1 --measured-requests 6 --prewarm-seconds 30 --perf-cycle mem,compute,none --threads 8 --output-dir '<results>/tinyllama_llama-3.2-1b_q8_ddr-2s_smoke-32x8_20261130T120000Z'

@@ -1,0 +1,13 @@
+# Realistic long inputs, performance only (brief §5.3, ADR-015). Dataset: RULER single-needle NIAH (Q-02, ADR-025);
+# manifests built by tools/long_prompt (WP-2.3). Each length is its own prompt, not a prefix of the others.
+schema_version: "1.0"
+kind: workload
+key: long-prompt
+description: "long prompts of 16k, 32k and 64k tokens, 128 output tokens"
+# Context cap of every shape = ceil128(input_tokens + output_tokens); computed, never written (ADR-015).
+manifest: {stream: long-prompt-v1}   # per-length prompts (ADR-025): see docs/workloads.md, Long-prompt
+shapes:
+  - {id: 16384x128, input_tokens: 16384, output_tokens: 128, tag: long-prompt, source: "brief §5.3; ADR-015"}
+  - {id: 32768x128, input_tokens: 32768, output_tokens: 128, tag: long-prompt, source: "brief §5.3; ADR-015"}
+  - {id: 65536x128, input_tokens: 65536, output_tokens: 128, tag: long-prompt, source: "brief §5.3; ADR-015"}
+  - {id: 130944x128, input_tokens: 130944, output_tokens: 128, tag: long-prompt, optional: true, source: "ADR-015 optional xl shape: cap = max_position_embeddings 131072"}

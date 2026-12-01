@@ -1,0 +1,8 @@
+# Placement treatment (brief §2.4). Resolved against the discovered topology by bench.placement (WP-1.3);
+# no NUMA node ids here.
+schema_version: "1.0"
+kind: placement
+key: hbm-1s
+tier: hbm
+sockets: 1
+socket: 0                 # socket ordinal in topology order, not a NUMA node id

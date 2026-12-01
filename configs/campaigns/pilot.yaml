@@ -1,0 +1,42 @@
+# Pilot campaign (OPEN_QUESTIONS.md Q-08; phase0/workloads-capacity-cost.md §5): 24 cells, estimated 0.61 h (2206 s)
+# of node time by `bench plan pilot` (an estimate, ±35%, from prior-art rates with R=6; phase0 §5 gave 0.6 h).
+schema_version: "1.0"
+kind: campaign
+key: pilot
+tier: pilot
+protocol:                    # brief §4.2, ADR-013, ADR-016
+  warmup_requests: 1         # W
+  measured_requests: 6       # R: 2 mem, 2 compute, 2 without perf
+  prewarm_seconds: 30
+  perf_interval_ms: 200
+  perf_cycle: [mem, compute, none]
+  cv_threshold: 0.05
+  # placement_threshold: null   # share on the requested tier below which placement_match fails
+  #   (brief §4.6, ADR-038). Left unset until a value is sourced from cluster data (R-09, Lucian's
+  #   decision); unset = placement_match and the vLLM variant check are skipped with a warning.
+matrix:
+  # 1B x {FP32, Q8 class} x 3 engines x hbm-1s x smoke (2 shapes) = 12 cells
+  - engines: [llamacpp, tinyllama, vllm-hbm]
+    models: [llama-3.2-1b]
+    checkpoints: [fp32, q8]
+    placements: [hbm-1s]
+    suites:
+      - {suite: smoke}
+  # 8B Q8 class x 3 engines x {hbm-1s, ddr-1s} x {128x128, 2048x1} = 12 cells
+  - engines: [llamacpp, tinyllama, vllm-hbm]
+    models: [llama-3.1-8b]
+    checkpoints: [q8]
+    placements: [hbm-1s]
+    suites:
+      - {suite: decode, shapes: [128x128]}
+      - {suite: prefill-sweep, shapes: [2048x1]}
+  - engines: [llamacpp, tinyllama, vllm]
+    models: [llama-3.1-8b]
+    checkpoints: [q8]
+    placements: [ddr-1s]
+    suites:
+      - {suite: decode, shapes: [128x128]}
+      - {suite: prefill-sweep, shapes: [2048x1]}
+notes: >-
+  vLLM runs as the patched vllm-hbm variant on HBM placements and as stock vllm on DDR, as in the pilot estimate
+  (phase0/workloads-capacity-cost.md §5). Stock vLLM asked for HBM is checked separately on day one (VALIDATION R-09).

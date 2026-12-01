@@ -1,0 +1,66 @@
+schema_version: '1.0'
+run_id: fake_llama-3.2-1b_fp32_ddr-1s_smoke-32x8_20261130T213205Z
+cell_id: fake_llama-3.2-1b_fp32_ddr-1s_smoke-32x8
+campaign: c
+created_utc: '2026-11-30T21:32:05Z'
+cell:
+  engine: fake
+  model: llama-3.2-1b
+  checkpoint: fp32
+  placement: ddr-1s
+  suite: smoke
+  shape_id: 32x8
+  input_tokens: 32
+  output_tokens: 8
+  context_cap: 128
+protocol:
+  warmup_requests: 1
+  measured_requests: 3
+  prewarm_seconds: 0.0
+  perf_interval_ms: 200
+  perf_cycle:
+  - none
+  cv_threshold: 0.05
+amx_expected:
+  prefill: false
+  decode: false
+workload:
+  suite: smoke
+  shape_id: 32x8
+  tag: balanced
+  source: "brief \xA75.2"
+  input_tokens: 32
+  output_tokens: 8
+  context_cap: 128
+  depth: null
+  manifest:
+    path: engine/synthetic-manifest.json
+    file_sha256: b797a81269915728e1b7c7dc8e37b44d990ddd9732c911678c9b710fbf8bd2c8
+    prompt_sha256: 5e55265a463090e919c46ff56956ff3b053a36bd6bb6e3e7819e8be46a63d081
+    synthetic: true
+engine:
+  key: fake
+  family: fake
+  variant: stock
+  patched: false
+placement:
+  key: ddr-1s
+  tier: ddr
+  sockets: 1
+  resolved:
+    treatment: null
+    tier: ddr
+    sockets: 1
+    policy: membind
+    ranks:
+    - socket: 0
+      cpus:
+      - 0
+      - 1
+      - 2
+      - 3
+      cpu_nodes:
+      - 0
+      mem_nodes:
+      - 0
+    notes: []

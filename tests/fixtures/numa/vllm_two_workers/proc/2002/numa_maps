@@ -1,0 +1,6 @@
+00400000 default file=/usr/bin/python3.10 mapped=50 mapmax=4 N1=50 kernelpagesize_kB=4
+01c3f000 default heap anon=1200 dirty=1200 N1=1200 kernelpagesize_kB=4
+7f2a10000000 default file=/usr/lib/x86_64-linux-gnu/libc.so.6 mapped=400 mapmax=6 N1=400 kernelpagesize_kB=4
+7f2a14000000 default anon=3000 dirty=3000 N1=3000 kernelpagesize_kB=4
+7ffd1a3e0000 default stack anon=12 dirty=12 N1=12 kernelpagesize_kB=4
+7f1000000000 bind:3 anon=1114112 dirty=1114112 N3=1114112 kernelpagesize_kB=4

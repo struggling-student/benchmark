@@ -1,0 +1,20 @@
+processor	: 0
+model name	: Synthetic Laptop CPU
+physical id	: 0
+flags		: fpu sse2 avx avx2 fma
+
+processor	: 1
+model name	: Synthetic Laptop CPU
+physical id	: 0
+flags		: fpu sse2 avx avx2 fma
+
+processor	: 2
+model name	: Synthetic Laptop CPU
+physical id	: 0
+flags		: fpu sse2 avx avx2 fma
+
+processor	: 3
+model name	: Synthetic Laptop CPU
+physical id	: 0
+flags		: fpu sse2 avx avx2 fma
+

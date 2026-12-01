@@ -1,0 +1,77 @@
+{
+  "corpus": {
+    "container": {
+      "decode": "the text column is a Python bytes literal; ast.literal_eval gives the raw ebook file bytes",
+      "kind": "hf-dataset-csv",
+      "path": "books-100.csv",
+      "repo": "stas/gutenberg-100",
+      "revision": "23209fe8d595664bd9c555f8e0305bd16d4ff437",
+      "row_column": "id",
+      "row_value": "18247",
+      "sha256": "2e1646296ca332659c9a3af6bae98d897e71355d87a78127e5334c9f41d24fb3",
+      "size_bytes": 34618890,
+      "text_column": "text"
+    },
+    "ebook": 18247,
+    "filename": "pg18247.txt",
+    "licence_note": "Public domain in the United States per the ebook's own licence footer (Project Gutenberg License, preamble and paragraph 1.C, in the extracted file). The dataset card of stas/gutenberg-100 says apache-2.0. See docs/workloads.md.",
+    "raw_sha256": "4b66d265497037685449e5c134bb7b448bcafcbf20e7fcec2bc93856788141e9",
+    "size_bytes": 1042957,
+    "title": "The Last Man (Mary Wollstonecraft Shelley, 1826)",
+    "url": "https://huggingface.co/datasets/stas/gutenberg-100/resolve/23209fe8d595664bd9c555f8e0305bd16d4ff437/books-100.csv",
+    "warnings": [
+      "Taken from the Hugging Face dataset stas/gutenberg-100 because www.gutenberg.org resolves to 127.0.0.1 on the development machine (Lucian chose Hugging Face, 2026-11-30). Byte identity of the extracted file with gutenberg.org's pg18247.txt is not verified."
+    ]
+  },
+  "schema_version": "1.0",
+  "stream": "natural-v1",
+  "stream_length": 131072,
+  "stream_length_note": "131072 = max_position_embeddings; covers the optional xl shape (input 130944) of long-prompt (ADR-015). Largest input length of the five suites that name this stream: 32768.",
+  "tokenizers": {
+    "llama-3.1-70b": {
+      "bos_id": 128000,
+      "bos_token": "<|begin_of_text|>",
+      "config_sha256": "24e8a6dc2547164b7002e3125f10b415105644fcf02bf9ad8b674c87b1eaaed6",
+      "json_sha256": "79e3e522635f3171300913bb421464a87de6222182a0570b9b2ccba2a964b2b4",
+      "json_size_bytes": 9085657,
+      "mirror_of": "meta-llama/Llama-3.1-70B-Instruct",
+      "official": false,
+      "repo": "NousResearch/Meta-Llama-3.1-70B-Instruct",
+      "revision": "d50656ee28e2c2906d317cbbb6fcb55eb4055a84",
+      "vocab_size": 128256,
+      "warnings": [
+        "ungated mirror (the revision pinned in configs/models/llama-3.1-70b.yaml); byte identity with the gated meta-llama/Llama-3.1-70B-Instruct tokenizer.json not verified"
+      ]
+    },
+    "llama-3.1-8b": {
+      "bos_id": 128000,
+      "bos_token": "<|begin_of_text|>",
+      "config_sha256": "24e8a6dc2547164b7002e3125f10b415105644fcf02bf9ad8b674c87b1eaaed6",
+      "json_sha256": "79e3e522635f3171300913bb421464a87de6222182a0570b9b2ccba2a964b2b4",
+      "json_size_bytes": 9085657,
+      "mirror_of": "meta-llama/Llama-3.1-8B-Instruct",
+      "official": false,
+      "repo": "NousResearch/Meta-Llama-3.1-8B-Instruct",
+      "revision": "d10aef7999a2b5ba950ab3974312feeedbfe0b77",
+      "vocab_size": 128256,
+      "warnings": [
+        "ungated mirror; byte identity with the gated meta-llama/Llama-3.1-8B-Instruct tokenizer.json not verified"
+      ]
+    },
+    "llama-3.2-1b": {
+      "bos_id": 128000,
+      "bos_token": "<|begin_of_text|>",
+      "config_sha256": "9ddd255c19fe319c8d4e891163540382e9fbda99f394674f2a929efc47d57458",
+      "json_sha256": "6b9e4e7fb171f92fd137b777cc2714bf87d11576700a1dcd7a399e7bbe39537b",
+      "json_size_bytes": 17209920,
+      "mirror_of": "meta-llama/Llama-3.2-1B-Instruct",
+      "official": false,
+      "repo": "unsloth/Llama-3.2-1B-Instruct",
+      "revision": "5a8abab4a5d6f164389b1079fb721cfab8d7126c",
+      "vocab_size": 128256,
+      "warnings": [
+        "ungated mirror; byte identity with the gated meta-llama/Llama-3.2-1B-Instruct tokenizer.json not verified"
+      ]
+    }
+  }
+}

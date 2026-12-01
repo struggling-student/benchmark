@@ -1,0 +1,51 @@
+# Core campaign (OPEN_QUESTIONS.md Q-08; phase0/workloads-capacity-cost.md §5): Llama 3.1 8B only, FP32 and Q8 class,
+# three engines, four placements. 288 cells, estimated 44.5 h of node time with R=6 (bench plan core; phase0 §5: 44.4 h). Shapes are the trimmed set of phase0 §5:
+# prefill-sweep {128, 512, 2048, 8192, 32768}x1, decode {128x128, 128x2048}, depth {2048, 8192, 32768}x128,
+# shapes {1024x1024, 8192x1024}. `1024x8192` (22 h of cell time on its own) is optional in core: add the block at the end
+# (+24 cells) to include it. Estimate (±35%), single node, one process per cell, from prior-art rates (bench plan core).
+schema_version: "1.0"
+kind: campaign
+key: core
+tier: core
+protocol:                    # brief §4.2, ADR-013, ADR-016
+  warmup_requests: 1         # W
+  measured_requests: 6       # R: 2 mem, 2 compute, 2 without perf
+  prewarm_seconds: 30
+  perf_interval_ms: 200
+  perf_cycle: [mem, compute, none]
+  cv_threshold: 0.05
+  # placement_threshold: null   # share on the requested tier below which placement_match fails
+  #   (brief §4.6, ADR-038). Left unset until a value is sourced from cluster data (R-09, Lucian's
+  #   decision); unset = placement_match and the vLLM variant check are skipped with a warning.
+matrix:
+  # hbm placements: patched vllm-hbm (ADR-007)
+  - engines: [llamacpp, tinyllama, vllm-hbm]
+    models: [llama-3.1-8b]
+    checkpoints: [fp32, q8]
+    placements: [hbm-1s, hbm-2s]
+    suites: &core_suites
+      - {suite: prefill-sweep, shapes: [128x1, 512x1, 2048x1, 8192x1, 32768x1]}
+      - {suite: decode, shapes: [128x128, 128x2048]}
+      - {suite: depth, shapes: [2048x128, 8192x128, 32768x128]}
+      - {suite: shapes, shapes: [1024x1024, 8192x1024]}
+  # ddr placements: stock vllm
+  - engines: [llamacpp, tinyllama, vllm]
+    models: [llama-3.1-8b]
+    checkpoints: [fp32, q8]
+    placements: [ddr-1s, ddr-2s]
+    suites: *core_suites
+  # Optional (not part of the 288 cells): the most expensive single shape of core.
+  # - engines: [llamacpp, tinyllama, vllm-hbm]
+  #   models: [llama-3.1-8b]
+  #   checkpoints: [fp32, q8]
+  #   placements: [hbm-1s, hbm-2s]
+  #   suites: [{suite: shapes, shapes: [1024x8192]}]
+  # - engines: [llamacpp, tinyllama, vllm]
+  #   models: [llama-3.1-8b]
+  #   checkpoints: [fp32, q8]
+  #   placements: [ddr-1s, ddr-2s]
+  #   suites: [{suite: shapes, shapes: [1024x8192]}]
+notes: >-
+  vLLM runs as the patched vllm-hbm variant on HBM placements and as stock vllm on DDR (pilot convention; stock vLLM on
+  HBM is checked separately on day one, VALIDATION R-09). depth 2048/8192/32768 x128 overlaps the prefill-sweep points
+  of the same length (ADR-014); the planner does not drop them, as in the phase0 totals.

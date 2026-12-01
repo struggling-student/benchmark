@@ -1,0 +1,19 @@
+# Input/output pairs used across the industry (brief §5.2, ADR-015, correction C12).
+# Sources verified 2026-11-30 in docs/refactor/phase0/workloads-capacity-cost.md §3 unless marked "not verified".
+schema_version: "1.0"
+kind: workload
+key: shapes
+description: "industry input/output shapes"
+# Prompt = ids[:input_tokens] of the stream, one BOS at index 0, counted in input_tokens (ADR-015, ADR-023).
+# Context cap of every shape = ceil128(input_tokens + output_tokens); computed, never written (ADR-015).
+manifest: {stream: natural-v1}
+shapes:
+  - {id: 1024x1024, input_tokens: 1024, output_tokens: 1024, tag: balanced, source: "InferenceMAX 1k/1k (verified via secondary sources; 1k read as 1024)"}
+  - {id: 1024x8192, input_tokens: 1024, output_tokens: 8192, tag: decode-heavy, source: "InferenceMAX 1k/8k (verified via secondary sources; 1k read as 1024)"}
+  - {id: 8192x1024, input_tokens: 8192, output_tokens: 1024, tag: prefill-heavy, source: "InferenceMAX 8k/1k (verified via secondary sources)"}
+  - {id: 1500x13, input_tokens: 1500, output_tokens: 13, tag: prefill-heavy, source: "Splitwise coding trace median, arXiv 2311.18677v2 §III-A (verified)"}
+  - {id: 1020x129, input_tokens: 1020, output_tokens: 129, tag: balanced, source: "Splitwise conversation trace median, arXiv 2311.18677v2 §III-A (verified)"}
+  - {id: 2048x128, input_tokens: 2048, output_tokens: 128, tag: prefill-heavy, source: "TensorRT-LLM performance grid, older versions (not verified)"}
+  - {id: 128x2048, input_tokens: 128, output_tokens: 2048, tag: decode-heavy, source: "TensorRT-LLM performance grid, older versions (not verified)"}
+  - {id: 5000x500, input_tokens: 5000, output_tokens: 500, tag: balanced, source: "TensorRT-LLM performance grid, older versions (not verified)"}
+notes: "20000/2000 was dropped (ADR-015)."
