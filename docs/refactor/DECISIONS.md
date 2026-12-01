@@ -290,6 +290,21 @@ the cluster (V-TOPO-1).
 above 20 MB; **no Git LFS** in v1 (the cluster's git-lfs availability is unknown and the budget should keep runs
 small); `results/_local/` git-ignored.
 
+*Amendment (2026-12-01, manager; STATUS follow-ups (a) and (b) after the WP-7.3 review).* Committed campaigns must
+not carry site paths (CLAUDE.md rule 5), but `run.yaml` must stay an exact record. So the harness writes every site
+root in `run.yaml` as a `${NAME}` token and lists the names used in `environment.path_tokens` (`bench.sitepaths`):
+`RUN_DIR`, `RESULTS_ROOT`, `CONTROL_DIR`, `REPO`, `HOME`, every private `BENCH_*` variable whose value is an absolute
+path (by its own name, e.g. `${BENCH_CACHE}`), `HF_HOME`, `HF_HUB_CACHE` and `TMPDIR`; the longest root wins, only
+at path-component boundaries. A reader expands the tokens with its own roots (`bench.sitepaths.expand`); no code of
+the harness reads a path back from `run.yaml`. `campaign.yaml` already records manifests relative to the checkout,
+and uses the same tokens for one outside it. *Not covered, on purpose:* driver-written files
+(`engine/driver.json` `argv`, the engine's own logs) and raw kernel evidence (`placement/numa_maps-*`, which lists
+every mapped file, the model included) are kept byte-exact, because rewriting them would make them evidence of
+something the driver or the kernel did not write; they still hold site paths. Whether a commit step must scrub or
+refuse them before a campaign is committed is Lucian's decision. Campaign directory names must match the config-key
+pattern: `bench run --protocol-from PATH` files the run under the loaded campaign's key, and `--campaign-id` is
+checked, so no argument can place results outside the results root.
+
 ### ADR-020 — Results schema v1 — **accepted by Lucian 2026-11-30 (defaults); the schema text is reviewed by him before Phase 3 merges**
 
 *Decision (proposed).* Brief §7 layout as written, plus `markers.jsonl` and `trace` fields per ADR-003,

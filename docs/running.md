@@ -28,7 +28,7 @@ Other options:
 
 | Option | Meaning |
 | --- | --- |
-| `--protocol-from CAMPAIGN` | take the protocol (W, R, prewarm, perf cycle, CV threshold) from this campaign, and file the run under that campaign's directory |
+| `--protocol-from CAMPAIGN` | take the protocol (W, R, prewarm, perf cycle, CV threshold) from this campaign (a key or a path to its file), and file the run under the directory named by the campaign's key |
 | `--warmup N`, `--measured N`, `--prewarm-seconds S` | override W, R or the prewarm of an ad-hoc run. The defaults are W = 1, R = 6, prewarm 30 s (`bench.config.Protocol`, ADR-013, ADR-016). Refused (exit 2) together with `--protocol-from`: such a run would be filed into the campaign with another protocol, and `bench campaign` would count the cell as done. |
 | `--results-root DIR` | parent of the campaign directory. Default: `results/_local` in the checkout. |
 | `--manifest PATH` | use this token-ID manifest instead of the suite's |
@@ -166,7 +166,7 @@ once, so short cells first lets more cells finish early. Each cell runs the same
 
 | Option | Meaning |
 | --- | --- |
-| `--campaign-id ID` | the campaign id and its directory name under the results root. Default: `NAME`. A dated name such as `2026-12-<cluster>-pilot` is the convention of results-format §2. `adhoc` is refused. |
+| `--campaign-id ID` | the campaign id and its directory name under the results root; it must match `^[a-z0-9][a-z0-9.-]*$` (lowercase, digits, `.`, `-`), else `bench campaign` refuses it. Default: `NAME`. A dated name such as `2026-12-<cluster>-pilot` is the convention of results-format §2. `adhoc` is refused. |
 | `--results-root DIR` | parent of the campaign directory. Default: `results/_local`. |
 | `--dry-run` | for every runnable cell print the placement, the manifest and the exact command, plus the idle-baseline step. Write nothing. |
 | `--list-cells` | print `<cell_id><TAB><estimated seconds>` per runnable cell, shortest first, and nothing else. Skipped cells are not listed. `?` means the estimate is unknown. |

@@ -45,7 +45,7 @@ complete for 1.0, except warning codes (§4.1), which may grow without a version
 
 | Id | Rule | Example |
 | --- | --- | --- |
-| campaign id | directory name chosen when the campaign starts: `<YYYY>-<MM>-<cluster>-<campaign key>` | `2026-12-cresco8-pilot` |
+| campaign id | directory name chosen when the campaign starts: `<YYYY>-<MM>-<cluster>-<campaign key>`; must match the key pattern below, so it is one path component (enforced since 2026-12-01, ADR-019 amendment) | `2026-12-cresco8-pilot` |
 | cell id | `<engine>_<model>_<ckpt>_<placement>_<suite>-<in>x<out>` | `vllm-hbm_llama-3.1-8b_q8_hbm-1s_decode-128x128` |
 | run id | `<cell id>_<UTC start YYYYMMDDTHHMMSSZ>`, plus `-2`, `-3`, … if that id already exists | `vllm-hbm_llama-3.1-8b_q8_hbm-1s_decode-128x128_20261201T080507Z` |
 
@@ -295,7 +295,7 @@ verbatim from `configs/` (`schema_version` "1.0" of the config files).
 | `calibration` | object | factors used for derived bytes, each `{value, source}`: `ddr_cas_bytes` (64, brief §4.5), `hbm_cas_bytes` (32, brief §4.5; re-verified by VALIDATION V-PERF-2), `upi_flit_bytes` (64/9, an unverified assumption, V-PERF-3), `roofline_gbps` per tier per socket (brief §2.4 cites the hw-bench measurements), `ref_ghz` (nominal reference-cycle frequency, from the node); a factor without a source is `null` + warning |
 | `topology` | object | snapshot from `bench.topology` (WP-1.3; fields in `docs/hardware.md`): memory mode (`flat`/`cache`) and clustering (`quadrant`/`snc4`), sockets, NUMA nodes with their CPUs, `MemTotal`, kind (with cores / memory-only), socket pairing and the distance matrix, SMT |
 | `environment` | object | see below |
-| `command` | object | `argv` (list), `env` (object: the variables the adapter set), `cwd` (string): exactly what was launched |
+| `command` | object | `argv` (list), `env` (object: the variables the adapter set), `cwd` (string): exactly what was launched, with site roots written as `${NAME}` tokens (see below; since 2026-12-01, pending Q-10) |
 | `warnings` | list[Warning] | config warnings (e.g. `revision_unresolved`, `unknown_setting`) |
 
 `engine`:
@@ -354,6 +354,17 @@ outside an allowlist: a `BENCH_*` value is recorded only when it changes what th
 and holds no site detail (`BENCH_LOG_LEVEL`, `BENCH_VLLM_MEMORY_NODES`, `BENCH_VLLM_IMAGE_CPU_WORKER`,
 `BENCH_TEST_ALLOWED_CPUS`, `BENCH_FAKE_*`; `bench.store.RUN_DESCRIBING_BENCH_VARIABLES`). Cluster values such as
 `BENCH_SLURM_*`, `BENCH_CONFIG` and `BENCH_CACHE` appear by name only.
+
+Site roots (added 2026-12-01, ADR-019 amendment; pending Lucian's review, Q-10). Every string in `run.yaml` is
+written with its site roots as `${NAME}` tokens (`bench.sitepaths`): `RUN_DIR` (this run's directory),
+`RESULTS_ROOT`, `CONTROL_DIR` (the temporary control-pipe directory), `REPO` (the checkout), `HOME`, each private
+`BENCH_*` variable whose value is an absolute path (e.g. `${BENCH_CACHE}/models/...`), `HF_HOME`, `HF_HUB_CACHE`
+and `TMPDIR`. A root is replaced only at a path-component boundary, the longest root wins, and a root's resolved
+form (symbolic links) is matched too. `environment.path_tokens` (list[string], sorted) names the tokens used; the
+values are never written. A reader expands them with its own roots (`bench.sitepaths.expand`). Site paths can still
+appear in files the harness does not write: `engine/driver.json` (`argv`, as the driver reports it), the engine's
+own logs under `engine/`, and the raw `placement/numa_maps-*` files (every mapped file, the model included); these
+are kept byte-exact.
 
 Keys of `run.yaml` that the tables above do not list (added 2026-12-01; pending Lucian's review, Q-10):
 
