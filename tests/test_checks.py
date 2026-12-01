@@ -443,6 +443,120 @@ def test_amx_unexpected_notes_a_phase_that_was_not_measured(run: Run) -> None:
     assert result_of(outcome, "amx_unexpected") == "pass"
 
 
+# --- amx_build (review F14) -----------------------------------------------------------------------
+
+REPO = Path(__file__).resolve().parents[1]
+# The `isa` sentences of scripts/build-tinyllama.sh and scripts/build-llamacpp.sh, verbatim.
+TL_ISA_AMX = (
+    "x86-64: AVX-512 and AMX (AMX-INT8, AMX-BF16) kernels compiled; "
+    "chosen at run time (LLAMA_KERNELS)"
+)
+TL_ISA_AVX512 = "x86-64: AVX-512 kernels compiled, no AMX; chosen at run time (LLAMA_KERNELS)"
+TL_ISA_SCALAR = "arm64: scalar kernels only (no AVX-512 or AMX code compiled)"
+LC_ISA_AMX = (
+    "x86-64: AMX-INT8 kernels compiled (AMX extra buffer type for Q4_0/Q4_1/Q8_0/K-quants/IQ4_XS); "
+    "CPU backend predefined macros: x86_64, AVX512F, AVX512VNNI, AMX_INT8"
+)
+LC_ISA_AVX512 = (
+    "x86-64: AVX-512 kernels compiled, no AMX kernels; "
+    "CPU backend predefined macros: x86_64, AVX512F"
+)
+LC_ISA_NONE = "aarch64: no AVX-512 or AMX kernels; CPU backend predefined macros: aarch64"
+
+
+def built(run: Run, family: str, build: dict[str, Any] | None, prefill: bool = True) -> None:
+    """A Q8 (or FP32) cell of a native engine with the given `run.yaml` `engine.build`."""
+
+    def mutate(data: dict[str, Any]) -> None:
+        data["amx_expected"] = {"prefill": prefill, "decode": False}
+        data["engine"]["family"] = family
+        data["engine"]["build"] = build
+
+    run.yaml(mutate)
+
+
+def test_amx_build_passes_for_fp32_and_skips_the_fake_engine(run: Run) -> None:
+    outcome = evaluate(run)
+    assert result_of(outcome, "amx_build") == "pass" and outcome.status == "valid"
+    q8(run)  # a fake-engine Q8 cell: there is no build, the run stays valid
+    outcome = evaluate(run)
+    assert result_of(outcome, "amx_build") == "skipped" and outcome.status == "valid"
+    assert "not_applicable" in warning_codes(outcome)
+
+
+@pytest.mark.parametrize(
+    ("family", "build"),
+    [
+        ("tinyllama", {"isa": TL_ISA_AMX, "options": {"amx_compiled": False}}),  # structured wins
+        ("tinyllama", {"isa": TL_ISA_AMX, "amx_compiled": False}),
+        ("tinyllama", {"isa": TL_ISA_AVX512}),
+        ("tinyllama", {"isa": TL_ISA_SCALAR}),
+        ("llamacpp", {"isa": LC_ISA_AVX512}),
+        ("llamacpp", {"isa": LC_ISA_NONE}),
+    ],
+)
+def test_amx_build_fails_a_q8_cell_on_a_build_without_amx(
+    run: Run, family: str, build: dict[str, Any]
+) -> None:
+    built(run, family, build)
+    outcome = evaluate(run)  # no perf at all: amx_prefill is skipped, amx_build still decides
+    assert result_of(outcome, "amx_prefill") == "skipped"
+    assert result_of(outcome, "amx_build") == "fail" and outcome.status == "invalid"
+    assert outcome.checks["amx_build"]["value"]["amx_compiled"] is False
+    assert index_status(outcome) == ("invalid", "amx_build")
+
+
+@pytest.mark.parametrize(
+    ("family", "build"),
+    [
+        ("tinyllama", {"isa": TL_ISA_AVX512, "options": {"amx_compiled": True}}),
+        ("tinyllama", {"isa": TL_ISA_AMX}),
+        ("llamacpp", {"isa": LC_ISA_AMX}),
+    ],
+)
+def test_amx_build_passes_on_an_amx_build(run: Run, family: str, build: dict[str, Any]) -> None:
+    built(run, family, build)
+    outcome = evaluate(run)
+    assert result_of(outcome, "amx_build") == "pass" and outcome.status == "valid"
+
+
+def test_amx_build_is_not_required_where_amx_is_not_expected(run: Run) -> None:
+    built(run, "llamacpp", {"isa": LC_ISA_AVX512}, prefill=False)
+    outcome = evaluate(run)
+    assert result_of(outcome, "amx_build") == "pass" and outcome.status == "valid"
+
+
+@pytest.mark.parametrize(
+    ("family", "build", "code"),
+    [
+        ("vllm", {"isa": None, "compiler": None}, "build_amx_unknown"),  # image: isa null
+        ("llamacpp", {"isa": "something else"}, "build_amx_unknown"),
+        ("tinyllama", None, "build_not_recorded"),
+    ],
+)
+def test_amx_build_is_skipped_with_a_warning_when_the_facts_do_not_say(
+    run: Run, family: str, build: dict[str, Any] | None, code: str
+) -> None:
+    built(run, family, build)
+    outcome = evaluate(run)
+    assert result_of(outcome, "amx_build") == "skipped" and outcome.status == "valid"
+    assert any(w["code"] == code and "checks.amx_build" in w["fields"] for w in outcome.warnings)
+
+
+def test_amx_build_isa_phrases_are_the_build_scripts_own() -> None:
+    tl = (REPO / "scripts" / "build-tinyllama.sh").read_text(encoding="utf-8")
+    lc = (REPO / "scripts" / "build-llamacpp.sh").read_text(encoding="utf-8")
+    for isa in (TL_ISA_AMX, TL_ISA_AVX512):
+        assert isa in tl
+    assert "scalar kernels only (no AVX-512 or AMX code compiled)" in tl
+    assert "AMX-INT8 kernels compiled (AMX extra buffer type" in lc
+    assert "AVX-512 kernels compiled, no AMX kernels" in lc and "no AVX-512 or AMX kernels" in lc
+    for phrase in checks.ISA_AMX_COMPILED:
+        assert phrase in tl or phrase in lc
+    for phrase in checks.ISA_AMX_NOT_COMPILED:
+        assert phrase in tl and phrase in lc
+
+
 def test_amx_checks_follow_amx_expected_of_run_yaml_and_skip_without_it(run: Run) -> None:
     run.yaml(lambda d: d.pop("amx_expected"))
     outcome = evaluate(run, perf=PERF_OK, amx_busy_cycles={"prefill": 0, "decode": 0})

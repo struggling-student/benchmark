@@ -975,6 +975,16 @@ placement threshold, "short" FP32 agreement, how exact "no multiplexing" is). Co
 *Consequences.* 2026-11-30. Not wired into the store: the manager calls it (WP-5.2 report). Nothing here is
 cluster-validated: V-CHK-1 to V-CHK-4.
 *Manager review (2026-11-30).* `run.yaml` `amx_expected` must be the adapter's refined value (`engine.amx_expected(plan)`, ADR-030), fixed in I-1. `variant_detected`/`variant_check` go into `summary.json` (I-3); `placement.json` stays as the monitor wrote it (rule 4). `variant_mismatch` stays a warning: in the harmful case (labelled patched, stock memory) `placement_match` already fails on the HBM share. Agreement keeps every cross-engine pair, including `vllm` vs `vllm-hbm`, whose tokens should be identical. The store keeps adding its `harness` check.
+*Amendment (R-1, review F14, 2026-12-01).* Nothing on the run path enforced an AMX build (`bench build --require-amx` is
+off by default) and without perf `amx_prefill` is `skipped`, so a Q8 cell on a non-AMX build was `valid`. New check
+`amx_build`, registered after `amx_unexpected`: where `run.yaml` `amx_expected` is true for any phase it fails when the
+recorded build facts in `run.yaml` `engine.build` say AMX was not compiled in (an `amx_compiled` fact at
+`engine.build.amx_compiled` or `engine.build.options.amx_compiled` when present, else the `isa` sentence of
+`scripts/build-tinyllama.sh`/`build-llamacpp.sh`, matched on fixed phrases that a test keeps in step with the
+scripts); `skipped` with `build_amx_unknown` (vLLM image: `isa: null`) or `build_not_recorded`, and with
+`not_applicable` for the fake engine; `pass` where no phase expects AMX. `engine.build` does not carry `amx_compiled`
+today (`bench.build.build_block` copies only the §7.1 block); copying `options.amx_compiled` there would make the
+structured fact the source instead of the sentence.
 
 ### ADR-039 — Campaign runner (WP-6.1) — **accepted** (manager, 2026-11-30) (local tests only; cluster check pending)
 

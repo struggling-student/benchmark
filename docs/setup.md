@@ -146,7 +146,17 @@ bench build llamacpp --dry-run --source-repo /path/to/llama.cpp-clone   # print 
 
 `bench build ENGINE --require-amx` passes `--require-amx` to a source build's script, which exits 3 when AMX kernels
 are not compiled in; use it for cluster builds. `--mode auto|cluster|local` is passed to llama.cpp's script only. Both
-are kept in `build.json` under `script.options`. `bench build` does not pass `--commit`; the scripts can also be called
+are kept in `build.json` under `script.options`.
+
+`--require-amx` is off by default, so the run path checks the build too: the validity check `amx_build`
+(`bench.checks`, review F14) runs on every result. For a cell whose `run.yaml` `amx_expected` is `true` in any phase
+(Q8 prefill, ADR-012) it **fails**, and the run is `invalid`, when the build facts recorded in `run.yaml`
+`engine.build` say AMX was not compiled in: an `amx_compiled` fact when one is recorded, otherwise the `isa` sentence
+the build script wrote (section 5.1: "no AMX" or "no AVX-512 or AMX" in it). It does not need perf, so it also decides
+runs without counters. It is `skipped` with a warning when the facts do not say (`build_amx_unknown`, for example the
+vLLM image's `isa: null`) or no build is recorded (`build_not_recorded`), and it passes where no phase expects AMX
+(FP32 cells, `LLAMA_KERNELS=avx512`, llama.cpp `repack: false`). The fake engine has no build: `skipped`, still
+`valid`. Whether AMX actually ran is a separate check (`amx_prefill`, `EXE.AMX_BUSY`). `bench build` does not pass `--commit`; the scripts can also be called
 directly (examples below).
 
 ### 5.1 What each script records (`build-facts.json`)

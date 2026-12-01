@@ -81,6 +81,7 @@ CHECK_NAMES = (
     "placement_match",
     "amx_prefill",
     "amx_unexpected",
+    "amx_build",
     "no_multiplexing",
     "prefix_cache_off",
     "cv",
@@ -650,6 +651,77 @@ def _check_amx(
     return prefill, _check(PASS, f"AMX idle in {', '.join(measured)}{note}", measured)
 
 
+# -- AMX build (review F14) ------------------------------------------------------------------------
+
+# The `isa` sentences the two native build scripts write into build-facts.json (and so into
+# run.yaml `engine.build.isa`): scripts/build-tinyllama.sh and scripts/build-llamacpp.sh. Only a
+# fallback when the structured `amx_compiled` fact is not in `engine.build`;
+# tests/test_checks.py checks that the scripts still contain them.
+ISA_AMX_COMPILED = (
+    "AVX-512 and AMX (AMX-INT8, AMX-BF16) kernels compiled",  # build-tinyllama.sh
+    "AMX-INT8 kernels compiled",  # build-llamacpp.sh
+)
+ISA_AMX_NOT_COMPILED = (
+    "no AMX",  # both scripts: "AVX-512 kernels compiled, no AMX"
+    "no AVX-512 or AMX",  # both scripts: scalar or non-x86 builds
+)
+
+
+def _amx_compiled(build: Mapping[str, Any]) -> tuple[bool | None, str]:
+    """What the recorded build facts say about AMX kernels: `(True|False|None, source)`."""
+    for path in (("amx_compiled",), ("options", "amx_compiled")):
+        value = _get(build, *path)
+        if isinstance(value, bool):
+            return value, "engine.build." + ".".join(path)
+    isa = build.get("isa")
+    if isinstance(isa, str):
+        if any(phrase in isa for phrase in ISA_AMX_NOT_COMPILED):
+            return False, f"engine.build.isa: {isa!r}"
+        if any(phrase in isa for phrase in ISA_AMX_COMPILED):
+            return True, f"engine.build.isa: {isa!r}"
+    return None, "engine.build has no amx_compiled fact and its isa does not say"
+
+
+def _check_amx_build(ctx: _Ctx) -> dict[str, Any]:
+    """Brief §2.3: a cell that expects AMX in any phase (run.yaml `amx_expected`, ADR-012) must
+    run a build with AMX kernels. Fails when the recorded build facts say AMX was not compiled
+    in; skipped with a warning when they do not say (vLLM images record `isa: null`) or no build
+    is recorded. Independent of perf, so it also decides runs without counters."""
+    name = "amx_build"
+    expected = _get(ctx.run, "amx_expected")
+    if not isinstance(expected, Mapping) or not all(
+        isinstance(expected.get(p), bool) for p in AMX_PHASES
+    ):
+        why = "run.yaml has no amx_expected {prefill, decode}"
+        if ctx.inputs.run is None:
+            why = ctx.inputs.errors.get(RUN_FILE, "run.yaml is unavailable")
+        return ctx.skip(name, "run_yaml_unavailable", why)
+    phases = [p for p in AMX_PHASES if expected[p]]
+    if not phases:
+        return _check(PASS, "AMX is not expected in any phase; no AMX build is required")
+    if _get(ctx.run, "engine", "family") == "fake":
+        return ctx.skip(name, "not_applicable", "the fake engine has no build")
+    build = _get(ctx.run, "engine", "build")
+    if not isinstance(build, Mapping):
+        return ctx.skip(
+            name,
+            "build_not_recorded",
+            "run.yaml engine.build is null: whether AMX was compiled in is unknown",
+        )
+    compiled, source = _amx_compiled(build)
+    if compiled is None:
+        return ctx.skip(name, "build_amx_unknown", source)
+    value = {"amx_compiled": compiled, "source": source, "phases": phases}
+    if not compiled:
+        return _check(
+            FAIL,
+            f"amx_expected is true in {', '.join(phases)} but the build has no AMX kernels "
+            f"({source}); rebuild with `bench build --require-amx` (brief §2.3)",
+            value,
+        )
+    return _check(PASS, f"the build has AMX kernels ({source})", value)
+
+
 def _check_multiplexing(
     ctx: _Ctx,
     perf: Mapping[str, Any] | None,
@@ -832,6 +904,7 @@ def evaluate_run(
     checks["request_count"] = _check_request_count(ctx)
     checks["placement_match"], variant, variant_detail = _check_placement(ctx, placement_threshold)
     checks["amx_prefill"], checks["amx_unexpected"] = _check_amx(ctx, perf, amx_busy_cycles)
+    checks["amx_build"] = _check_amx_build(ctx)
     checks["no_multiplexing"] = _check_multiplexing(
         ctx, perf, running_pct_by_event, allowed_running_pct
     )
