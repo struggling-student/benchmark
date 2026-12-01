@@ -1268,6 +1268,9 @@ free-floating helpers' allowed CPUs (all of them) equal the placement's, and lla
 only the engine knows which processes are workers. Measured on a flat node during the same session: the vLLM worker is pinned
 to one CPU while the frontend and `VLLM::EngineCore` are allowed on all 112, and the all-process share of the same cell was
 nondeterministic (it failed at 0.665 and, minutes later, passed), because the helpers' memory lands on whichever socket they
-float to. Not verified yet: the new shares on hardware (see V-CHK-2); two-rank and SNC4 placements; vLLM versions that rename
-their workers (the warning would fire).
+float to. *Verified on hardware, same day (three pilot cells through `bench campaign`, 0.70, one flat node, 1B, `hbm-1s`):* patched vLLM
+q8 `placement_match` **pass at 0.946** (it failed at 0.665 over all processes; workers 4.97 of 7.07 GB, helpers 1.12 and 0.88 GB
+unscored), patched vLLM fp32 **pass at 0.971** (9.46 of 11.56 GB; was 0.797), llama.cpp q8 pass at 0.998 (`scope: all_processes`,
+unchanged). Both vLLM cells report `variant_detected: hbm-patched` and no `variant_detection_unavailable`. Not verified: two-rank
+and SNC4 placements; the 8B and 70B; vLLM versions that rename their workers (the warning would fire).
 
