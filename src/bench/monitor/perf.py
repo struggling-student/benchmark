@@ -21,8 +21,9 @@ k. It then waits until perf has printed its first interval row, so counting runs
 starts. Before stopping a perf process the monitor waits until perf has printed a row that ends
 after the call: perf drops the trailing partial interval when interrupted, and this wait keeps the
 end of the previous request inside the recorded rows. perf runs without a workload and stops on
-SIGINT; `sudo` relays the signal (sudo(8), "Signal handling"). `on_process(pid)` starts `load_group`
-(default MEM) so the load window is covered too.
+SIGINT; `sudo` relays the signal (sudo(8), "Signal handling") only when it comes from another
+process group, so the process is started in a new session (verified on CRESCO8, 2026-12-01).
+`on_process(pid)` starts `load_group` (default MEM) so the load window is covered too.
 
 **Per socket.** `--per-socket` aggregates core events over the CPUs of a socket. Uncore events (IMC,
 HBM, UPI, RAPL) are counted by one CPU per socket (the PMU's cpumask), and perf merges the boxes of
@@ -227,6 +228,10 @@ class _ProcessHandle:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,  # perf stat prints its counts on stderr
+            # sudo does not relay a SIGINT that comes from its own process group: perf kept
+            # counting, the stop timed out and only sudo was killed, leaving a root perf that
+            # shared the core counters with the next request's session (CRESCO8, 2026-12-01)
+            start_new_session=True,
         )
         self._reader = threading.Thread(target=self._read, daemon=True)
         self._reader.start()
