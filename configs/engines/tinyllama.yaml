@@ -9,10 +9,10 @@ patches: []
 pin:
   repo: https://github.com/LucianCrainic/TinyLlama.c
   ref: develop
-  commit: c5c73e36f074addc08d705da7635101cda19c785
+  commit: b227bf5c34aeb40514474bfcffa5f6aa048b1913
   image: null
   image_digest: null
-  source: "ADR-002"
+  source: "ADR-002; bumped 2026-12-02 to develop HEAD for the exploratory campaign"
 driver:
   source: drivers/tinyllama_driver.c         # WP-3.1; FP32 vs Q8 is chosen at link time (ADR-006)
   programs: {fp32: tinyllama_driver_fp32, q8: tinyllama_driver_q8}
