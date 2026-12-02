@@ -65,7 +65,14 @@ def test_shipped_keys_are_the_brief_tree() -> None:
         "hybrid-1s",
         "hybrid-2s",
     ]
-    assert c.config_keys("campaign") == ["core", "full", "pilot", "smoke"]
+    assert c.config_keys("campaign") == [
+        "core",
+        "explore-fp32",
+        "explore-q8",
+        "full",
+        "pilot",
+        "smoke",
+    ]
 
 
 @pytest.mark.parametrize(

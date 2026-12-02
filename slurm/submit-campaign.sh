@@ -2,7 +2,7 @@
 # Submit one Slurm job per runnable cell of a campaign, shortest first.
 #
 #   slurm/submit-campaign.sh [--dry-run] [--max-concurrent N] [--campaign-id ID] [--retry-invalid]
-#                            [--topology FIXTURE_OR_PATH] CAMPAIGN
+#                            [--topology FIXTURE_OR_PATH] [--cells-from FILE] CAMPAIGN
 #
 # BENCH_CONFIG must name your cluster env file (see configs/cluster/cresco8.example.env); the Slurm resources come
 # only from it. The cells and their order come from `bench campaign CAMPAIGN --list-cells --pending` (shortest
@@ -18,6 +18,10 @@
 #                      Forwarded to every `bench campaign` call and to each job.
 # --retry-invalid      also submit cells whose latest run is invalid (each job runs it again under a new run id).
 # --topology X         forwarded to `bench campaign --list-cells` (a topology fixture for a laptop dry run).
+# --cells-from FILE    submit only the cells whose id is listed in FILE: one per line, the first whitespace-separated
+#                      field counts, blank lines and `#` lines are ignored (so a `--list-cells` line works). Applied on
+#                      top of the pending list; an id that is not in it (valid already, or unknown) is warned about
+#                      on stderr and ignored. --record-skips is unchanged: it still covers the whole campaign.
 #
 # In-flight cells: each job is named `bench-<campaign id>-<cell id>` (campaign id = CAMPAIGN without --campaign-id).
 # A cell whose job name `squeue --me -h -t PENDING,CONFIGURING,RUNNING -o %j` lists is not submitted again, so
@@ -30,10 +34,10 @@
 # in flight `invalid` (`terminated: SIGTERM`) instead of losing it.
 set -euo pipefail
 
-usage() { sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 fail() { printf 'submit-campaign: %s\n' "$1" >&2; exit 2; }
 
-dry_run=0 max_concurrent="" topology="" campaign="" campaign_id="" retry_invalid=0
+dry_run=0 max_concurrent="" topology="" campaign="" campaign_id="" retry_invalid=0 cells_from=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --dry-run) dry_run=1; shift ;;
@@ -41,6 +45,7 @@ while [[ $# -gt 0 ]]; do
         --topology) topology="${2:-}"; shift 2 ;;
         --campaign-id) campaign_id="${2:-}"; shift 2 ;;
         --retry-invalid) retry_invalid=1; shift ;;
+        --cells-from) cells_from="${2:-}"; shift 2 ;;
         -h | --help) usage ;;
         -*) fail "unknown option $1" ;;
         *) [[ -z "${campaign}" ]] || fail "one campaign only"; campaign="$1"; shift ;;
@@ -49,6 +54,8 @@ done
 [[ -n "${campaign}" ]] || usage
 [[ "${campaign}" =~ ^[A-Za-z0-9._-]+$ ]] || fail "campaign name must be a plain key"
 [[ -z "${campaign_id}" || "${campaign_id}" =~ ^[A-Za-z0-9._-]+$ ]] || fail "campaign id must be a plain name"
+
+[[ -z "${cells_from}" || -r "${cells_from}" ]] || fail "--cells-from: cannot read ${cells_from}"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck disable=SC1091
@@ -116,6 +123,18 @@ else
     fail "squeue not found (run this on the cluster login node)"
 fi
 
+# --cells-from: the wanted ids, one per line (first field; blank lines and # comments dropped).
+wanted=""
+if [[ -n "${cells_from}" ]]; then
+    listed_ids="$(cut -f1 <<<"${listing}")"
+    wanted="$(awk '$1 != "" && $1 !~ /^#/ { print $1 }' "${cells_from}")"
+    while IFS= read -r id; do
+        [[ -n "${id}" ]] || continue
+        grep -Fxq -- "${id}" <<<"${listed_ids}" ||
+            printf 'warning: --cells-from: %s is not in the pending list of %s (already valid, or unknown): ignored\n' "${id}" "${campaign}" >&2
+    done <<<"${wanted}"
+fi
+
 job_args=("${campaign}")
 [[ -z "${campaign_id}" ]] || job_args+=("${campaign_id}")
 [[ "${retry_invalid}" -eq 0 ]] || job_args+=(--retry-invalid)
@@ -126,6 +145,9 @@ in_flight=0
 while IFS=$'\t' read -r cell_id seconds _rest; do
     [[ -n "${cell_id}" ]] || continue
     [[ "${cell_id}" =~ ^[A-Za-z0-9._-]+$ ]] || fail "unexpected cell id from --list-cells"
+    if [[ -n "${cells_from}" ]] && ! grep -Fxq -- "${cell_id}" <<<"${wanted}"; then
+        continue
+    fi
     job_name="${job_prefix}${cell_id}"
     if [[ -n "${queued}" ]] && grep -Fxq -- "${job_name}" <<<"${queued}"; then
         in_flight=$((in_flight + 1))

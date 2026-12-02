@@ -1,0 +1,72 @@
+# Exploratory fp32 campaign (one checkpoint class): a short list of shapes on the 8B and 70B models across the three
+# engines and, for TinyLlama.c, the hybrid placements. It is not a full campaign: R = 3 (one measured request per perf
+# group: mem, compute, none) where the full campaigns keep 6, so a cell has no repeat within a perf group and the
+# numbers are for orientation. `tier: pilot` is only the label (the tier is an enum of three values,
+# `bench.config.CAMPAIGN_TIERS`). A block selects shapes with `suites: - {suite: NAME, shapes: [ids]}`; the 8B and 70B
+# lists are YAML anchors (&shapes-8b, &shapes-70b), so one edit trims every block that uses them. `hybrid-*` placements
+# and the `tinyllama-rows` engine exist for TinyLlama.c only: other engines' hybrid cells would be planner skips and
+# are not listed. TinyLlama.c capacity skips (70B on one socket or on HBM) are listed on purpose: the planner records them.
+# `bench plan explore-fp32` gives the cells, the skips and the estimate.
+schema_version: "1.0"
+kind: campaign
+key: explore-fp32
+tier: pilot
+protocol:                    # brief §4.2, ADR-013, ADR-016; R = 3 is exploratory (full campaigns keep 6)
+  warmup_requests: 1         # W
+  measured_requests: 3       # R: one per perf group (mem, compute, none)
+  prewarm_seconds: 30
+  perf_interval_ms: 200
+  perf_cycle: [mem, compute, none]
+  cv_threshold: 0.05
+  placement_threshold: 0.70   # ADR-042
+matrix:
+  # TinyLlama.c 8B, DDR and HBM, one and two sockets (no hybrid on 8B: it fits HBM, so the layer split is nearly hbm-only)
+  - engines: [tinyllama]
+    models: [llama-3.1-8b]
+    checkpoints: [fp32]
+    placements: [ddr-1s, ddr-2s, hbm-1s, hbm-2s]
+    suites: &shapes-8b
+      - {suite: decode, shapes: [128x128, 128x2048]}
+      - {suite: prefill-sweep, shapes: [512x1, 2048x1, 8192x1]}
+      - {suite: depth, shapes: [8192x128, 32768x128]}
+      - {suite: shapes, shapes: [1024x1024, 8192x1024]}
+  # TinyLlama.c 70B, every placement, hybrid included (capacity skips expected)
+  - engines: [tinyllama]
+    models: [llama-3.1-70b]
+    checkpoints: [fp32]
+    placements: [ddr-1s, ddr-2s, hbm-1s, hbm-2s, hybrid-1s, hybrid-2s]
+    suites: &shapes-70b
+      - {suite: decode, shapes: [128x128]}
+      - {suite: prefill-sweep, shapes: [2048x1, 8192x1]}
+      - {suite: depth, shapes: [8192x128]}
+      - {suite: shapes, shapes: [1020x129]}
+  # vLLM 8B stock, DDR, two sockets
+  - engines: [vllm]
+    models: [llama-3.1-8b]
+    checkpoints: [fp32]
+    placements: [ddr-2s]
+    suites: *shapes-8b
+  # vLLM 8B patched, HBM, two sockets
+  - engines: [vllm-hbm]
+    models: [llama-3.1-8b]
+    checkpoints: [fp32]
+    placements: [hbm-2s]
+    suites: *shapes-8b
+  # vLLM 70B stock, DDR, two sockets (vllm-hbm 70B FP32 is left out: it never fits HBM, and full.yaml does not list it either)
+  - engines: [vllm]
+    models: [llama-3.1-70b]
+    checkpoints: [fp32]
+    placements: [ddr-2s]
+    suites: *shapes-70b
+  # llama.cpp 8B, one socket, DDR and HBM
+  - engines: [llamacpp]
+    models: [llama-3.1-8b]
+    checkpoints: [fp32]
+    placements: [ddr-1s, hbm-1s]
+    suites: *shapes-8b
+  # llama.cpp 70B on ddr-2s: two sockets because it does not fit one
+  - engines: [llamacpp]
+    models: [llama-3.1-70b]
+    checkpoints: [fp32]
+    placements: [ddr-2s]
+    suites: *shapes-70b
