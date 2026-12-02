@@ -315,6 +315,28 @@ def test_submit_really_submits_through_the_stub_in_order(env: dict[str, str]) ->
     assert f"--dependency=afterany:{first_job.group(1)}" in calls[1]
 
 
+def test_submit_cells_from_submits_only_the_listed_cells(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    wanted = tmp_path / "wanted.txt"
+    # a --list-cells line a comment, a blank line, an id not in the pending list
+    wanted.write_text("# part 1\n\ncell-c_ddr-2s\t300\ncell-a_hbm-1s\nnot-a-cell_x\n")
+    args = ("--dry-run", "--max-concurrent", "1", "--cells-from", str(wanted), "pilot")
+    done = submit(env, *args)
+    assert done.returncode == 0, done.stderr
+    lines = sbatch_lines(done)
+    assert [ln.split("#")[0].split()[-1] for ln in lines] == ["cell-a_hbm-1s", "cell-c_ddr-2s"]
+    assert "--dependency" not in lines[0] and "afterany" in lines[1]
+    assert "not-a-cell_x" in done.stderr and "cell-b_hbm-1s" not in done.stderr
+    assert "2 cell(s) listed" in done.stdout
+    missing = str(tmp_path / "missing")
+    assert submit(env, "--dry-run", "--cells-from", missing, "pilot").returncode == 2
+    # --record-skips still covers the whole campaign
+    real = submit(env, "--cells-from", str(wanted), "pilot")
+    assert real.returncode == 0, real.stderr
+    assert "--record-skips" in Path(env["STUB_LOG"]).read_text()
+
+
 def test_submit_refuses_without_slurm_values(env: dict[str, str]) -> None:
     config = Path(env["BENCH_CONFIG"])
     config.write_text(config.read_text().replace('export BENCH_SLURM_PARTITION="part-test"\n', ""))
@@ -327,6 +349,28 @@ def test_submit_refuses_bad_arguments(env: dict[str, str]) -> None:
     assert submit(env, "--dry-run", "--max-concurrent", "0", "pilot").returncode == 2
     assert submit(env, "--dry-run").returncode == 2
     assert submit(env, "--dry-run", "a;b").returncode == 2
+
+
+def test_split_cells_balances_and_keeps_70b_groups_together(tmp_path: Path) -> None:
+    rows = [
+        "llamacpp_llama-3.1-70b_q8_ddr-1s_decode-128x128\t900",
+        "llamacpp_llama-3.1-70b_q8_hbm-2s_decode-128x128\t900",
+        "tinyllama_llama-3.1-8b_q8_ddr-1s_decode-128x128\t500",
+        "tinyllama_llama-3.1-8b_q8_ddr-2s_decode-128x128\t400",
+        "vllm_llama-3.1-8b_q8_ddr-2s_decode-128x128\t?",
+    ]
+    listing = tmp_path / "listing.txt"
+    listing.write_text("\n".join(rows) + "\n")
+    done = run(
+        [REPO / "slurm" / "split-cells.py", "--parts", "2", "--out", tmp_path / "p", listing], {}
+    )
+    assert done.returncode == 0, done.stderr
+    parts = [(tmp_path / f"p-{n}.txt").read_text().splitlines() for n in (1, 2)]
+    cells = [[ln.split("\t")[0] for ln in part] for part in parts]
+    assert sorted(cells[0] + cells[1]) == sorted(r.split("\t")[0] for r in rows)
+    seventy = [c for part in cells for c in part if "70b" in c]
+    assert any(set(seventy) <= set(part) for part in cells)  # the two 70B cells share a part
+    assert "2 cells" in done.stdout
 
 
 # --- run-cell.sbatch / cpuset guard ---

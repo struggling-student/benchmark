@@ -281,8 +281,8 @@ once with `--record-skips`, and submits one job per runnable cell, shortest firs
 (`--nodes=1 --ntasks=1 --exclusive`) with an explicit `--cpus-per-task` from the env file. Run it on the login node.
 
 ```bash
-slurm/submit-campaign.sh --dry-run [--max-concurrent N] [--campaign-id ID] [--retry-invalid] NAME   # prints only
-slurm/submit-campaign.sh [--max-concurrent N] [--campaign-id ID] [--retry-invalid] NAME             # submits
+slurm/submit-campaign.sh --dry-run [--max-concurrent N] [--campaign-id ID] [--retry-invalid] [--cells-from FILE] NAME   # prints only
+slurm/submit-campaign.sh [--max-concurrent N] [--campaign-id ID] [--retry-invalid] [--cells-from FILE] NAME             # submits
 ```
 
 Always do the dry run first. Seen on a laptop with an env file of example values and the `quadrant-flat` fixture
@@ -301,6 +301,12 @@ sbatch --parsable --job-name=bench-2026-12-example-pilot-llamacpp_llama-3.2-1b_q
 | `--max-concurrent N` | at most `N` cells at once. Cell K gets `--dependency=afterany:<job of cell K-N>`, so the order is kept and a failed cell does not block the others. Default: `BENCH_SLURM_MAX_CONCURRENT`. Unset means no limit. |
 | `--campaign-id ID` | the campaign id, forwarded to every `bench campaign` call and to each job |
 | `--topology X` | forwarded to `--list-cells` (a fixture, for a laptop dry run) |
+| `--cells-from FILE` | submit only the cells whose id is listed in `FILE`: one id per line, the first whitespace-separated field counts (so a `--list-cells` line works), blank lines and `#` lines are ignored. It filters the pending list after the existing checks; an id that is not pending (already valid, or unknown) is warned about on stderr and skipped. `--dry-run`, `--retry-invalid`, `--max-concurrent` and `--record-skips` behave as without it (the cap counts only the cells submitted). |
+
+To run one campaign on several nodes at once, split the pending cells into disjoint, time-balanced lists and submit each
+with its own `--cells-from`: `bench campaign NAME --list-cells --pending | slurm/split-cells.py --parts N --out PREFIX`
+writes `PREFIX-1.txt` ... `PREFIX-N.txt` (greedy longest-first on the estimates, `?` counts as the median; the 70B cells
+of one engine and checkpoint class stay together) and prints the cell count and hours of each part.
 
 Why the order and the cap matter: on this cluster a QOS capped the nodes a user could hold at once, so the submission
 order decided what ran. That is a prior observation from 2026-09, not verified now. The value of the cap is a setting of
