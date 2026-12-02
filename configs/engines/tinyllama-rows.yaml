@@ -16,7 +16,7 @@ patches: []
 pin:
   repo: https://github.com/LucianCrainic/TinyLlama.c
   ref: develop
-  commit: c5c73e36f074addc08d705da7635101cda19c785
+  commit: b227bf5c34aeb40514474bfcffa5f6aa048b1913
   image: null
   image_digest: null
   source: "ADR-002"
