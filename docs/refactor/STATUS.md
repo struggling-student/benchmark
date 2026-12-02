@@ -1,9 +1,25 @@
 # Refactor status
 
 Live board for the three-engine refactor. The brief is `docs/refactor/BRIEF.md`.
-Last update: 2026-12-01.
+Last update: 2026-12-02.
 
 ## Phase
+
+**Smoke campaign — 2026-12-02 (`smoke`, one flat node).** The `smoke` campaign (configs/campaigns/smoke.yaml: the `smoke` suite, 32x8 and
+128x16, on every model, checkpoint class, engine and placement of `full`, with its reduced 70B set) ran to the end on a
+flat node: 118 cells (96 of 1B and 8B, 22 of 70B), **118 `valid`**, none invalid, none retried. Measured from the cells' own
+files: the placement share is at least 0.870 on 1B and 8B (patched vLLM 1B `hbm-2s`; every other group 0.90 or more,
+llama.cpp and TinyLlama.c 0.994 to 1.000) and 0.954 to 1.000 on 70B, so 0.70 (ADR-042) has headroom on 8B and on two
+ranks (SNC4 not run); no perf window multiplexed (`no_multiplexing` passes in all 118); `amx_prefill` is attested on
+every q8 cell (the fp32 passes are "AMX is not expected in prefill; nothing required", counter 0.0, so they attest nothing).
+Warnings, not failures: `cv` 66 of 96 on 1B/8B (6 requests of 8 or 16 tokens) and 3 of 22 on 70B; `amx_unexpected`
+(AMX busy in decode) on every vLLM q8 cell that was judged: 12 of 96, 6 of 22. Leads for the real campaigns, not
+results (8 and 16 output tokens): llama.cpp decodes much slower on two sockets than on one (1B q8 `hbm-1s` 177 tok/s,
+`hbm-2s` 50; 8B fp32 16.4 and 7.9; shares about 1.0, so it is not the memory tier, probably thread layout across
+sockets), while TinyLlama.c about doubles; 70B q8 decode: TinyLlama.c `ddr-2s` 6.0 tok/s, patched vLLM `hbm-2s` 6.6 to 6.9, llama.cpp 2.5
+to 3.0. Wall time: 3 h 05 min for the 96 cells and 2 h 34 min for the 22, mostly model loads (up to 11 min for a 70B vLLM
+cell). Still open: the llama.cpp two-socket slowdown, whether vLLM q8 decode may use AMX (ADR-012), the SNC4 and rank checks
+of the threshold, Q-10, R-21.
 
 **Cluster day 1 — 2026-12-01 (first real run on CRESCO8; one flat node only).** The checkout was cloned on the cluster, the
 three engines built (llama.cpp and TinyLlama.c with AMX compiled, vLLM image pulled by digest), the 1B model prepared for all
