@@ -94,8 +94,8 @@ memory-only nodes stay unpaired and every `hbm` treatment fails with `hbm_pairin
 
 ## 5. Placement treatments
 
-A treatment is a tier (`hbm` or `ddr`) and a socket count (1 or 2; for 1 socket, `socket` picks which, default 0): the four
-files of `configs/placements/` (`hbm-1s`, `hbm-2s`, `ddr-1s`, `ddr-2s`). They hold no node ids. `placement.resolve()`
+A treatment is a tier (`hbm`, `ddr` or `hybrid`) and a socket count (1 or 2; for 1 socket, `socket` picks which, default
+0): the six files of `configs/placements/` (`hbm-1s`, `hbm-2s`, `ddr-1s`, `ddr-2s`, `hybrid-1s`, `hybrid-2s`). They hold no node ids. `placement.resolve()`
 returns a `ResolvedPlacement` with `tier`, `sockets`, `policy` and one `RankPlacement` per socket (`socket`, `cpus`,
 `cpu_nodes`, `mem_nodes`).
 
@@ -105,6 +105,7 @@ returns a `ResolvedPlacement` with `tier`, `sockets`, `policy` and one `RankPlac
 | `hbm-1s` | the CPU node(s) of the socket | the memory-only node(s) paired with the socket | `membind` for one node, `interleave` on SNC4 |
 | `ddr-2s` | one rank per socket, as `ddr-1s` | as `ddr-1s` | as above, per rank |
 | `hbm-2s` | one rank per socket, as `hbm-1s` | as `hbm-1s` | as above, per rank |
+| `hybrid-1s`, `hybrid-2s` | as `hbm-*` | the CPU node(s) and the paired HBM node(s) of each socket | `engine`: no `numactl` memory policy (TinyLlama.c plans and binds its own memory over both tiers) |
 
 What the renderers give on three fixtures (node ids and core counts are the fixtures', not the cluster's; computed with
 this checkout):
@@ -139,9 +140,13 @@ this checkout):
 - **Named errors** (`PlacementError.reason`): `unknown_tier`, `invalid_sockets`, `no_such_socket`, `not_enough_sockets`,
   `partial_multi_socket` (only 1 socket or all sockets), `no_sockets`, `no_cpu_nodes`, `no_hbm_nodes`,
   `hbm_pairing_unknown`, `invalid_reserve`, `reserve_exhausts_cores`, `invalid_ranks`, `cpus_not_allowed`,
-  `mems_not_allowed`, `multi_rank_numactl`. In a campaign a placement that cannot be resolved on the machine skips the cell
+  `mems_not_allowed`, `multi_rank_numactl`, `engine_memory_policy` (`numactl_args` of a `hybrid` placement). In a campaign a placement that cannot be resolved on the machine skips the cell
   with `skip_reason: placement:<reason>` (ADR-039).
-- `hybrid` (HBM + DDR) exists only in TL and is not in the matrix (brief §2.4); it is rejected as `unknown_tier`.
+- `hybrid` (HBM + DDR of the same sockets at once) exists only in TinyLlama.c and is not in the shipped campaigns (brief
+  §2.4). It resolves like `hbm` (a node without HBM refuses it with `no_hbm_nodes`), lists both tiers' nodes in
+  `mem_nodes`, and has policy `engine`. llama.cpp and vLLM refuse it in the planner (`placement:hybrid_unsupported`).
+  The capacity budget is HBM + DDR per socket; the time estimate uses the DDR rates (no measured hybrid rate). See
+  [engines/tinyllama.md](engines/tinyllama.md#9-hybrid-placement).
 
 **`--physcpubind`, not `--cpunodebind`.** ADR-011 and brief §6.1 write the llama.cpp binding as `--cpunodebind=<cores'
 node(s)>`. The amendment of ADR-011 (WP-1.3) renders the explicit CPU list instead: it is the only form that honours
