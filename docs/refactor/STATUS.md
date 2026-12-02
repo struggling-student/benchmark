@@ -12,7 +12,7 @@ Last update: 2026-12-02.
 4. Phase B: `explore-q8` split into two disjoint cell lists, one per flat node, then `explore-fp32`; R = 3, prewarm 30 s.
 5. Phase C: tables outside the repository (`../bench-analysis/`), refreshed after each runner report; then this section gets the results.
 
-State 2026-12-02 19:55 CET: Phase A merged (A1 audit: nothing to capture beyond hybrid; A2 hybrid tier and `tinyllama-rows`, ADR-044 proposed; A3 campaigns, `--cells-from`, `split-cells.py`); TinyLlama.c pinned at **`b227bf5`** (pin-check cell valid); the four hybrid proof cells are `valid` with both tiers used (LOG). `explore-q8` (144 cells, 12.8 node-h planned) is running on both flat nodes. `explore-fp32` is trimmed by ladder steps 1–4 (13.2 node-h planned) but the total (≈ 26 node-h) is still over the ≈ 22 target, so FP32 waits for Lucian's decision (brief §8).
+State 2026-12-02 19:55 CET: Phase A merged (A1 audit: nothing to capture beyond hybrid; A2 hybrid tier and `tinyllama-rows`, ADR-044 proposed; A3 campaigns, `--cells-from`, `split-cells.py`); TinyLlama.c pinned at **`b227bf5`** (pin-check cell valid); the four hybrid proof cells are `valid` with both tiers used (LOG). `explore-q8` (144 cells, 12.8 node-h planned) is running on both flat nodes. `explore-fp32` is trimmed by ladder steps 1–4 (13.2 node-h planned) but the total (≈ 26 node-h) is still over the ≈ 22 target, so it was put to Lucian (brief §8): **"Hold FP32"** until he has seen the Q8 tables.
 
 **Smoke campaign — 2026-12-02 (`smoke`, one flat node).** The `smoke` campaign (configs/campaigns/smoke.yaml: the `smoke` suite, 32x8 and
 128x16, on every model, checkpoint class, engine and placement of `full`, with its reduced 70B set) ran to the end on a
