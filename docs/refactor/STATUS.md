@@ -192,9 +192,8 @@ Store changes no single WP owns; done by the manager once their inputs have merg
   `driver_signal` is not `SIGKILL`); (g) `ruff format --check` lists 5 files at HEAD (style only; `ruff check` is clean).
 - F8 (vLLM frontend on the worker cores), Lucian 2026-12-01: "Go with the runbook step for F8". No core is reserved
   now (`reserve_cores_per_socket` stays 0 for every engine); VALIDATION's runbook step decides with cluster data.
-- Calibration: `roofline_gbps`/`ref_ghz` stay null (`calibration_missing`). Candidate for the Xeon Max node profile:
-  552 GB/s HBM and 262 GB/s DDR read per socket (prior art, `docs/hardware.md` §8, not re-measured on the pinned stack);
-  decide with WP-6.x whether a node profile may fill them, labelled.
+- Calibration (superseded 2026-12-02 by ADR-043): `roofline_gbps` and `ref_ghz` are now filled from
+  `configs/calibration/xeon-max-9480.yaml` (hw-bench counted ceilings, `ref_ghz` 1.9 from the kernel log).
 - Results-format additions to put to Lucian with Q-10 (applied by R-4 as additions marked pending Q-10, F9): `process.csv.gz`;
   `summary.power.sockets`/`notes`; §7.8 additive placement fields and raw files `placement/numa_maps-*.txt.gz`,
   `placement/numastat-*.txt`; new warning codes from WP-4.2/4.3 (`process_unavailable`, `numa_maps_*`, `process_vanished`,

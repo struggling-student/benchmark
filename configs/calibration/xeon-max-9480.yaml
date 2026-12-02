@@ -1,0 +1,36 @@
+# Measured calibration factors of one CPU type (ADR-043). Read by bench.calibration; the values land in
+# `run.yaml` `calibration` and feed `roofline_fraction` (memory bandwidth utilization) and `ghz_effective`.
+# A factor applies only where every `requires` condition holds on the node that runs the cell; otherwise
+# it stays null with `calibration_missing` and the reason. No connection details of any kind belong in
+# this file (ADR-041).
+schema_version: "1.0"
+kind: node-calibration
+key: xeon-max-9480
+match:
+  # Substring of the CPU model string in /proc/cpuinfo (`Topology.cpu_model`).
+  cpu_model: "CPU Max 9480"
+factors:
+  ref_ghz:
+    value: 1.9
+    source: >-
+      kernel log on a Xeon CPU Max 9480 flat node of the target cluster, 2026-12-02: "tsc: Detected
+      1900.000 MHz processor"; perf `ref-cycles` counts at the TSC rate; matches the 1.9 GHz base
+      clock of hw-bench docs/03_METHODS_AND_DATA.md
+    requires: {}
+  roofline_gbps:
+    # GB/s per socket, one value per memory tier. The ratio is "achieved read GB/s of the tier"
+    # (CAS counter x byte factor, bench.monitor.markers) over this value, so the ceiling is the
+    # controller-counted read rate of the same hardware, not the useful-byte rate (543.4 / 261.9,
+    # flat-bandwidth2-20261011T230637Z), which excludes the controller's own overhead traffic.
+    value:
+      hbm: 552.99
+      ddr: 261.38
+    source: >-
+      hw-bench campaign flat-usweep-20261020T210357Z, read kernel, socket 0, local memory, 56 threads
+      (all cores of the socket), 8 GiB working set, controller-counted bytes (ctrl_bandwidth_gbs),
+      median of 5 launches: HBM 552.99, DDR 261.38 GB/s; data/processed/thesis/roofline_reference_audit.csv.
+      Measured with hw-bench kernels, not with this repository's (ADR-043). Valid for runs on all
+      cores of a socket; a run on fewer cores sits below the ceiling by construction
+      (HBM 387 GB/s at 28 cores, flat-bandwidth2-20261011T230637Z)
+    requires:
+      hbm_mode: flat

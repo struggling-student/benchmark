@@ -182,11 +182,13 @@ numbering) is accepted by the pinned vLLM parser is **not verified** (V-VLLM-5);
   metric says so (ADR-039).
 - Cluster check: V-RAPL-1, R-02.
 
-## 8. Prior art: bandwidth rooflines (not re-measured here)
+## 8. Bandwidth rooflines (hw-bench measurements, applied through `configs/calibration/`)
 
 These are the reference ceilings for "achieved bandwidth as a fraction of roofline" (brief §4.5). They come from hw-bench,
-**not from this repository**, and were measured with that repository's kernels. They are prior art, quoted, not
-validated by this benchmark.
+**not from this repository**, and were measured with that repository's kernels. The two **counted** values (HBM 552.99 and
+DDR 261.38 GB/s, campaign `flat-usweep-20261020T210357Z`) are the ones applied: `configs/calibration/xeon-max-9480.yaml`
+holds them with their source and `bench.calibration` writes them to `run.yaml` `calibration.roofline_gbps` on Flat nodes
+(ADR-043). They are not validated by this repository's own kernels.
 
 | Ceiling | Value | Source |
 | --- | --- | --- |
@@ -199,7 +201,9 @@ Caveats from the same source: the remote-HBM figure rested on one campaign with 
 (`hw-bench/docs/archive/REVIEW_2026-10-12.md:63`); the HBM ceiling is a 56-core sustainable rate at reduced clocks, about
 62% of the firmware-advertised 869 GB/s, not the device's capability (same file, line 62). The estimator uses 552 GB/s
 (HBM) and 262 GB/s (DDR) per socket (`configs/nodes/xeon-max-9480-2s.yaml`). The roofline fraction in a result's metrics
-comes from `calibration.roofline_gbps` of the run, `null` when it is missing (ADR-037).
+comes from `calibration.roofline_gbps` of the run, `null` when it does not apply to the node (ADR-037, ADR-043). The estimator
+profile keeps its own copy of the two numbers for planning; the two are separate on purpose, and a changed ceiling must be
+changed in both.
 
 ## 9. Checking it on the cluster
 

@@ -1274,3 +1274,31 @@ unscored), patched vLLM fp32 **pass at 0.971** (9.46 of 11.56 GB; was 0.797), ll
 unchanged). Both vLLM cells report `variant_detected: hbm-patched` and no `variant_detection_unavailable`. Not verified: two-rank
 and SNC4 placements; the 8B and 70B; vLLM versions that rename their workers (the warning would fire).
 
+
+### ADR-043 — Measured roofline and reference clock come from a calibration file — **accepted** (Lucian: "Roofline calibration", 2026-12-02)
+
+*Context.* `roofline_fraction` (memory bandwidth utilization, the standard efficiency metric of memory-bound decode) and
+`ghz_effective` were `null` in every run since ADR-037, because `calibration.roofline_gbps` and `calibration.ref_ghz` had no
+value: the only candidates were prior art from another repository (`docs/hardware.md` §8). hw-bench's own Flat campaigns
+measure exactly the quantity this benchmark counts, the controller-counted read rate of one socket.
+*Decision.* (1) A new file type `configs/calibration/<cpu type>.yaml` (`kind: node-calibration`) holds measured factors, each
+with a source and a `requires` condition. `bench.calibration.resolve` picks the file by `match.cpu_model` against
+`Topology.cpu_model`, applies a factor only where its conditions hold, and leaves the rest `null` with one
+`calibration_missing` warning that names the reason. It does not touch the planning profile (`configs/nodes/`), which keeps
+its estimator numbers (ADR-024). (2) `roofline_gbps` = `{hbm: 552.99, ddr: 261.38}` GB/s per socket: hw-bench
+`flat-usweep-20261020T210357Z`, read kernel, socket 0, local memory, 56 threads, 8 GiB, `ctrl_bandwidth_gbs`
+(controller bytes), median of 5 launches. **Counted, not useful, bytes**: the achieved rate in `roofline_fraction` is a CAS
+count times the byte factors, so the ceiling must be the same quantity; the useful-byte ceilings (543.4 and 261.9) are
+about 2% lower for HBM. It applies only in Flat mode (`hbm_mode: flat`): in Cache mode there is no HBM tier and the
+ceiling depends on the working set. (3) `ref_ghz` = 1.9, read on a Flat node of the target type as the kernel's TSC rate
+(`tsc: Detected 1900.000 MHz processor`); perf's `ref-cycles` counts at that rate.
+*Consequences.* New runs on a Flat Xeon Max 9480 node carry `calibration.roofline_gbps` and `ref_ghz`; their phase fields
+`roofline_fraction` and `ghz_effective` are non-null. Runs already written keep their `null`s (the calibration is recorded
+in `run.yaml`, and `bench` does not rewrite finished runs). The ceiling is a full-socket (56-thread) figure, so a run on
+fewer cores reads below 1 by construction. The kernels are hw-bench's: re-measure if the power limit, firmware or uncore
+policy changes (hw-bench STREAMGAP E6 ties the HBM plateau to a power-limited uncore clock). SNC is out of scope (Lucian,
+2026-12-02): no node with SNC enabled is available, the ceilings are Quadrant (SNC1) values, and the file has no SNC
+condition; add one and measure SNC4 ceilings if such a node appears. Not yet checked: two-socket runs of engines that span sockets (the
+formula multiplies the per-socket ceiling by the placement's sockets; hw-bench's dual-socket rate was 0.984 to 1.017 times
+the sum of the sockets alone on independent workers). First sanity check against the smoke campaign (16-token runs, not
+results): decode of 8B q8 on `hbm-1s` reads 0.45 to 0.64 of the HBM ceiling across the three engines.

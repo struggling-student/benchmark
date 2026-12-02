@@ -75,6 +75,7 @@ import yaml
 
 from . import __version__
 from .artifacts import ArtifactError
+from .calibration import resolve as calibration_resolve
 from .checks import CHECK_NAMES, CheckResult, cv_flag, evaluate_run, index_status, write_agreement
 from .config import (
     KEY_PATTERN,
@@ -990,21 +991,17 @@ def _fold_engine_problems(
         reasons.append({"check": "trace_valid", "message": detail})
 
 
-def _calibration() -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    calibration = {
+def _calibration(topology: Topology) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Byte factors from `bench.monitor.markers`' sources, `roofline_gbps` and `ref_ghz` from the
+    measured calibration file of this CPU type (`bench.calibration`, ADR-043), null with a
+    `calibration_missing` warning where none applies."""
+    calibration: dict[str, Any] = {
         "ddr_cas_bytes": {"value": 64, "source": "brief §4.5"},
         "hbm_cas_bytes": {"value": 32, "source": "brief §4.5 (not re-verified: V-PERF-2)"},
         "upi_flit_bytes": {"value": 64 / 9, "source": "unverified assumption (V-PERF-3)"},
-        "roofline_gbps": {"value": None, "source": None},
-        "ref_ghz": {"value": None, "source": None},
     }
-    notes = [
-        warning(
-            "calibration_missing",
-            "roofline_gbps and ref_ghz come from measurements on the node (Phase 4/5)",
-            ["calibration.roofline_gbps", "calibration.ref_ghz"],
-        )
-    ]
+    measured, notes = calibration_resolve(topology)
+    calibration.update(measured)
     return calibration, notes
 
 
@@ -1167,7 +1164,7 @@ def _write_run_yaml(ctx: _Context, record: dict[str, Any]) -> None:
 def _run_record(ctx: _Context) -> dict[str, Any]:
     plan = ctx.plan
     shape = plan.shape
-    calibration, calibration_notes = _calibration()
+    calibration, calibration_notes = _calibration(ctx.topology)
     workload = {
         "suite": ctx.suite.key,
         "shape_id": shape.id,

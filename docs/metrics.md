@@ -284,10 +284,20 @@ AMX use is proved, not assumed (brief §2.3, ADR-012).
 
 - `ddr_cas_bytes` 64 and `hbm_cas_bytes` 32, both with a source (section 6.3).
 - `upi_flit_bytes` 64/9, labelled an unverified assumption.
-- `roofline_gbps` and `ref_ghz` are **`null`** today, with the warning `calibration_missing`. No value has been measured on
-  the pinned stack. Candidates exist in the earlier work, 552 GB/s HBM and about 262 GB/s DDR read per socket
-  ([hardware.md](hardware.md) §8), but they were measured with another repository's kernels and are not applied. Until a
-  measured value is recorded, `roofline_fraction` and `ghz_effective` are `null`.
+- `roofline_gbps` and `ref_ghz` come from `configs/calibration/<cpu type>.yaml` (`bench.calibration`, ADR-043). The file is
+  chosen by the CPU model, and each factor carries a `requires` condition that the node must meet. `ref_ghz` is 1.9, the TSC
+  rate the kernel reports on the target node (`tsc: Detected 1900.000 MHz`). `roofline_gbps` is 552.99 GB/s (HBM) and
+  261.38 GB/s (DDR) of read per socket: the controller-counted read rate of one socket at 56 threads, median of 5 launches
+  of hw-bench campaign `flat-usweep-20261020T210357Z` ([hardware.md](hardware.md) §8). It is counted bytes on purpose, since
+  the achieved rate in `roofline_fraction` is also counted (CAS × byte factor). The kernels are hw-bench's, not this
+  repository's; the value is prior art with a pinned source, not a measurement on the pinned engines.
+- `roofline_gbps` applies only in Flat mode (`requires: hbm_mode: flat`). In Cache mode there is no HBM tier, and its
+  ceilings (517 GB/s read at 16 GiB, 175 GB/s Triad at 96 GiB in hw-bench) depend on the working set, so the roofline stays
+  `null` there with `calibration_missing`. A node of another CPU type gets neither factor.
+- **How to read `roofline_fraction`** (memory bandwidth utilization, MBU). It is a fraction of the *full-socket* ceiling, so a
+  run on fewer cores is below 1 by construction (HBM reads 387 GB/s at 28 cores against 542 at 56, `flat-bandwidth2`).
+  Decode of a dense model reads every weight once per token, so a value near 1 means the engine streams at the hardware
+  limit. The prior-art engines reached about 0.5 to 0.65 in the 16-token smoke runs (not results).
 
 ## 10. Validity checks
 
@@ -363,4 +373,6 @@ campaign level to `agreement.csv` (results-format §6.2), not per run.
 - How large the shared fractions are on real runs (prefill of a short prompt may be shorter than one 200 ms interval),
   whether powercap is readable and perf's RAPL events count on the compute nodes (review F7), and that perf prints
   `Joules` for them there.
-- Calibration values for `roofline_gbps` and `ref_ghz`.
+- The calibration values are hw-bench measurements on the same node type, not re-measured with this repository. Re-measure them
+  if the node firmware, the power limit or the uncore clock policy changes (the HBM ceiling sits under a power-limited uncore
+  clock, hw-bench STREAMGAP E6).
