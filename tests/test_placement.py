@@ -72,6 +72,17 @@ CASES: dict[tuple[str, str, int, int], tuple[str, list] | str] = {
             (1, list(range(8, 16)), [4, 5, 6, 7], [4, 5, 6, 7]),
         ],
     ),
+    ("quadrant-flat", "hybrid", 1, 0): ("engine", [(0, [0, 1, 2, 3], [0], [0, 2])]),
+    ("quadrant-flat", "hybrid", 2, 0): (
+        "engine",
+        [(0, [0, 1, 2, 3], [0], [0, 2]), (1, [4, 5, 6, 7], [1], [1, 3])],
+    ),
+    ("snc4-flat", "hybrid", 1, 0): (
+        "engine",
+        [(0, list(range(8)), [0, 1, 2, 3], [0, 1, 2, 3, 8, 9, 10, 11])],
+    ),
+    ("cache", "hybrid", 1, 0): "no_hbm_nodes",
+    ("cache", "hybrid", 2, 0): "no_hbm_nodes",
     ("cache", "hbm", 1, 0): "no_hbm_nodes",
     ("cache", "hbm", 2, 0): "no_hbm_nodes",
     ("cache", "ddr", 1, 0): ("membind", [(0, [0, 1, 2, 3], [0], [0])]),
@@ -128,6 +139,21 @@ def test_union_of_two_sockets_interleaves() -> None:
     assert resolve("hbm", 2, topology=_topo("quadrant-flat-interleaved"), ranks="single") == union
 
 
+def test_hybrid_leaves_memory_to_the_engine() -> None:
+    """hybrid: both tiers' nodes of the sockets, policy `engine` kept by the union, a note that says
+    so, and no numactl memory policy (only the CPU binding)."""
+    from bench.placement import HYBRID_NOTE, physcpubind_arg
+
+    union = resolve("hybrid", 2, topology=_topo("quadrant-flat"), ranks="single")
+    assert (union.policy, union.notes) == ("engine", (HYBRID_NOTE,))
+    assert _ranks(union) == [(0, list(range(8)), [0, 1], [0, 1, 2, 3])]
+    assert physcpubind_arg(union) == "--physcpubind=0-7"
+    with pytest.raises(PlacementError) as error:
+        numactl_args(union)
+    assert error.value.reason == "engine_memory_policy"
+    assert ResolvedPlacement.from_dict(union.to_dict()) == union
+
+
 def test_union_of_one_rank_is_itself() -> None:
     resolved = resolve("ddr", 1, topology=_topo("quadrant-flat"))
     assert resolved.union() is resolved
@@ -171,7 +197,7 @@ def test_no_reserve_means_no_helper_cpu() -> None:
 @pytest.mark.parametrize(
     ("kwargs", "reason"),
     [
-        ({"tier": "hybrid", "sockets": 1}, "unknown_tier"),
+        ({"tier": "cxl", "sockets": 1}, "unknown_tier"),
         ({"tier": "hbm", "sockets": 0}, "invalid_sockets"),
         ({"tier": "hbm", "sockets": 3}, "not_enough_sockets"),
         ({"tier": "hbm", "sockets": 1, "socket": 5}, "no_such_socket"),

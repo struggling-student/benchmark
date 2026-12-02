@@ -1,18 +1,23 @@
 """Resolve a placement treatment (``tier`` × ``sockets``) to CPUs and memory nodes per engine rank.
 
-A treatment is ``tier`` in ``{"hbm", "ddr"}`` and ``sockets`` in ``{1, 2}`` (plus ``socket`` for
-1-socket treatments). :func:`resolve` turns it into a :class:`~bench.types.ResolvedPlacement`
-(defined in ``bench.types``) using only a discovered :class:`~bench.topology.Topology`:
+A treatment is ``tier`` in ``{"hbm", "ddr", "hybrid"}`` and ``sockets`` in ``{1, 2}`` (plus
+``socket`` for 1-socket treatments). :func:`resolve` turns it into a
+:class:`~bench.types.ResolvedPlacement` (defined in ``bench.types``) using only a discovered
+:class:`~bench.topology.Topology`:
 
 - ``ddr``: memory = the CPU node(s) of each chosen socket (all SNC sub-nodes on SNC4);
 - ``hbm``: memory = the memory-only node(s) paired with each chosen socket by NUMA distance;
+- ``hybrid``: memory = both, the CPU node(s) and the paired HBM node(s) of each chosen socket, with
+  policy ``engine``: the engine (TinyLlama.c only) plans which arena goes to which tier and binds
+  it itself, so no ``numactl`` memory policy is rendered (:func:`numactl_args` refuses it). A node
+  without HBM refuses ``hybrid`` exactly as it refuses ``hbm``;
 - one rank per socket (vLLM tensor parallelism); :meth:`ResolvedPlacement.union` gives the
   single-process view (llama.cpp, TinyLlama.c);
 - ``cpus`` = the first hardware thread of every physical core of the socket, minus the
   ``reserve_cores_per_socket`` highest-numbered cores (kept free for helpers such as the client or
   monitors);
 - ``policy`` = ``membind`` when a rank has one memory node, ``interleave`` when it has several
-  (SNC4, unions).
+  (SNC4, unions); ``engine`` for ``hybrid``.
 
 An impossible treatment raises :class:`PlacementError` with a short machine-readable ``reason``.
 
@@ -41,16 +46,22 @@ __all__ = [
     "helper_cpu",
     "memory_nodes_per_rank",
     "numactl_args",
+    "physcpubind_arg",
     "reserved_cpus",
     "resolve",
     "vllm_threads_bind",
 ]
 
-Tier = Literal["hbm", "ddr"]
-Policy = Literal["membind", "interleave"]
+Tier = Literal["hbm", "ddr", "hybrid"]
+Policy = Literal["membind", "interleave", "engine"]
 RankMode = Literal["per-socket", "single"]
 
-TIERS: tuple[str, ...] = ("hbm", "ddr")
+TIERS: tuple[str, ...] = ("hbm", "ddr", "hybrid")
+#: The note a `hybrid` placement carries: memory is the engine's to place.
+HYBRID_NOTE = (
+    "hybrid: mem_nodes are the DDR and HBM nodes of the sockets; the engine plans and binds its "
+    "own memory over both tiers (policy engine, no numactl memory policy)"
+)
 
 
 class PlacementError(ValueError):
@@ -97,7 +108,7 @@ def _socket_rank(topology: Topology, tier: str, socket: int, reserve: int) -> Ra
         raise PlacementError("no_cpu_nodes", f"socket {socket} has no CPU node")
     if tier == "ddr":
         mem_nodes = list(cpu_nodes)
-    else:
+    else:  # hbm, hybrid: the socket's HBM node(s) are required
         mem_nodes = list(topology.memory_nodes_of_socket(socket))
         if not mem_nodes:
             unpaired = [p.memory_node for p in topology.pairings if p.socket is None]
@@ -113,6 +124,8 @@ def _socket_rank(topology: Topology, tier: str, socket: int, reserve: int) -> Ra
                 f"socket {socket} has no memory-only (HBM) node "
                 f"(hbm_mode: {mode}, source: {topology.source})",
             )
+    if tier == "hybrid":
+        mem_nodes = [*cpu_nodes, *mem_nodes]
     cores = list(topology.physical_cores_of_socket(socket))
     if reserve >= len(cores):
         raise PlacementError(
@@ -176,7 +189,12 @@ def resolve(
     rank_list = [_socket_rank(topo, tier, s, reserve_cores_per_socket) for s in chosen]
     _check_allowed(topo, rank_list)
     policy: Policy = "interleave" if any(len(r.mem_nodes) > 1 for r in rank_list) else "membind"
-    resolved = ResolvedPlacement(tier=tier, sockets=sockets, policy=policy, ranks=rank_list)
+    notes: tuple[str, ...] = ()
+    if tier == "hybrid":
+        policy, notes = "engine", (HYBRID_NOTE,)
+    resolved = ResolvedPlacement(
+        tier=tier, sockets=sockets, policy=policy, ranks=rank_list, notes=notes
+    )
     return resolved.union() if ranks == "single" else resolved
 
 
@@ -229,12 +247,27 @@ def _single_rank(placement: ResolvedPlacement | RankPlacement) -> tuple[RankPlac
     return placement.ranks[0], placement.policy
 
 
-def numactl_args(placement: ResolvedPlacement | RankPlacement) -> list[str]:
-    """``numactl`` arguments for one process: CPU binding, then membind or interleave."""
+def physcpubind_arg(placement: ResolvedPlacement | RankPlacement) -> str:
+    """``--physcpubind=<explicit CPU list>`` of one process, without a memory policy (engines that
+    bind their own memory: TinyLlama.c)."""
 
+    rank, _ = _single_rank(placement)
+    return f"--physcpubind={format_cpulist(rank.cpus)}"
+
+
+def numactl_args(placement: ResolvedPlacement | RankPlacement) -> list[str]:
+    """``numactl`` arguments for one process: CPU binding, then membind or interleave. A
+    placement with policy ``engine`` (``hybrid``) is refused: its memory is the engine's to bind."""
+
+    if isinstance(placement, ResolvedPlacement) and placement.policy == "engine":
+        raise PlacementError(
+            "engine_memory_policy",
+            f"tier {placement.tier!r} leaves memory placement to the engine; there is no numactl "
+            "memory policy for it",
+        )
     rank, policy = _single_rank(placement)
     nodes = ",".join(str(n) for n in rank.mem_nodes)
-    return [f"--physcpubind={format_cpulist(rank.cpus)}", f"--{policy}={nodes}"]
+    return [physcpubind_arg(rank), f"--{policy}={nodes}"]
 
 
 def vllm_threads_bind(resolved: ResolvedPlacement) -> str:

@@ -1,0 +1,36 @@
+# TinyLlama.c, tuned variant `hybrid-rows` (brief §12 rule 3: labelled, not stock). The same engine and driver as
+# tinyllama.yaml; the only difference is LLAMA_HYBRID_SPLIT=rows: on a hybrid placement every layer's weights are in
+# HBM except the last rows of each large matrix, which sit in the socket's DDR and are read concurrently by the last
+# cores of each team (TinyLlama.c docs/configuration.md "Planned placement", docs/results/hybrid-memory.md §0). A
+# setting, not a patch: `patched: false`. The engine accepts `rows` only with LLAMA_PLACEMENT=hybrid and a Q8
+# checkpoint, so the adapter skips every other cell (placement:rows_needs_hybrid, engine:rows_needs_q8).
+# LLAMA_HYBRID_DDR_FRACTION and LLAMA_HYBRID_DDR_CORES are left unset: the engine's defaults (`auto`, and its default
+# DDR core count) apply and are recorded in the engine's report.
+schema_version: "1.0"
+kind: engine
+key: tinyllama-rows
+family: tinyllama
+variant: hybrid-rows
+patched: false
+patches: []
+pin:
+  repo: https://github.com/LucianCrainic/TinyLlama.c
+  ref: develop
+  commit: c5c73e36f074addc08d705da7635101cda19c785
+  image: null
+  image_digest: null
+  source: "ADR-002"
+driver:
+  source: drivers/tinyllama_driver.c         # WP-3.1; FP32 vs Q8 is chosen at link time (ADR-006)
+  programs: {fp32: tinyllama_driver_fp32, q8: tinyllama_driver_q8}
+settings:
+  kv_dtype: {fp32: f32, q8: f32}             # the engine has only an F32 KV cache (ADR-009)
+  prefill_batch: null                        # LLAMA_PREFILL_BATCH; null = engine default, recorded
+  thread_policy: all-cores
+  kernels: auto                              # LLAMA_KERNELS
+  placement_strict: true                     # LLAMA_PLACEMENT_STRICT=1; hybrid requires it
+env:
+  LLAMA_HYBRID_SPLIT: rows                   # the concurrent-tier row split (needs hybrid + Q8)
+notes: >-
+  Tuned variant of tinyllama (variant hybrid-rows, labelled in run.yaml engine.variant and index.csv `variant`). Runs
+  only on hybrid-* placements with the Q8 class; the adapter derives the other LLAMA_* variables as for tinyllama.

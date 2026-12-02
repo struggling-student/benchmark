@@ -88,6 +88,19 @@ class LlamaCppEngine(Engine):
     # -- placement
     # ---------------------------------------------------------------------------------------------
 
+    @classmethod
+    def refusal(cls, config: EngineConfig, tier: str, checkpoint: str) -> tuple[str, str] | None:
+        """`hybrid` is refused: llama.cpp is placed by one `numactl` memory policy and has no way
+        to put some arenas in HBM and others in DDR (only TinyLlama.c plans both tiers)."""
+        del config, checkpoint
+        if tier == "hybrid":
+            return (
+                "placement:hybrid_unsupported",
+                "llama.cpp has no hybrid HBM+DDR placement (one numactl memory policy per "
+                "process); only TinyLlama.c runs the hybrid tier",
+            )
+        return None
+
     def placement_wrapper(self, cell: CellPlan, placement: ResolvedPlacement) -> list[str]:
         """`numactl` with the explicit CPU list and the memory policy (ADR-011 and amendment)."""
         del cell
@@ -122,6 +135,7 @@ class LlamaCppEngine(Engine):
         return args
 
     def command(self, cell: CellPlan, placement: ResolvedPlacement, paths: RunPaths) -> Command:
+        self.refuse_cell(cell, placement)
         single = placement.union()
         argv = [
             *self.placement_wrapper(cell, single),

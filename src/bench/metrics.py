@@ -1001,7 +1001,15 @@ def _perf_values(
         for where, values, count in scopes:
             target = f"phases.{phase}.{where}.roofline_fraction"
             achieved = values.get(read_field) if read_field else None
-            if tier_rate is None:
+            if ctx.tier == "hybrid":
+                ctx.notes.add(
+                    "roofline_hybrid",
+                    "a hybrid placement reads HBM and DDR at once; no single tier's ceiling "
+                    "applies, so roofline_fraction is not computed",
+                    [target],
+                    request,
+                )
+            elif tier_rate is None:
                 ctx.notes.add(
                     "calibration_missing",
                     f"calibration.roofline_gbps for tier {ctx.tier!r} is not known",

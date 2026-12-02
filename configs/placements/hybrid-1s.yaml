@@ -1,0 +1,9 @@
+# Placement treatment (brief §2.4). Resolved against the discovered topology by bench.placement (WP-1.3);
+# no NUMA node ids here. hybrid = the HBM and the DDR of the same socket at once. TinyLlama.c only: its planner
+# splits the arenas over both tiers and binds them itself (LLAMA_PLACEMENT=hybrid); llama.cpp and vLLM refuse it.
+schema_version: "1.0"
+kind: placement
+key: hybrid-1s
+tier: hybrid
+sockets: 1
+socket: 0                 # socket ordinal in topology order, not a NUMA node id

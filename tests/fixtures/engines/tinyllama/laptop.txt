@@ -21,3 +21,11 @@ command: cd '<results>/tinyllama_llama-3.2-1b_q8_ddr-1s_smoke-32x8_20261130T1200
 refused: not_enough_sockets
 ## ddr-2s q8
 refused: not_enough_sockets
+## hybrid-1s fp32
+refused: no_hbm_nodes
+## hybrid-1s q8
+refused: no_hbm_nodes
+## hybrid-2s fp32
+refused: not_enough_sockets
+## hybrid-2s q8
+refused: not_enough_sockets

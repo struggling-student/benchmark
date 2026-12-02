@@ -428,6 +428,38 @@ def test_a_placement_that_cannot_be_resolved_skips_the_cell_with_its_reason() ->
     assert ddr and not any(e.skipped for e in ddr)
 
 
+def test_hybrid_refusals_and_a_node_without_hbm_are_skips_with_their_codes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    raw = yaml.safe_load(load_campaign("pilot").source_path.read_text())
+    raw["key"] = "hybrid-probe"
+    raw["matrix"] = [
+        {
+            "engines": ["tinyllama", "tinyllama-rows", "llamacpp", "vllm"],
+            "models": ["llama-3.2-1b"],
+            "checkpoints": ["q8"],
+            "placements": ["hybrid-1s", "hybrid-2s"],
+            "suites": [{"suite": "smoke", "shapes": ["32x8"]}],
+        }
+    ]
+    path = tmp_path / "hybrid-probe.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    plan = campaign.build_plan(load_campaign(path), None)
+    flat = campaign.classify(plan, discover(FIXTURES / "topology" / "quadrant-flat"))
+    codes = {(e.cell.engine, e.cell.placement): e.skip_reason for e in flat}
+    for placement in ("hybrid-1s", "hybrid-2s"):
+        assert codes[("tinyllama", placement)] is None
+        assert codes[("tinyllama-rows", placement)] is None
+        assert codes[("llamacpp", placement)] == "placement:hybrid_unsupported"
+        assert codes[("vllm", placement)] == "placement:hybrid_unsupported"
+    cache = campaign.classify(plan, discover(FIXTURES / "topology" / "cache"))
+    tl = [e for e in cache if e.cell.engine.startswith("tinyllama")]
+    assert tl and all(e.skip_reason == "placement:no_hbm_nodes" for e in tl)
+    assert main(["campaign", str(path), "--topology", "quadrant-flat", "--list-cells"]) == 0
+    listed = capsys.readouterr().out
+    assert listed.count("\n") == 4 and "llamacpp" not in listed and "vllm" not in listed
+
+
 def test_the_fake_engine_is_rejected_in_real_campaigns(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

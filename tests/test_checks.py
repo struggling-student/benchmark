@@ -323,6 +323,23 @@ def test_placement_match_reads_the_flat_shape_of_results_format(run: Run) -> Non
     assert result_of(evaluate(run, placement_threshold=0.4), "placement_match") == "pass"
 
 
+def test_placement_match_is_skipped_for_hybrid_with_a_named_warning(run: Run) -> None:
+    """hybrid has no single requested tier: skipped (never fail), whatever the share says."""
+    run.yaml(lambda d: d["placement"].update(key="hybrid-2s", tier="hybrid", sockets=2))
+    bytes_by_tier = {"hbm": 6 * 2**30, "ddr": 2 * 2**30, "unknown": 0}
+    run.json(
+        "placement.json",
+        {
+            "requested": {"tier": "hybrid"},
+            "measured": {"bytes_by_tier": bytes_by_tier, "share_on_requested_tier": None},
+        },
+    )
+    outcome = evaluate(run, placement_threshold=0.9)
+    assert result_of(outcome, "placement_match") == "skipped"
+    assert "placement_match_hybrid" in warning_codes(outcome)
+    assert outcome.status == "valid"
+
+
 @pytest.mark.parametrize("bad", [0, -0.1, 1.5, True])
 def test_placement_threshold_must_be_a_share(run: Run, bad: Any) -> None:
     with pytest.raises(ValueError, match="placement_threshold"):

@@ -326,6 +326,16 @@ def test_compare_to_request_bound_and_landed() -> None:
     assert landing_pattern(bound, topology, rank.cpu_nodes)["dominant_tier"] == "hbm"
 
 
+def test_compare_to_request_for_hybrid_has_no_tier_share() -> None:
+    """hybrid requests both tiers: the share on "the" tier is None (not 0), nodes are scored."""
+    topology = topo("quadrant-flat")
+    rank = resolve("hybrid", 1, 0, topology=topology).ranks[0]
+    split = {rank.cpu_nodes[0]: 3 * PAGE, rank.mem_nodes[-1]: PAGE}
+    out = compare_to_request(split, rank.mem_nodes, topology, requested_tier="hybrid")
+    assert out["share_on_requested_tier"] is None and out["bytes_on_requested_tier"] is None
+    assert out["share_on_requested_nodes"] == 1.0
+
+
 def test_compare_to_request_without_bytes_or_topology() -> None:
     empty = compare_to_request({}, [2], topo(), requested_tier="hbm")
     assert empty["share_on_requested_nodes"] is None and empty["share_on_requested_tier"] is None
