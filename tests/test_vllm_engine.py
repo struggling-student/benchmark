@@ -807,6 +807,21 @@ def test_dry_run_command_matches_the_golden_file(
     assert text == golden.read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("engine_key", ["vllm", "vllm-hbm"])
+def test_both_variants_refuse_the_hybrid_tier(
+    monkeypatch: pytest.MonkeyPatch, engine_key: str
+) -> None:
+    _no_apptainer(monkeypatch)
+    plan = _plan(engine_key, placement="hybrid-2s")
+    refused = ENGINE.refusal(plan.engine, "hybrid", "q8")
+    assert refused is not None and refused[0] == "placement:hybrid_unsupported"
+    assert ENGINE.refusal(plan.engine, "hbm", "q8") is None
+    with pytest.raises(EngineError, match="hybrid_unsupported"):
+        ENGINE(plan.engine).dry_run(
+            plan, _placement("quadrant-flat", "hybrid-2s"), _dry_paths(plan)
+        )
+
+
 def test_every_golden_file_has_a_test_case() -> None:
     expected = {f"{e}_{f}_{p}.txt" for e in ENGINES for f in FIXTURES for p in PLACEMENTS}
     assert {p.name for p in GOLDEN.glob("*.txt")} == expected

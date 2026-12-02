@@ -21,3 +21,11 @@ command: cd '<results>/llamacpp_llama-3.2-1b_q8_ddr-1s_smoke-32x8_20261130T12000
 refused: not_enough_sockets
 ## ddr-2s q8
 refused: not_enough_sockets
+## hybrid-1s fp32
+refused: placement:hybrid_unsupported
+## hybrid-1s q8
+refused: placement:hybrid_unsupported
+## hybrid-2s fp32
+refused: placement:hybrid_unsupported
+## hybrid-2s q8
+refused: placement:hybrid_unsupported

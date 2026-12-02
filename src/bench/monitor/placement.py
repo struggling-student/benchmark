@@ -373,7 +373,9 @@ def compare_to_request(
     on_requested = sum(size for node, size in bytes_by_node.items() if node in requested)
     others = {node: size for node, size in bytes_by_node.items() if node not in requested}
     on_tier = None
-    if requested_tier is not None and _topology_usable(topology):
+    # `hybrid` asks for two tiers at once: there is no single requested tier to score, so the share
+    # stays None (the per-tier bytes are still reported); never 0 from matching no node.
+    if requested_tier in ("hbm", "ddr") and _topology_usable(topology):
         has_tier = (requested_tier == "ddr") or bool(topology.memory_only_nodes)  # type: ignore[union-attr]
         if has_tier:
             on_tier = sum(

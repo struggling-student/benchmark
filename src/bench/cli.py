@@ -127,7 +127,9 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     totals = plan.totals()
     print(f"{totals['cells']} cells in campaign {plan.campaign!r} (tier {plan.tier})")
     print(
-        f"cells to run: {totals['to_run']}; skipped (capacity): {totals['skipped']}; "
+        f"cells to run: {totals['to_run']}; "
+        f"skipped (capacity): {totals['skipped'] - totals['refused']}; "
+        f"skipped (engine or placement refusal): {totals['refused']}; "
         f"time unknown: {totals['unknown_time']}"
     )
     print(

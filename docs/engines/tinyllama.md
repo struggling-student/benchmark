@@ -35,8 +35,8 @@ of the recorded command (`run.yaml` `command.env`), so every value used is recor
 | Variable | Value | Why | Source |
 | --- | --- | --- | --- |
 | `LLAMA_SOCKETS` | the placement's socket count (`1` or `2`) | explicit, "for controlled comparisons"; unset it would be 2 on a dual-socket HBM node | TL-config:94, 140 |
-| `LLAMA_PLACEMENT` | `hbm-only` for `hbm-*`, `ddr` for `ddr-*` | "`hbm-only` binds all planned data to socket-local HBM"; "strict `ddr` binds the same arenas to DDR". The `hbm` preset keeps an untied input embedding in DDR, so it is not the all-HBM treatment | TL-config:96, 138-140; TL-arch:166 |
-| `LLAMA_PLACEMENT_STRICT` | `1` (setting `placement_strict`) | page placement is verified and a page on the wrong node fails the run; `hbm-only` requires it, and `0` on `ddr` selects the legacy fallback. The adapter refuses `hbm-*` with `placement_strict: false` and notes `0` as "placement not enforced" | TL-config:97, 141 |
+| `LLAMA_PLACEMENT` | `hbm-only` for `hbm-*`, `ddr` for `ddr-*`, `hybrid` for `hybrid-*` (section 9) | "`hbm-only` binds all planned data to socket-local HBM"; "strict `ddr` binds the same arenas to DDR". The `hbm` preset keeps an untied input embedding in DDR, so it is not the all-HBM treatment | TL-config:96, 138-140; TL-arch:166 |
+| `LLAMA_PLACEMENT_STRICT` | `1` (setting `placement_strict`) | page placement is verified and a page on the wrong node fails the run; `hbm-only` and `hybrid` require it, and `0` on `ddr` selects the legacy fallback. The adapter refuses `hbm-*` and `hybrid-*` with `placement_strict: false` (skip `engine:placement_not_strict`) and notes `0` as "placement not enforced" | TL-config:97, 141 |
 | `LLAMA_KERNELS` | `auto` (setting `kernels`) | `auto` takes AVX-512, and AMX for batched prefill where it can run | TL-config:57 |
 | `LLAMA_PREFILL_BATCH` | the `prefill_batch` setting, only when not `null` | prompt tokens per forward pass; unset it is the engine's default, which depends on the kernel (128 FP32 one socket, 64 two, 1024 W8A8 on AMX-INT8) and is recorded by the engine | TL-config:73; TL-arch:66 |
 
@@ -116,6 +116,8 @@ blocks (ADR-010); TinyLlama.c's own gs64 export and the W8A8 import (recorded as
 | The driver honours `--threads` and `--prefill-batch` alongside the environment above | local test (`tests/drivers`, V-TL-4); not cluster-validated |
 | A 2-socket cell's `--threads` (one socket's CPUs) starts one team of that size per socket | local test with `LLAMA_TOPOLOGY=virtual:2x2` and the adapter's own `--threads` (`tests/drivers/test_tinyllama_driver.py`); not cluster-validated (R-07) |
 | AMX-INT8 prefill is used for the gs32 repack of the 1B and 8B models | not verified (V-AMX-1) |
+| `hybrid-*` and `tinyllama-rows` commands, environment and refusals are what the golden files show (`tests/fixtures/engines/tinyllama/`, `tests/fixtures/engines/tinyllama-rows/`) | local test |
+| `LLAMA_PLACEMENT=hybrid` under `numactl --physcpubind` plans and lands as the engine's report says; `rows` runs through the driver | not verified |
 
 ## 8. The driver, the Q8 repack and requests to the engine
 
@@ -139,3 +141,37 @@ GGUF's FP16 values stored as FP32 (`scale_storage_dtype: f32`), recorded in the 
 library and header, a prewarm call, a driver-callable JSON report, `--prompt-ids` with an exact output length, errors that
 return, a header-only read, a KV reset guarantee, a per-request profile, clock documentation and one resolved-configuration
 call. The engine is not edited (brief §12 rule 7); each request names its workaround.
+
+## 9. Hybrid placement
+
+`hybrid-1s` and `hybrid-2s` (tier `hybrid`) put one model on a socket's HBM **and** DDR at once. Only TinyLlama.c does
+this: its planner keeps work, logits, exchange and norms in HBM, defaults untied embeddings, loader scratch and packed
+prefill weights to DDR, and fills HBM with whole layers up to `LLAMA_HBM_BUDGET_GIB` (default 56 per socket); the rest
+goes to DDR (TL-config:143-168). llama.cpp and vLLM refuse the tier: their cells are skipped with
+`placement:hybrid_unsupported`.
+
+- **Command.** As section 2, with `LLAMA_PLACEMENT=hybrid` and `LLAMA_PLACEMENT_STRICT=1` (the engine requires strict
+  placement for `hybrid`). The wrapper is still `numactl --physcpubind` only. The resolved placement lists the DDR and the
+  HBM nodes of each socket in `mem_nodes` with policy `engine` and a note: memory is the engine's to bind.
+- **Two variants.** `tinyllama` (stock) leaves `LLAMA_HYBRID_SPLIT` unset, so the engine's default `layers` split
+  applies. `tinyllama-rows` (`configs/engines/tinyllama-rows.yaml`, variant `hybrid-rows`, `patched: false`) sets
+  `LLAMA_HYBRID_SPLIT=rows`: every layer's weights are in HBM except the last rows of each large matrix, which sit in
+  DDR and are read by the last cores of each team at the same time (TL-config:153-165). `LLAMA_HYBRID_DDR_FRACTION`
+  and `LLAMA_HYBRID_DDR_CORES` are left at the engine's defaults (`auto`, and its default DDR core count); the values the
+  engine chose are in its report. The variant label is in `run.yaml` (`engine.variant`) and in `index.csv` (`variant`).
+  It is a tuned setting of the same engine, not a patch, and needs its own `bench build tinyllama-rows` (builds are
+  stored per engine key).
+- **What the rows variant refuses.** The engine accepts `rows` only with `LLAMA_PLACEMENT=hybrid` and a Q8 checkpoint, so
+  the planner skips its other cells: `placement:rows_needs_hybrid` on `hbm-*`/`ddr-*`, `engine:rows_needs_q8` in FP32.
+- **Other knobs.** An engine config may set any other `LLAMA_HYBRID_*`, `LLAMA_HBM_BUDGET_GIB` or `LLAMA_DDR_BUDGET_GIB`
+  in `env`; the adapter passes them through and records them (only the five variables of section 2 are refused).
+- **Capacity and time (`bench plan`).** The budget of a hybrid cell is HBM + DDR per socket, so the 70B cells are planned.
+  No hybrid rate has been measured here: the time estimate uses the DDR rates of the same engine family and socket
+  count, a conservative scheduling estimate, never a result.
+- **Checks.** `placement_match` is `skipped` with the warning `placement_match_hybrid`: there is no single requested
+  tier, so `share_on_requested_tier` is `null`; `placement.json` keeps the measured bytes per tier. The guard is the
+  engine's own strict page verification (a page on the wrong node fails the run). The harness does not compare the
+  measured bytes per tier with the engine's planned bytes (`placement_plan` of the report); not done. `roofline_fraction`
+  is `null` with `roofline_hybrid` (two tiers are read at once, so no single ceiling applies).
+- **Pin.** The configuration documentation of the pin (`c5c73e3`) already documents `hybrid`, `LLAMA_HYBRID_SPLIT=rows`
+  and `--plan-only` (TL-config:21, 138-172). Nothing here is cluster-validated.

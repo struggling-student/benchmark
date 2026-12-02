@@ -543,6 +543,75 @@ def test_a_campaign_with_the_fake_engine_is_rejected(tmp_path: Path) -> None:
     assert len(ok.cells) == 2
 
 
+# --------------------------------------------------------------------------------------------------
+# The hybrid tier (TinyLlama.c only): HBM + DDR budget, DDR rates, refusals as skips
+
+
+@pytest.mark.parametrize("ckpt", ["fp32", "q8"])
+@pytest.mark.parametrize("placement", ["hybrid-1s", "hybrid-2s"])
+def test_hybrid_budget_is_hbm_plus_ddr_so_70b_is_planned(ckpt: str, placement: str) -> None:
+    hbm = BUDGET.hbm_gib_per_socket
+    ddr = BUDGET.ddr_gib_per_socket
+    assert hbm is not None and ddr is not None
+    cap = _cap("llama-3.1-70b", ckpt, "tinyllama", placement)
+    assert cap.budget_gib_per_socket == pytest.approx(hbm + ddr)
+    assert cap.fits is True  # HBM alone refuses both (P0 §4: 0 tokens on hbm-*)
+    hbm_only = placement.replace("hybrid", "hbm")
+    assert _cap("llama-3.1-70b", ckpt, "tinyllama", hbm_only).fits is False
+
+
+def test_hybrid_budget_is_unknown_without_hbm() -> None:
+    no_hbm = dataclasses.replace(BUDGET, hbm_gib_per_socket=None)
+    assert no_hbm.tier_gib("hybrid") is None
+    assert _cap("llama-3.2-1b", "q8", "tinyllama", "hybrid-1s", budget=no_hbm).fits is None
+
+
+def test_hybrid_time_uses_the_ddr_rates_and_says_so() -> None:
+    hybrid = _time("llama-3.1-8b", "q8", "tinyllama", "hybrid-2s", 128, 128)
+    ddr = _time("llama-3.1-8b", "q8", "tinyllama", "ddr-2s", 128, 128)
+    assert hybrid.decode_tokens_per_s == pytest.approx(ddr.decode_tokens_per_s, rel=1e-9)
+    assert hybrid.total_s == pytest.approx(ddr.total_s, rel=1e-9)
+    assert any("hybrid is estimated with the DDR rates" in note for note in hybrid.notes)
+
+
+def _hybrid_campaign(tmp_path: Path) -> CampaignConfig:
+    raw = yaml.safe_load((REPO_ROOT / "configs/campaigns/pilot.yaml").read_text())
+    raw["key"] = "hybrid-probe"
+    raw["matrix"] = [
+        {
+            "engines": ["tinyllama", "tinyllama-rows", "llamacpp", "vllm", "vllm-hbm"],
+            "models": ["llama-3.1-70b"],
+            "checkpoints": ["fp32", "q8"],
+            "placements": ["hybrid-1s", "hybrid-2s", "ddr-2s"],
+            "suites": [{"suite": "smoke", "shapes": ["32x8"]}],
+        }
+    ]
+    path = tmp_path / "hybrid-probe.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    return load_campaign(path)
+
+
+def test_hybrid_refusals_are_skipped_cells_with_a_code(tmp_path: Path) -> None:
+    plan = plan_campaign(_hybrid_campaign(tmp_path))
+    by = {(p.cell.engine, p.cell.checkpoint, p.cell.placement): p for p in plan.cells}
+    for engine in ("llamacpp", "vllm", "vllm-hbm"):
+        for ckpt in ("fp32", "q8"):
+            for placement in ("hybrid-1s", "hybrid-2s"):
+                item = by[(engine, ckpt, placement)]
+                assert item.skipped and item.time is None
+                assert item.skip_code == "placement:hybrid_unsupported"
+                assert (item.skip_reason or "").startswith("placement:hybrid_unsupported: ")
+    for placement in ("hybrid-1s", "hybrid-2s"):  # TinyLlama.c runs both classes
+        for ckpt in ("fp32", "q8"):
+            assert not by[("tinyllama", ckpt, placement)].skipped
+        assert by[("tinyllama-rows", "fp32", placement)].skip_code == "engine:rows_needs_q8"
+        assert not by[("tinyllama-rows", "q8", placement)].skipped
+    assert by[("tinyllama-rows", "q8", "ddr-2s")].skip_code == "placement:rows_needs_hybrid"
+    assert by[("tinyllama", "q8", "ddr-2s")].skip_code is None
+    # 3 engines x 2 classes x 2 hybrid placements, rows fp32 on 2 hybrid, rows on ddr-2s x 2
+    assert plan.totals()["refused"] == 12 + 2 + 2
+
+
 def test_estimate_module_has_no_numa_node_literals() -> None:
     text = (REPO_ROOT / "src" / "bench" / "estimate.py").read_text()
     assert not re.findall(r"node[s]?\s*=\s*\[?[0-9]", text)

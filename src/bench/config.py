@@ -39,7 +39,7 @@ ARTIFACT_FAMILIES = ("llamacpp", "vllm", "tinyllama")
 # `fake` is the test engine of `bench.engines.fake`: it has no model artifact and no upstream.
 ENGINE_FAMILIES = (*ARTIFACT_FAMILIES, "fake")
 SHAPE_TAGS = ("prefill-heavy", "decode-heavy", "balanced", "depth", "long-prompt")
-TIERS = ("hbm", "ddr")
+TIERS = ("hbm", "ddr", "hybrid")  # hybrid: HBM + DDR at once, TinyLlama.c only
 CAMPAIGN_TIERS = ("pilot", "core", "full")
 PERF_GROUPS = ("mem", "compute", "none")
 KV_DTYPES = ("f32", "f16", "bf16")
@@ -764,10 +764,10 @@ def _parse_engine(fields: _Fields, stem: str) -> EngineConfig:
     patches = fields.req("patches", _list(_str, unique=True))
     if patched != bool(patches):
         raise fields.error("patches", "must be non-empty exactly when patched is true")
-    if patched == (variant == "stock"):
-        raise fields.error(
-            "variant", "is `stock` exactly when patched is false (ADR-007: patched is never stock)"
-        )
+    # ADR-007: a patched variant is never `stock`. An unpatched one is `stock` or a labelled tuned
+    # variant (a different setting of the same engine, brief §12 rule 3: e.g. `hybrid-rows`).
+    if patched and variant == "stock":
+        raise fields.error("variant", "must not be `stock` when patched is true (ADR-007)")
     pin_fields = fields.child("pin", ("repo", "ref", "commit", "image", "image_digest", "source"))
     assert pin_fields is not None
     pin = Pin(

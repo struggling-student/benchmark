@@ -13,8 +13,10 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-TIERS = ("hbm", "ddr")
-MEMORY_POLICIES = ("membind", "interleave")
+TIERS = ("hbm", "ddr", "hybrid")
+#: `engine`: no harness memory policy; the engine plans and binds its own memory (the `hybrid` tier,
+#: TinyLlama.c only), so no `numactl --membind/--interleave` is rendered.
+MEMORY_POLICIES = ("membind", "interleave", "engine")
 
 
 def _ids(name: str, values: Iterable[int], *, allow_empty: bool = False) -> tuple[int, ...]:
@@ -35,7 +37,7 @@ class RankPlacement:
 
     `cpus` are logical CPU ids; `cpu_nodes` are the NUMA nodes those CPUs belong to; `mem_nodes` are
     the NUMA nodes the rank's memory must come from (HBM nodes for `tier: hbm`, the DDR nodes with
-    cores for `tier: ddr`).
+    cores for `tier: ddr`, both for `tier: hybrid`, where the engine decides what goes where).
     """
 
     cpus: tuple[int, ...]
@@ -68,8 +70,8 @@ class ResolvedPlacement:
     - `tier`, `sockets`: copied from the treatment.
     - `ranks`: one entry per engine rank. llama.cpp and TinyLlama.c run one process (one rank,
       possibly spanning two sockets); vLLM runs one tensor-parallel rank per socket.
-    - `policy`: `membind` (allocate only on `mem_nodes`) or `interleave` (round-robin pages over
-      `mem_nodes`).
+    - `policy`: `membind` (allocate only on `mem_nodes`), `interleave` (round-robin pages over
+      `mem_nodes`) or `engine` (`hybrid`: the engine binds its own memory over `mem_nodes`).
     - `treatment`: the placement key (`hbm-1s` ...), for provenance.
     """
 
@@ -110,7 +112,7 @@ class ResolvedPlacement:
         """One combined rank over every rank, for single-process engines (llama.cpp, TinyLlama.c).
 
         The combined rank's ``socket`` is the lowest socket of the ranks; ``sockets`` keeps the
-        count. With more than one memory node the policy is ``interleave``.
+        count. With more than one memory node the policy is ``interleave``; ``engine`` stays.
         """
 
         if len(self.ranks) == 1:
@@ -127,7 +129,9 @@ class ResolvedPlacement:
             tier=self.tier,
             sockets=self.sockets,
             ranks=(combined,),
-            policy="membind" if len(mem_nodes) == 1 else "interleave",
+            policy="engine"
+            if self.policy == "engine"
+            else ("membind" if len(mem_nodes) == 1 else "interleave"),
             treatment=self.treatment,
             notes=self.notes,
         )

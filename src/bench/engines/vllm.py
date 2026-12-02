@@ -239,8 +239,23 @@ class VllmEngine(Engine):
     # -- command
     # -------------------------------------------------------------------------------------------
 
+    @classmethod
+    def refusal(cls, config: EngineConfig, tier: str, checkpoint: str) -> tuple[str, str] | None:
+        """`hybrid` is refused for both variants: stock vLLM does not apply the placement's memory
+        nodes at all, the patched one binds each rank to one tier's nodes (ADR-007); neither
+        splits a model over HBM and DDR (only TinyLlama.c runs the hybrid tier)."""
+        del checkpoint
+        if tier == "hybrid":
+            return (
+                "placement:hybrid_unsupported",
+                f"vLLM ({config.key}) has no hybrid HBM+DDR placement; only TinyLlama.c runs the "
+                "hybrid tier",
+            )
+        return None
+
     def _check_cell(self, plan: CellPlan, placement: ResolvedPlacement) -> int:
         """Validate the cell for this engine; return the tensor-parallel size."""
+        self.refuse_cell(plan, placement)
         ranks = len(placement.ranks)
         if ranks != placement.sockets:
             raise EngineError(

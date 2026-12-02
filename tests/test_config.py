@@ -41,7 +41,14 @@ def test_every_shipped_config_loads(kind: str) -> None:
 
 def test_shipped_keys_are_the_brief_tree() -> None:
     assert c.config_keys("model") == ["llama-3.1-70b", "llama-3.1-8b", "llama-3.2-1b"]
-    assert c.config_keys("engine") == ["fake", "llamacpp", "tinyllama", "vllm", "vllm-hbm"]
+    assert c.config_keys("engine") == [
+        "fake",
+        "llamacpp",
+        "tinyllama",
+        "tinyllama-rows",
+        "vllm",
+        "vllm-hbm",
+    ]
     assert c.config_keys("workload") == [
         "decode",
         "depth",
@@ -50,7 +57,14 @@ def test_shipped_keys_are_the_brief_tree() -> None:
         "shapes",
         "smoke",
     ]
-    assert c.config_keys("placement") == ["ddr-1s", "ddr-2s", "hbm-1s", "hbm-2s"]
+    assert c.config_keys("placement") == [
+        "ddr-1s",
+        "ddr-2s",
+        "hbm-1s",
+        "hbm-2s",
+        "hybrid-1s",
+        "hybrid-2s",
+    ]
     assert c.config_keys("campaign") == ["core", "full", "pilot", "smoke"]
 
 

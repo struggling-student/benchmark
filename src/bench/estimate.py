@@ -15,6 +15,7 @@ it. Local runs prove function, never performance.
 
 from __future__ import annotations
 
+import importlib
 import logging
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -239,6 +240,12 @@ class Budget:
     warnings: tuple[str, ...] = ()
 
     def tier_gib(self, tier: str) -> float | None:
+        """Usable GiB per socket of `tier`; `hybrid` (HBM and DDR of the same socket at once) is the
+        sum of both, `None` when either is unknown (no HBM: a Cache-mode node)."""
+        if tier == "hybrid":
+            if self.hbm_gib_per_socket is None or self.ddr_gib_per_socket is None:
+                return None
+            return self.hbm_gib_per_socket + self.ddr_gib_per_socket
         return self.hbm_gib_per_socket if tier == "hbm" else self.ddr_gib_per_socket
 
 
@@ -629,6 +636,15 @@ def cell_time(
     if wb is None:
         return None
     rate_tier = tier
+    if tier == "hybrid":
+        # No measured rate exists for the hybrid tier in this harness. Its DDR rates of the same
+        # (family, sockets) are the conservative bound (hybrid reads part of the bytes from HBM):
+        # a scheduling estimate, never a result.
+        rate_tier = "ddr"
+        notes.append(
+            "hybrid is estimated with the DDR rates of the same engine family and socket count "
+            "(no measured hybrid rate; conservative scheduling estimate)"
+        )
     if family == "vllm" and tier == "hbm" and not engine.patched:
         # P0 §5: stock vLLM asked for HBM behaves like its DDR cell (24.7 tok/s, X8:184).
         rate_tier = "ddr"
@@ -681,22 +697,41 @@ def cell_time(
 
 @dataclass(frozen=True, slots=True)
 class PlannedCell:
+    """One planned cell. `refusal` is the engine adapter's `(code, message)` when the engine cannot
+    run this tier or checkpoint class (`Engine.refusal`, e.g. `placement:hybrid_unsupported`);
+    such a cell is skipped like a capacity skip, with that code."""
+
     cell: Cell
     capacity: Capacity
     time: CellTime | None
+    refusal: tuple[str, str] | None = None
+
+    @property
+    def refused(self) -> bool:
+        return self.refusal is not None
 
     @property
     def skipped(self) -> bool:
-        return self.capacity.fits is False
+        return self.refused or self.capacity.fits is False
+
+    @property
+    def skip_code(self) -> str | None:
+        """The `index.csv` `skip_reason` code: the refusal's code, or `capacity`."""
+        if self.refusal is not None:
+            return self.refusal[0]
+        return "capacity" if self.skipped else None
 
     @property
     def skip_reason(self) -> str | None:
+        if self.refusal is not None:
+            return f"{self.refusal[0]}: {self.refusal[1]}"
         return self.capacity.reason if self.skipped else None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             **self.cell.to_dict(),
             "status": "skip" if self.skipped else "run",
+            "skip_code": self.skip_code,
             "skip_reason": self.skip_reason,
             "capacity": self.capacity.to_dict(),
             "time": None if self.time is None else self.time.to_dict(),
@@ -740,6 +775,7 @@ class CampaignPlan:
             "cells": len(self.cells),
             "to_run": len(self.to_run),
             "skipped": len(self.skipped),
+            "refused": sum(1 for p in self.skipped if p.refused),
             "unknown_time": len(self.unknown_time),
             "estimated_seconds": self.estimated_seconds,
             "estimated_node_hours": self.estimated_node_hours,
@@ -773,6 +809,19 @@ def reject_fake_engine(campaign: CampaignConfig, root: Path | None = None) -> No
                 )
 
 
+def engine_refusal(engine: EngineConfig, tier: str, checkpoint: str) -> tuple[str, str] | None:
+    """The adapter's refusal of this tier and checkpoint class (`Engine.refusal`), `None` when it
+    runs them or when the family has no adapter (nothing to refuse with)."""
+    try:
+        module = importlib.import_module(f"bench.engines.{engine.family}")
+    except ModuleNotFoundError as exc:
+        if exc.name != f"bench.engines.{engine.family}":
+            raise
+        return None
+    refused: tuple[str, str] | None = module.ENGINE.refusal(engine, tier, checkpoint)
+    return refused
+
+
 def plan_cells(
     cells: Iterable[Cell],
     protocol: Protocol,
@@ -802,14 +851,15 @@ def plan_cells(
         cap = capacity(
             model, engine, cell.checkpoint, placement, cell.context_cap, budget, kv_policy=kv_policy
         )
-        if cap.fits is None and cap.reason:
+        refused = engine_refusal(engine, placement.tier, cell.checkpoint)
+        if cap.fits is None and cap.reason and refused is None:
             warnings.append(f"{cell.cell_id}: {cap.reason}")
         time = None
-        if cap.fits is not False:
+        if cap.fits is not False and refused is None:
             time = cell_time(
                 model, engine, cell, placement, profile, protocol, warnings, kv_policy=kv_policy
             )
-        planned.append(PlannedCell(cell, cap, time))
+        planned.append(PlannedCell(cell, cap, time, refused))
     return tuple(planned), tuple(dict.fromkeys(warnings))
 
 
@@ -855,6 +905,7 @@ __all__ = [
     "budget_from_topology",
     "capacity",
     "cell_time",
+    "engine_refusal",
     "load_node_profile",
     "max_context",
     "plan_campaign",

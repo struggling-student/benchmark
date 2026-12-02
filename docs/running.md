@@ -212,7 +212,8 @@ A real `bench campaign` run writes under `<results root>/<campaign id>/` (result
   already has a baseline, none is taken. With `--no-idle` none is taken, and `idle_baseline` in `campaign.yaml` is `null`
   with `idle_baseline_not_taken`.
 - `index.csv` rows with `status: skipped`, once per cell, for capacity skips and for placements that cannot resolve on
-  the node (`skip_reason` is `capacity` or `placement:<reason>`). A skipped cell gets no run directory.
+  the node, or the engine refuses it (`skip_reason` is `capacity`, `placement:<reason>` or `engine:<reason>`, e.g.
+  `placement:hybrid_unsupported` for llama.cpp and vLLM on `hybrid-*`). A skipped cell gets no run directory.
 - One run directory per cell, then its `index.csv` row, and `agreement.csv` rows when a pair of engines finishes.
 
 ### 3.3 Resume rules

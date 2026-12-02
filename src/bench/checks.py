@@ -587,6 +587,25 @@ def _check_placement(
             None,
         )
     moments = _moments(placement.get("measured"))
+    tier = (
+        _get(ctx.run, "placement", "tier")
+        or _get(placement, "requested", "tier")
+        or _get(placement, "requested", "resolved", "tier")
+    )
+    if tier == "hybrid":
+        # No single requested tier: the per-tier bytes stay in placement.json; the guard is the
+        # engine's own strict page verification (LLAMA_PLACEMENT_STRICT=1, a wrong page fails it).
+        return (
+            ctx.skip(
+                name,
+                "placement_match_hybrid",
+                "a hybrid placement asks for HBM and DDR at once, so there is no single requested "
+                "tier to score; measured bytes per tier are in placement.json, and TinyLlama.c's "
+                "strict page verification (LLAMA_PLACEMENT_STRICT=1) checks its own plan",
+            ),
+            None,
+            None,
+        )
     shares = {
         when: block["share_on_requested_tier"]
         for when, block in moments.items()

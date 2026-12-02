@@ -39,3 +39,11 @@ placement: {"notes": [], "policy": "interleave", "ranks": [{"cpu_nodes": [0, 1, 
 wrapper: numactl --physcpubind=0-15 --interleave=0,1,2,3,4,5,6,7
 amx_expected: {"decode": false, "prefill": true}
 command: cd '<results>/llamacpp_llama-3.2-1b_q8_ddr-2s_smoke-32x8_20261130T120000Z' && numactl --physcpubind=0-15 --interleave=0,1,2,3,4,5,6,7 '<build:llamacpp/llamacpp_driver>' --run-id llamacpp_llama-3.2-1b_q8_ddr-2s_smoke-32x8_20261130T120000Z --model '<model-artifact>' --manifest '<manifest>' --manifest-sha256 abababababababababababababababababababababababababababababababab --input-tokens 32 --output-tokens 8 --context-cap 128 --warmup-requests 1 --measured-requests 6 --prewarm-seconds 30 --perf-cycle mem,compute,none --threads 16 --output-dir '<results>/llamacpp_llama-3.2-1b_q8_ddr-2s_smoke-32x8_20261130T120000Z' --flash-attn on --cache-type-k f16 --cache-type-v f16 --load-mode none --repack 1
+## hybrid-1s fp32
+refused: placement:hybrid_unsupported
+## hybrid-1s q8
+refused: placement:hybrid_unsupported
+## hybrid-2s fp32
+refused: placement:hybrid_unsupported
+## hybrid-2s q8
+refused: placement:hybrid_unsupported

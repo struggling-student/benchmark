@@ -11,12 +11,18 @@ with the engine's own `LLAMA_*` environment as the execution and placement contr
 - `LLAMA_SOCKETS`: the placement's socket count. Explicit, "for controlled comparisons"
   (TL-config:140); unset it is 2 on an HBM node (TL-config:94).
 - `LLAMA_PLACEMENT`: `hbm-only` for the `hbm` tier ("binds all planned data to socket-local
-  HBM"), `ddr` for the `ddr` tier ("binds the same arenas to DDR"; TL-config:138-140).
+  HBM"), `ddr` for the `ddr` tier ("binds the same arenas to DDR"; TL-config:138-140), `hybrid`
+  for the `hybrid` tier (the engine's planner splits the arenas over the socket's HBM and DDR;
+  TL-config:143-168).
 - `LLAMA_PLACEMENT_STRICT`: the `placement_strict` setting. Page placement is verified and a wrong
-  page fails the run; `hbm-only` requires it (TL-config:97, 141).
+  page fails the run; `hbm-only` and `hybrid` require it (TL-config:97, 141).
 - `LLAMA_KERNELS`: the `kernels` setting, the instruction set (TL-config:57).
 - `LLAMA_PREFILL_BATCH`: the `prefill_batch` setting, only when set (TL-config:73); the driver also
   receives `--prefill-batch`.
+
+`LLAMA_HYBRID_*` variables are the engine config's (`env`), never derived: the `tinyllama-rows`
+variant sets `LLAMA_HYBRID_SPLIT=rows`, which the engine accepts only with `LLAMA_PLACEMENT=hybrid`
+and a Q8 checkpoint (TL-config:153-165), so `refusal` skips its other cells.
 
 **Is TinyLlama.c wrapped in numactl?** Only for the CPU set, never for memory. The engine reads the
 topology and the process's allowed CPUs itself: "Teams pin one worker per allowed physical core and
@@ -51,14 +57,16 @@ from typing import Any
 
 from .. import artifacts, build
 from ..config import EngineConfig
-from ..placement import PlacementError, numactl_args
+from ..placement import PlacementError, physcpubind_arg
 from ..types import ResolvedPlacement
 from .base import CellPlan, Command, Engine, EngineError, RunPaths
 
 __all__ = ["ENGINE", "TinyLlamaEngine"]
 
 MODEL_FILE = "checkpoint"  # ADR-026: the v3 export, or the gs32 repack for Q8
-PLACEMENT_BY_TIER = {"hbm": "hbm-only", "ddr": "ddr"}
+PLACEMENT_BY_TIER = {"hbm": "hbm-only", "ddr": "ddr", "hybrid": "hybrid"}
+#: Tiers whose LLAMA_PLACEMENT requires LLAMA_PLACEMENT_STRICT=1 (TL-config:97).
+STRICT_TIERS = ("hbm", "hybrid")
 
 
 class TinyLlamaEngine(Engine):
@@ -124,6 +132,31 @@ class TinyLlamaEngine(Engine):
     # -- placement and environment
     # ---------------------------------------------------------------------------------------------
 
+    @classmethod
+    def refusal(cls, config: EngineConfig, tier: str, checkpoint: str) -> tuple[str, str] | None:
+        """`hbm-only` and `hybrid` need strict placement (TL-config:97); `LLAMA_HYBRID_SPLIT=rows`
+        needs `LLAMA_PLACEMENT=hybrid` and a Q8 checkpoint (TL-config:153-165)."""
+        if tier in STRICT_TIERS and not config.settings["placement_strict"]:
+            return (
+                "engine:placement_not_strict",
+                f"LLAMA_PLACEMENT={PLACEMENT_BY_TIER[tier]} requires placement_strict "
+                "(TL-config:97)",
+            )
+        if config.env.get("LLAMA_HYBRID_SPLIT") == "rows":
+            if tier != "hybrid":
+                return (
+                    "placement:rows_needs_hybrid",
+                    f"{config.key}: LLAMA_HYBRID_SPLIT=rows runs only with LLAMA_PLACEMENT=hybrid "
+                    f"(tier {tier!r} given)",
+                )
+            if checkpoint != "q8":
+                return (
+                    "engine:rows_needs_q8",
+                    f"{config.key}: LLAMA_HYBRID_SPLIT=rows needs a Q8 checkpoint "
+                    f"({checkpoint} given)",
+                )
+        return None
+
     def threads_per_rank(self, placement: ResolvedPlacement) -> int:
         """`--threads` = the team size of ONE socket (`LLAMA_THREADS`, TL-config:92), never the
         CPUs of all sockets: a planned placement refuses a team larger than one socket's allowed
@@ -150,7 +183,7 @@ class TinyLlamaEngine(Engine):
         """`numactl --physcpubind=<explicit list>` only: the engine binds its own memory."""
         del cell
         try:
-            return ["numactl", numactl_args(placement.union())[0]]
+            return ["numactl", physcpubind_arg(placement.union())]
         except PlacementError as exc:
             raise EngineError(f"cannot build the numactl wrapper: {exc}") from exc
 
@@ -159,10 +192,7 @@ class TinyLlamaEngine(Engine):
         settings = self.config.settings
         single = placement.union()
         strict = bool(settings["placement_strict"])
-        if single.tier == "hbm" and not strict:
-            raise EngineError(
-                f"{cell.run_id}: LLAMA_PLACEMENT=hbm-only requires placement_strict (TL-config:97)"
-            )
+        self.refuse_cell(cell, single)
         env = dict(self.config.env)
         env["LLAMA_SOCKETS"] = str(single.sockets)
         env["LLAMA_PLACEMENT"] = PLACEMENT_BY_TIER[single.tier]
@@ -183,6 +213,12 @@ class TinyLlamaEngine(Engine):
             )
         if not self.config.settings["placement_strict"]:
             notes.append("LLAMA_PLACEMENT_STRICT=0: legacy fallback, placement is not enforced")
+        if single.tier == "hybrid":
+            split = self.config.env.get("LLAMA_HYBRID_SPLIT", "engine default")
+            notes.append(
+                f"hybrid: the engine's planner splits the arenas over HBM and DDR "
+                f"(LLAMA_HYBRID_SPLIT={split}); the harness binds only the CPU set"
+            )
         return notes
 
     def amx_expected(self, cell: CellPlan) -> dict[str, bool]:

@@ -1302,3 +1302,20 @@ condition; add one and measure SNC4 ceilings if such a node appears. Not yet che
 formula multiplies the per-socket ceiling by the placement's sockets; hw-bench's dual-socket rate was 0.984 to 1.017 times
 the sum of the sockets alone on independent workers). First sanity check against the smoke campaign (16-token runs, not
 results): decode of 8B q8 on `hbm-1s` reads 0.45 to 0.64 of the HBM ceiling across the three engines.
+
+### ADR-044 — The `hybrid` placement tier (TinyLlama.c only) — **proposed** (work package A2, 2026-12-02; exploratory)
+
+*Context.* TinyLlama.c can place one model over a socket's HBM and DDR at once (`LLAMA_PLACEMENT=hybrid`, split by layers
+or, with `LLAMA_HYBRID_SPLIT=rows`, by matrix rows read concurrently; TL-config:143-168). No other engine can.
+*Decision.* (1) Tier `hybrid` (`hybrid-1s`, `hybrid-2s`): CPUs as for every tier, `mem_nodes` = the DDR and paired HBM
+nodes of the sockets, policy `engine` (no `numactl` memory policy); a node without HBM refuses it (`no_hbm_nodes`).
+(2) An adapter refuses what its engine cannot run (`Engine.refusal`); the planner turns that into a skipped cell
+(`placement:hybrid_unsupported` for llama.cpp and vLLM; `placement:rows_needs_hybrid`, `engine:rows_needs_q8` for the
+labelled tuned variant `tinyllama-rows`). An unpatched engine config may carry a non-`stock` variant label (tuned
+setting), a patched one never `stock` (ADR-007 unchanged). (3) `placement_match` is `skipped` with
+`placement_match_hybrid` (no single requested tier; `share_on_requested_tier` is `null`, `bytes_by_tier` kept): the guard
+is the engine's strict page verification. `roofline_fraction` is `null` with `roofline_hybrid`. (4) Capacity = HBM + DDR
+per socket; the time estimate uses the DDR rates of the same family and socket count (no measured hybrid rate).
+*Consequences.* Hybrid cells are planned and labelled; their placement is not cross-checked against the engine's planned
+per-tier bytes by the harness (not done: it would need the engine report's `placement_plan` parsed per tier). Nothing is
+cluster-validated.

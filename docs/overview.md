@@ -70,6 +70,8 @@ engines; in Q8 cells the native dtype (TinyLlama.c F32, llama.cpp F16, vLLM BF16
 | `hbm-2s` | HBM | 2 |
 | `ddr-1s` | DDR | 1 |
 | `ddr-2s` | DDR | 2 |
+| `hybrid-1s` | HBM + DDR (TinyLlama.c only) | 1 |
+| `hybrid-2s` | HBM + DDR (TinyLlama.c only) | 2 |
 
 A placement names a tier and a number of sockets. It contains no NUMA node id and no core count. Both are derived at
 run time from the discovered topology (`src/bench/topology.py`, `src/bench/placement.py`), so the same placement works

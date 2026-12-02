@@ -537,6 +537,28 @@ def test_phases_load_is_one_value(tmp_path: Path) -> None:  # "load"
     assert "bytes_read_per_token" not in load["total"]
 
 
+def test_roofline_fraction_is_null_for_hybrid_with_a_named_warning(tmp_path: Path) -> None:
+    """hybrid reads two tiers at once: no single-tier ceiling; the bytes per tier stay."""
+    result = m.compute_summary_metrics(
+        run_dir(tmp_path),
+        c.Protocol(warmup_requests=1, measured_requests=3),
+        TINY_FACTS,
+        CALIBRATION,
+        None,
+        checkpoint=F32,
+        kv_dtype="f32",
+        placement={"tier": "hybrid", "sockets": 1},
+        sockets=[0, 1],
+    )
+    pt = medians(result.phases["prefill"]["total"])
+    assert pt["roofline_fraction"] is None
+    assert pt["hbm_read_bytes"] == approx(96_000) and pt["ddr_read_bytes"] == approx(160_000)
+    fields = fields_of(result.warnings, "roofline_hybrid")
+    assert "phases.decode.total.roofline_fraction" in fields
+    assert "phases.prefill.per_socket.0.roofline_fraction" in fields
+    assert not any("roofline" in f for f in fields_of(result.warnings, "calibration_missing"))
+
+
 def test_unknown_calibration_is_null_with_warning(tmp_path: Path) -> None:
     calibration = {k: v for k, v in CALIBRATION.items() if k not in ("ref_ghz", "roofline_gbps")}
     result = summarize(run_dir(tmp_path), calibration=calibration)

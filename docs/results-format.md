@@ -127,6 +127,8 @@ writes; the list is not claimed to be complete.
 | `topology_unavailable` | placement | no topology: bytes are per node but not per tier or socket |
 | `topology_not_provable` | `run.yaml`, `summary.json`, `placement.json` | the topology is not read from NUMA sysfs (laptop fallback or a virtual topology): placement cannot be proved |
 | `calibration_missing` | `summary.json` | a calibration factor (`roofline_gbps`, `ref_ghz`) is `null`, so the derived field is `null` |
+| `roofline_hybrid` | `summary.json` | a `hybrid` run reads HBM and DDR at once: `roofline_fraction` is `null` (no single tier's ceiling applies) |
+| `placement_match_hybrid` | `summary.json` | a `hybrid` run has no single requested tier: `placement_match` is `skipped`; the per-tier bytes stay in `placement.json` and TinyLlama.c's strict page verification is the guard |
 | `monitor_error`, `monitor_conflict`, `monitor_missing`, `monitor_no_value`, `monitor_file_missing`, `monitor_file_outside_run` | `summary.json` | a monitor failed to start or to deliver: the factory raised, a monitor tried to set a store-owned or already-owned field, no monitor produced a field, a monitor produced a `null` field, or a listed file is absent or outside the run directory |
 | `finalize_error` | `summary.json` | the metrics or checks stage raised; the run is `invalid` with a failed `harness` check |
 | `perf_list_failed`, `perf_start_failed`, `perf_stop_timeout`, `perf_group_empty`, `perf_group_unknown`, `perf_no_data`, `perf_unknown_event`, `perf_alignment`, `event_fallback` | perf | `perf list` or a perf session failed, did not stop, had no usable event, printed nothing or an unrequested event, was aligned by a fallback method, or an event fell back to another one |
@@ -215,10 +217,14 @@ before the first `:` is used), or `placement:<reason>` when the placement cannot
 is a `PlacementError.reason` of `src/bench/placement.py`: `no_sockets`, `invalid_sockets`, `no_such_socket`,
 `not_enough_sockets`, `partial_multi_socket`, `no_cpu_nodes`, `no_hbm_nodes`, `hbm_pairing_unknown`, `unknown_tier`,
 `invalid_ranks`, `invalid_reserve`, `reserve_exhausts_cores`, `cpus_not_allowed`, `mems_not_allowed`,
-`multi_rank_numactl`. The full text of a skip is only printed by `bench campaign`; no column holds it.
+`multi_rank_numactl`, `engine_memory_policy`. An engine adapter that cannot run a tier or checkpoint class refuses the cell
+in the planner (`Engine.refusal`): `placement:hybrid_unsupported` (llama.cpp, vLLM on a `hybrid-*` placement),
+`placement:rows_needs_hybrid` and `engine:rows_needs_q8` (the `tinyllama-rows` variant off a hybrid placement or in an
+FP32 cell), `engine:placement_not_strict` (TinyLlama.c `hbm`/`hybrid` without `placement_strict`). The full text of a
+skip is only printed by `bench campaign`; no column holds it.
 | `engine`, `variant`, `patched` | string, string, bool | engine key, variant label, `true`/`false` |
 | `model`, `checkpoint`, `weight_format`, `kv_dtype` | string | §7.1 |
-| `placement`, `tier`, `sockets` | string, string, int | placement key, `hbm`/`ddr`, 1/2 |
+| `placement`, `tier`, `sockets` | string, string, int | placement key, `hbm`/`ddr`/`hybrid`, 1/2 |
 | `suite`, `shape_id`, `tag` | string | workload suite, shape, shape tag |
 | `input_tokens`, `output_tokens`, `context_cap` | int | |
 | `warmup_requests`, `measured_requests` | int | W, R |
@@ -580,7 +586,7 @@ RAPL `dram` does not include HBM on Xeon Max (brief §3): HBM energy is not visi
 | `snapshots[].pid`, `snapshots[].role` | int, string | role: `main`, `rank-<r>` |
 | `snapshots[].numastat_bytes` | object? | NUMA node id → bytes (`numastat -p`) |
 | `snapshots[].numa_maps_bytes` | object? | NUMA node id → `{anon, file, heap, stack, total}` bytes (`/proc/<pid>/numa_maps`) |
-| `measured` | object | `bytes_by_tier` (`hbm`, `ddr`: int?), `share_on_requested_tier` (float?) after load and after the run |
+| `measured` | object | `bytes_by_tier` (`hbm`, `ddr`: int?), `share_on_requested_tier` (float?; `null` for a `hybrid` placement, which requests both tiers) after load and after the run |
 | `variant_detected` | string? | vLLM only: the variant the placement evidence shows (`stock` lands on the cores' DDR node in Flat mode) |
 | `engine_reports` | list[string] | paths under `engine/` of engine placement reports (TinyLlama.c region report) |
 | `warnings` | list[Warning] | |

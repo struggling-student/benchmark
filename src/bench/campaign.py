@@ -188,8 +188,9 @@ def build_plan(config: CampaignConfig, topology: Topology | None) -> estimate.Ca
 def classify(plan: estimate.CampaignPlan, topology: Topology | None) -> list[Entry]:
     """Every cell with its skip verdict, in execution order: runnable cells by estimated seconds
     ascending (unknown estimates last), then the skipped ones, ties in matrix order. Capacity skips
-    are the planner's. With a topology, a placement that cannot be resolved on it skips the cell
-    (ADR-022) with the placement error's own reason."""
+    and engine refusals (`placement:hybrid_unsupported`, ...) are the planner's. With a topology, a
+    placement that cannot be resolved on it skips the cell (ADR-022) with the placement error's own
+    reason."""
     adapters: dict[str, type[Engine]] = {}
     placements: dict[str, PlacementConfig] = {}
     entries: list[Entry] = []
@@ -197,7 +198,7 @@ def classify(plan: estimate.CampaignPlan, topology: Topology | None) -> list[Ent
         cell = planned.cell
         if planned.skipped:
             detail = planned.skip_reason or "capacity"
-            entries.append(Entry(planned, detail.split(":", 1)[0].strip() or "capacity", detail))
+            entries.append(Entry(planned, planned.skip_code or "capacity", detail))
             continue
         if topology is not None:
             engine_config = load_engine(cell.engine)

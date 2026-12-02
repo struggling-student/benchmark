@@ -48,8 +48,10 @@ FIXTURES = [
     "cache",
     "laptop",
 ]
-PLACEMENTS = ["hbm-1s", "hbm-2s", "ddr-1s", "ddr-2s"]
+PLACEMENTS = ["hbm-1s", "hbm-2s", "ddr-1s", "ddr-2s", "hybrid-1s", "hybrid-2s"]
 ENGINES = {"llamacpp": llamacpp.ENGINE, "tinyllama": tinyllama.ENGINE}
+#: Engine configs with golden dumps: the stock ones plus the labelled `hybrid-rows` variant.
+GOLDEN_ENGINES = {**ENGINES, "tinyllama-rows": tinyllama.ENGINE}
 
 
 @pytest.fixture(autouse=True)
@@ -93,13 +95,18 @@ def _with_settings(config: c.EngineConfig, **settings: Any) -> c.EngineConfig:
 
 def dump(engine_key: str, fixture: str) -> str:
     topology = discover(TOPOLOGIES / fixture)
-    engine = ENGINES[engine_key](c.load_engine(engine_key))
+    engine = GOLDEN_ENGINES[engine_key](c.load_engine(engine_key))
     lines = [
         f"# {engine_key}, topology fixture {fixture}: dry-run dumps (tests/test_native_engines.py)"
     ]
     for placement_key in PLACEMENTS:
         for checkpoint in c.CHECKPOINT_CLASSES:
             lines.append(f"## {placement_key} {checkpoint}")
+            tier = c.load_placement(placement_key).tier
+            refused = engine.refusal(engine.config, tier, checkpoint)
+            if refused is not None:
+                lines.append(f"refused: {refused[0]}")
+                continue
             try:
                 placement = _resolve(placement_key, topology, engine.rank_mode)
             except PlacementError as exc:
@@ -117,7 +124,7 @@ def dump(engine_key: str, fixture: str) -> str:
 
 
 @pytest.mark.parametrize("fixture", FIXTURES)
-@pytest.mark.parametrize("engine_key", sorted(ENGINES))
+@pytest.mark.parametrize("engine_key", sorted(GOLDEN_ENGINES))
 def test_dry_run_dumps_match_the_golden_files(engine_key: str, fixture: str) -> None:
     actual = dump(engine_key, fixture)
     path = GOLDEN / engine_key / f"{fixture}.txt"
@@ -129,7 +136,7 @@ def test_dry_run_dumps_match_the_golden_files(engine_key: str, fixture: str) -> 
 
 
 def test_golden_files_cover_every_fixture_and_nothing_else() -> None:
-    for engine_key in ENGINES:
+    for engine_key in GOLDEN_ENGINES:
         on_disk = sorted(p.stem for p in (GOLDEN / engine_key).glob("*.txt"))
         assert on_disk == sorted(FIXTURES)
 
@@ -150,7 +157,7 @@ def _command(
 ):
     topology = discover(TOPOLOGIES / fixture)
     engine_config = config or c.load_engine(engine_key)
-    engine = ENGINES[engine_key](engine_config)
+    engine = GOLDEN_ENGINES[engine_key](engine_config)
     plan = _plan(engine_key, checkpoint, placement_key, engine_config)
     return engine, plan, engine.dry_run(plan, _resolve(placement_key, topology, engine.rank_mode))
 
@@ -327,6 +334,62 @@ def test_tinyllama_refuses_a_config_env_that_shadows_a_derived_variable() -> Non
     extra = dataclasses.replace(c.load_engine("tinyllama"), env={"LLAMA_PROFILE": "1"})
     _, _, command = _command("tinyllama", config=extra)
     assert command.env["LLAMA_PROFILE"] == "1"  # other variables pass through, recorded
+
+
+# -- the hybrid tier
+
+
+def test_tinyllama_hybrid_environment_and_wrapper() -> None:
+    engine, plan, command = _command("tinyllama", "fp32", "hybrid-2s")
+    assert command.env["LLAMA_PLACEMENT"] == "hybrid"
+    assert command.env["LLAMA_PLACEMENT_STRICT"] == "1"
+    assert command.env["LLAMA_SOCKETS"] == "2"
+    assert command.argv[:2] == ("numactl", "--physcpubind=0-7")  # CPU set only
+    assert not any(arg.startswith(("--membind", "--interleave")) for arg in command.argv)
+    assert _option(command.argv, "--threads") == "4"  # one socket's team
+    # LLAMA_HYBRID_* comes from the engine config and passes through (not a derived variable)
+    knobs = {"LLAMA_HYBRID_SPLIT": "layers", "LLAMA_HBM_BUDGET_GIB": "48"}
+    tuned = dataclasses.replace(c.load_engine("tinyllama"), env=knobs)
+    _, _, command = _command("tinyllama", "q8", "hybrid-1s", config=tuned)
+    assert {k: command.env[k] for k in knobs} == knobs
+
+
+def test_tinyllama_hybrid_needs_strict_placement() -> None:
+    loose = _with_settings(c.load_engine("tinyllama"), placement_strict=False)
+    assert tinyllama.ENGINE.refusal(loose, "hybrid", "q8") == (
+        "engine:placement_not_strict",
+        "LLAMA_PLACEMENT=hybrid requires placement_strict (TL-config:97)",
+    )
+    with pytest.raises(EngineError, match="requires placement_strict"):
+        _command("tinyllama", "q8", "hybrid-1s", config=loose)
+
+
+def test_tinyllama_rows_variant_is_labelled_and_refuses_fp32_and_non_hybrid() -> None:
+    config = c.load_engine("tinyllama-rows")
+    assert (config.family, config.variant, config.patched) == ("tinyllama", "hybrid-rows", False)
+    assert config.env == {"LLAMA_HYBRID_SPLIT": "rows"}
+    stock = c.load_engine("tinyllama")
+    assert (config.pin, config.driver) == (stock.pin, stock.driver)
+    assert tinyllama.ENGINE.refusal(config, "hybrid", "q8") is None
+    assert tinyllama.ENGINE.refusal(config, "hybrid", "fp32")[0] == "engine:rows_needs_q8"
+    for tier in ("hbm", "ddr"):
+        assert tinyllama.ENGINE.refusal(config, tier, "q8")[0] == "placement:rows_needs_hybrid"
+    with pytest.raises(EngineError, match="rows_needs_q8"):
+        _command("tinyllama-rows", "fp32", "hybrid-2s")
+    with pytest.raises(EngineError, match="rows_needs_hybrid"):
+        _command("tinyllama-rows", "q8", "hbm-2s")
+    _, _, command = _command("tinyllama-rows", "q8", "hybrid-2s")
+    assert command.env["LLAMA_HYBRID_SPLIT"] == "rows"
+    assert command.env["LLAMA_PLACEMENT"] == "hybrid"
+    assert tinyllama.ENGINE(config).describe()["variant"] == "hybrid-rows"  # run.yaml engine block
+
+
+def test_llamacpp_refuses_hybrid() -> None:
+    assert llamacpp.ENGINE.refusal(c.load_engine("llamacpp"), "hybrid", "q8")[0] == (
+        "placement:hybrid_unsupported"
+    )
+    with pytest.raises(EngineError, match="hybrid_unsupported"):
+        _command("llamacpp", "q8", "hybrid-1s")
 
 
 def test_adapters_refuse_the_wrong_family() -> None:

@@ -209,7 +209,9 @@ Names are in results-format §8.3. The definitions:
   this repository.
 - `roofline_fraction`: the achieved read GB/s of the placement's tier over `calibration.roofline_gbps` of that tier.
   Per socket it uses the socket's read GB/s and the per-socket roofline. The total uses the total read GB/s over
-  (roofline × the placement's sockets). With no roofline the value is `null` with `calibration_missing`.
+  (roofline × the placement's sockets). With no roofline the value is `null` with `calibration_missing`. On a
+  `hybrid` placement (HBM and DDR read at once) it is `null` with `roofline_hybrid`: no single tier's ceiling applies, and
+  the per-tier read bytes and GB/s are still reported.
 - `ghz_effective = cycles / ref_cycles × ref_ghz`. With no `ref_ghz` the value is `null` with `calibration_missing`.
 
 ## 7. Energy
