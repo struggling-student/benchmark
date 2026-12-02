@@ -5,6 +5,13 @@ Last update: 2026-12-02.
 
 ## Phase
 
+**Exploratory campaign — 2026-12-02 (in progress; brief: `main-agent-instructions.md`, not committed).** Plan:
+1. Orient (done): both flat nodes idle and accept jobs; 8B and 70B fp32/q8 artifacts for all three families and the three builds are on the cluster; TinyLlama.c `develop` is at `b227bf5`.
+2. Phase A in parallel worktrees: A1 metrics audit (`docs/explore/METRICS_AUDIT.md`), A2 `hybrid-1s`/`hybrid-2s` placements (tier `hybrid`, TinyLlama.c only) and the `tinyllama-rows` variant (`variant: hybrid-rows`), A3 `explore-q8`/`explore-fp32` campaigns and `submit-campaign.sh --cells-from`; TinyLlama.c pin bump to `b227bf5` (revert to `c5c73e3` if it fails).
+3. Hybrid smoke cells on a node (8B Q8 `hybrid-1s`, 70B Q8 `hybrid-2s`, both TinyLlama.c variants), then `bench plan` against the ≤ 22 node-hour budget (trim ladder of the brief §5.4).
+4. Phase B: `explore-q8` split into two disjoint cell lists, one per flat node, then `explore-fp32`; R = 3, prewarm 30 s.
+5. Phase C: tables outside the repository (`../bench-analysis/`), refreshed after each runner report; then this section gets the results.
+
 **Smoke campaign — 2026-12-02 (`smoke`, one flat node).** The `smoke` campaign (configs/campaigns/smoke.yaml: the `smoke` suite, 32x8 and
 128x16, on every model, checkpoint class, engine and placement of `full`, with its reduced 70B set) ran to the end on a
 flat node: 118 cells (96 of 1B and 8B, 22 of 70B), **118 `valid`**, none invalid, none retried. Measured from the cells' own
