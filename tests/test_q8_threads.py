@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).parent / "fixtures" / "topology"))
 import make_fixtures  # noqa: E402
 
 FIXTURES = Path(__file__).parent / "fixtures" / "topology"
-CORES = 48
+CORES = 56
 TRIMMED = {
     "hbm-1s-c14": ("hbm", 1, 14),
     "hbm-1s-c28": ("hbm", 1, 28),
@@ -29,13 +29,14 @@ TRIMMED = {
     "ddr-1s-c42": ("ddr", 1, 42),
     "hbm-2s-c28": ("hbm", 2, 28),
     "hbm-2s-c42": ("hbm", 2, 42),
+    "hbm-2s-c55": ("hbm", 2, 55),
     "hybrid-2s-c28": ("hybrid", 2, 28),
 }
 
 
 @pytest.fixture(scope="module")
 def big_flat(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """A synthetic flat 2-socket node with 48 cores per socket (the fixtures' own have 4)."""
+    """A synthetic flat 2-socket node with 56 cores per socket (the fixtures' own have 4)."""
     gib = 1024 * 1024
     spec = make_fixtures.Spec(
         model=make_fixtures.XEON_MAX,
@@ -116,7 +117,7 @@ def test_cores_per_socket_must_be_a_positive_integer(tmp_path: Path) -> None:
 def test_the_thread_count_is_part_of_the_cell_id() -> None:
     cells = expand_campaign(load_campaign("q8-threads"))
     ids = {cell.cell_id for cell in cells}
-    assert len(ids) == len(cells) == 15
+    assert len(ids) == len(cells) == 15  # 11 decode (ddr-1s-c42 dropped, hbm-2s-c55 added), 2 depth, 2 70B
     assert "tinyllama_llama-3.1-8b_q8_hbm-1s-c14_decode-128x512" in ids
     assert "tinyllama_llama-3.1-8b_q8_hbm-1s_decode-128x512" in ids
 
@@ -153,9 +154,11 @@ def test_dry_run_shows_the_trimmed_threads_and_cpus(
     c14 = next(b for k, b in blocks.items() if "_hbm-1s-c14_decode" in k)
     assert "--threads 14 " in c14 + " " and "--physcpubind=0-13" in c14
     c42 = next(b for k, b in blocks.items() if "_hbm-2s-c42_decode" in k)
-    assert "--threads 42 " in c42 + " " and "--physcpubind=0-41,48-89" in c42
+    assert "--threads 42 " in c42 + " " and "--physcpubind=0-41,56-97" in c42
     full = next(b for k, b in blocks.items() if "_hbm-1s_decode" in k)
-    assert "--threads 48 " in full + " " and "--physcpubind=0-47" in full
+    assert "--threads 56 " in full + " " and "--physcpubind=0-55" in full
+    c55 = next(b for k, b in blocks.items() if "_hbm-2s-c55_decode" in k)
+    assert "--threads 55 " in c55 + " " and "--physcpubind=0-54,56-110" in c55
 
 
 # --- summary.json thread facts and the thread_count check ---------------------------------------

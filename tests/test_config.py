@@ -70,6 +70,7 @@ def test_shipped_keys_are_the_brief_tree() -> None:
         "hbm-2s",
         "hbm-2s-c28",
         "hbm-2s-c42",
+        "hbm-2s-c55",
         "hybrid-1s",
         "hybrid-2s",
         "hybrid-2s-c28",

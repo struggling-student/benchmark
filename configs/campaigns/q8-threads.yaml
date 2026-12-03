@@ -18,12 +18,13 @@ protocol:
   cv_threshold: 0.05
   placement_threshold: 0.70   # ADR-042
 matrix:
-  # 8B decode: one socket and two sockets, HBM and DDR, from 14 cores per socket to all of them
+  # 8B decode: one socket and two sockets, HBM and DDR, from 14 cores per socket to all of them. DDR saturates by 28
+  # cores, so no ddr-1s-c42; hbm-2s-c55 leaves one idle core per socket for the harness's helpers (preemption control)
   - engines: [tinyllama]
     models: [llama-3.1-8b]
     checkpoints: [q8]
     placements:
-      [hbm-1s-c14, hbm-1s-c28, hbm-1s-c42, hbm-1s, ddr-1s-c14, ddr-1s-c28, ddr-1s-c42, ddr-1s, hbm-2s-c28, hbm-2s-c42, hbm-2s]
+      [hbm-1s-c14, hbm-1s-c28, hbm-1s-c42, hbm-1s, ddr-1s-c14, ddr-1s-c28, ddr-1s, hbm-2s-c28, hbm-2s-c42, hbm-2s-c55, hbm-2s]
     suites:
       - {suite: decode, shapes: [128x512]}
   # 8B at depth: 14 cores against all cores, HBM, one socket
