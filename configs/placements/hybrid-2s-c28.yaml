@@ -1,0 +1,8 @@
+# hybrid-2s-c28: hybrid-2s with only the first 28 physical cores of each socket used (the team size is 28 per socket).
+# Same tier, sockets and socket as hybrid-2s; the cores left out stay idle and are the helper reserve.
+schema_version: "1.0"
+kind: placement
+key: hybrid-2s-c28
+tier: hybrid
+sockets: 2
+cores_per_socket: 28

@@ -319,6 +319,7 @@ def _placement(
             config.sockets,
             config.socket or 0,
             topology=topology,
+            cores_per_socket=config.cores_per_socket,
             ranks=mode,
         )
         return dataclasses.replace(resolved, treatment=config.key)

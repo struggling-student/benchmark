@@ -1,0 +1,8 @@
+# hbm-2s-c55: hbm-2s with only the first 55 physical cores of each socket used (the team size is 55 per socket).
+# Same tier, sockets and socket as hbm-2s; the cores left out stay idle and are the helper reserve.
+schema_version: "1.0"
+kind: placement
+key: hbm-2s-c55
+tier: hbm
+sockets: 2
+cores_per_socket: 55

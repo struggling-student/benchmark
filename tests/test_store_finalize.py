@@ -250,6 +250,7 @@ def test_summary_has_metrics_phases_parameters_checks_and_variant(tmp_path: Path
     )  # measured before summary.json was written
     assert "variant_detected" in summary and summary["variant_detected"] is None
     assert "variant_check" in summary
+    assert "threads" in summary  # None for the fake engine, the thread facts for TinyLlama.c
     # the placeholders of the stub checks and of the metrics are gone
     assert "metrics_not_computed" not in codes(summary["warnings"])
     assert not any("WP-5" in (c["detail"] or "") for c in summary["checks"].values())

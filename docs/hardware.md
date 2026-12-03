@@ -126,6 +126,14 @@ this checkout):
   parameter exists because the prior art kept one core per socket spare (cores 55 and 111 in the 70B runs, the vLLM client
   pinned to core 55; `docs/refactor/phase0/tinyllama-prior-art.md` B.2 to B.4). `helper_cpu()` returns a reserved CPU on the
   lowest socket in use, or `None` when nothing was reserved. Making `reserve` a setting is not done.
+- **Cores per socket.** An optional placement field `cores_per_socket` (a positive integer, at most the socket's physical
+  cores; `resolve(cores_per_socket=N)`) keeps the first N physical cores of each socket in ascending CPU id (the lowest
+  SMT sibling, as above), so TinyLlama.c's `--threads` (the CPUs of one socket) and `--physcpubind` both shrink. A larger
+  value is refused (`cores_per_socket_too_large`). Absent = every core, as before. The cores left out count as reserved
+  for `helper_cpu()` (it returns the first of them). The shipped `-cN` files (`hbm-1s-c14`, `-c28`, `-c42`, `ddr-1s-c14`,
+  `-c28`, `-c42`, `hbm-2s-c28`, `-c42`, `hybrid-2s-c28`) are their base placement plus the field; the placement key, so
+  the cell id, carries the thread count. The planner and the estimator accept the field and scale nothing: the estimates
+  are those of the base placement.
 - **Single-process engines.** `ResolvedPlacement.union()` merges the ranks into one: all CPUs, all CPU nodes, all memory
   nodes, policy `interleave` when there is more than one memory node (the `hbm-2s` row above).
 - **Threads.** The adapters take `--threads` from the resolved CPUs (`thread_policy` of the engine config: `all-cores` or

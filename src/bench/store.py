@@ -656,6 +656,7 @@ _STORE_FIELDS = frozenset(
         "phases",
         "variant_detected",
         "variant_check",
+        "threads",
     }
 )
 
@@ -2016,6 +2017,7 @@ def _finalize(
         "checks": {},
         "variant_detected": None,
         "variant_check": None,
+        "threads": None,
         "driver_exit_code": exit_code,
         "requests": {
             "warmup": plan.protocol.warmup_requests,
@@ -2087,7 +2089,12 @@ def _finalize(
         stage_failed(
             "checks",
             exc,
-            [*(f"checks.{name}" for name in CHECK_NAMES), "variant_detected", "variant_check"],
+            [
+                *(f"checks.{name}" for name in CHECK_NAMES),
+                "variant_detected",
+                "variant_check",
+                "threads",
+            ],
         )
 
     # The store's own check: did the harness itself get through the run and its finalization?
@@ -2105,6 +2112,7 @@ def _finalize(
         warnings.extend(checked.warnings)
         summary["variant_detected"] = checked.variant_detected
         summary["variant_check"] = checked.variant_check
+        summary["threads"] = checked.threads
     else:
         for name in CHECK_NAMES:
             checks[name] = _check("skipped", "the checks stage failed (see the harness check)")

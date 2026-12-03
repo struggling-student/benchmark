@@ -1319,3 +1319,16 @@ per socket; the time estimate uses the DDR rates of the same family and socket c
 *Consequences.* Hybrid cells are planned and labelled; their placement is not cross-checked against the engine's planned
 per-tier bytes by the harness (not done: it would need the engine report's `placement_plan` parsed per tier). Nothing is
 cluster-validated.
+
+### ADR-045 — A thread count per placement: `cores_per_socket` — **proposed** (work package q8-threads, 2026-12-03; exploratory)
+
+*Context.* TinyLlama.c's team size is the CPU count of one socket of the resolved placement, and the resolver always kept
+every physical core, so no campaign could vary it.
+*Decision.* (1) An optional placement field `cores_per_socket` keeps the first N physical cores (lowest SMT sibling,
+ascending CPU id) of each socket; more than the socket has is refused (`cores_per_socket_too_large`). The thread count
+is part of the placement key, hence of the cell id (`hbm-1s-c14`). (2) The cores left out are reserved cores, so
+`helper_cpu()` returns the first of them. (3) `summary.json` gains `threads` (requested and started per rank, totals)
+and the check `thread_count` fails a TinyLlama.c cell whose started team differs from the requested one or whose size is
+unknown. (4) The planner and estimator accept the field and scale nothing.
+*Consequences.* A trimmed run is not a full-socket run: the roofline fraction (a full-socket ceiling) reads below 1 by
+construction. Nothing is cluster-validated.

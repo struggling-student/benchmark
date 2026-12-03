@@ -59,11 +59,21 @@ def test_shipped_keys_are_the_brief_tree() -> None:
     ]
     assert c.config_keys("placement") == [
         "ddr-1s",
+        "ddr-1s-c14",
+        "ddr-1s-c28",
+        "ddr-1s-c42",
         "ddr-2s",
         "hbm-1s",
+        "hbm-1s-c14",
+        "hbm-1s-c28",
+        "hbm-1s-c42",
         "hbm-2s",
+        "hbm-2s-c28",
+        "hbm-2s-c42",
+        "hbm-2s-c55",
         "hybrid-1s",
         "hybrid-2s",
+        "hybrid-2s-c28",
     ]
     assert c.config_keys("campaign") == [
         "core",
@@ -71,6 +81,8 @@ def test_shipped_keys_are_the_brief_tree() -> None:
         "explore-q8",
         "full",
         "pilot",
+        "q8-threads",
+        "q8-threads-drift",
         "smoke",
     ]
 
@@ -311,7 +323,7 @@ def test_unknown_engine_setting_is_kept_and_warned(tmp_path: Path) -> None:
 def test_placements_have_no_node_ids() -> None:
     for key in c.config_keys("placement"):
         placement = c.load_placement(key)
-        tier, sockets = key.split("-")
+        tier, sockets = key.split("-")[:2]  # `<tier>-<n>s[-cN]`
         assert (placement.tier, f"{placement.sockets}s") == (tier, sockets)
         assert placement.socket == (0 if placement.sockets == 1 else None)
     text = "".join(p.read_text() for p in (ROOT / "configs/placements").glob("*.yaml"))

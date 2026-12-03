@@ -214,6 +214,7 @@ def classify(plan: estimate.CampaignPlan, topology: Topology | None) -> list[Ent
                     config.sockets,
                     config.socket or 0,
                     topology=topology,
+                    cores_per_socket=config.cores_per_socket,
                     ranks=getattr(adapter, "rank_mode", "single"),
                 )
             except PlacementError as exc:

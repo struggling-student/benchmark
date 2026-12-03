@@ -1,0 +1,9 @@
+# ddr-1s-c28: ddr-1s with only the first 28 physical cores of each socket used (the team size is 28 per socket).
+# Same tier, sockets and socket as ddr-1s; the cores left out stay idle and are the helper reserve.
+schema_version: "1.0"
+kind: placement
+key: ddr-1s-c28
+tier: ddr
+sockets: 1
+socket: 0
+cores_per_socket: 28
