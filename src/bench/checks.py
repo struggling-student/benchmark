@@ -80,6 +80,7 @@ CHECK_NAMES = (
     "request_count",
     "prewarm",
     "placement_match",
+    "thread_count",
     "amx_prefill",
     "amx_unexpected",
     "amx_build",
@@ -127,7 +128,8 @@ class CheckResult:
     `valid` or `invalid`; `reasons` are the Reasons of the failed checks; `warnings` are the
     Warnings of skipped and `warn` checks plus the ones found on the way (results-format §4.1).
     `variant_detected` is the vLLM variant the memory shows (`stock`, `hbm-patched`,
-    `undetermined`), `None` when it was not decided; `variant_check` is its detail.
+    `undetermined`), `None` when it was not decided; `variant_check` is its detail. `threads` is
+    the thread facts of a TinyLlama.c run (`_thread_facts`).
     """
 
     checks: dict[str, dict[str, Any]]
@@ -136,6 +138,8 @@ class CheckResult:
     warnings: list[dict[str, Any]]
     variant_detected: str | None = None
     variant_check: dict[str, Any] | None = None
+    #: The `threads` object of `summary.json` (`None` for engines other than TinyLlama.c).
+    threads: dict[str, Any] | None = None
 
     @property
     def valid(self) -> bool:
@@ -645,6 +649,61 @@ def _check_placement(
     return _check(PASS, f"every measured share is >= {threshold}", shares), variant, variant_detail
 
 
+# -- threads ---------------------------------------------------------------------------------------
+
+
+def _thread_facts(ctx: _Ctx) -> dict[str, Any] | None:
+    """The `threads` object of `summary.json`, TinyLlama.c runs only (`None` for other engines):
+    the team size the placement asks for per rank (`--threads`: the CPUs of one rank) and the one
+    the engine started (`engine/driver.json` `resolved.threads`, `null` when the teams differ or the
+    file is missing), with the rank count and both totals."""
+    family = _get(ctx.run, "engine", "family") or str(ctx.cell("engine") or "")
+    if not str(family).startswith("tinyllama"):
+        return None
+    ranks = _requested_ranks(ctx)
+    counts = {len(r["cpus"]) for r in ranks or [] if isinstance(r.get("cpus"), list)}
+    requested = counts.pop() if len(counts) == 1 else None
+    started = _get(ctx.inputs.driver, "resolved", "threads")
+    if not isinstance(started, int) or isinstance(started, bool) or started < 1:
+        started = None
+    count = len(ranks) if ranks else None
+    return {
+        "requested_per_rank": requested,
+        "started_per_rank": started,
+        "ranks": count,
+        "requested_total": requested * count if requested and count else None,
+        "started_total": started * count if started and count else None,
+    }
+
+
+def _check_thread_count(ctx: _Ctx, facts: dict[str, Any] | None) -> dict[str, Any]:
+    """TinyLlama.c: the team size the engine started must equal the one the placement requested.
+    It fails too when either cannot be determined. Other engines: `skipped` (`not_applicable`)."""
+    name = "thread_count"
+    if facts is None:
+        return ctx.skip(name, "not_applicable", "only TinyLlama.c has a thread count per team")
+    requested, started = facts["requested_per_rank"], facts["started_per_rank"]
+    if requested is None or started is None:
+        missing = [
+            what
+            for what, value in (("requested", requested), ("started", started))
+            if value is None
+        ]
+        return _check(
+            FAIL,
+            f"the {' and '.join(missing)} threads per rank cannot be determined "
+            "(placement.json or run.yaml ranks, engine/driver.json resolved.threads)",
+            facts,
+        )
+    if requested != started:
+        return _check(
+            FAIL,
+            f"the engine started {started} threads per rank, the placement requested {requested}",
+            facts,
+        )
+    return _check(PASS, f"{started} threads per rank, as requested", facts)
+
+
 # -- perf ------------------------------------------------------------------------------------------
 
 
@@ -1014,6 +1073,8 @@ def evaluate_run(
     checks["request_count"] = _check_request_count(ctx)
     checks["prewarm"] = _check_prewarm(ctx)
     checks["placement_match"], variant, variant_detail = _check_placement(ctx, placement_threshold)
+    thread_facts = _thread_facts(ctx)
+    checks["thread_count"] = _check_thread_count(ctx, thread_facts)
     checks["amx_prefill"], checks["amx_unexpected"] = _check_amx(ctx, perf, amx_busy_cycles)
     checks["amx_build"] = _check_amx_build(ctx)
     checks["no_multiplexing"] = _check_multiplexing(
@@ -1036,6 +1097,7 @@ def evaluate_run(
         warnings=ctx.warnings,
         variant_detected=variant,
         variant_check=variant_detail,
+        threads=thread_facts,
     )
 
 

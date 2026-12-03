@@ -511,6 +511,7 @@ Keys of `summary.json` that the table above does not list (added 2026-12-01; pen
 | `driver_signal` | string? | present with `driver_exit_code: null` when a signal ended the driver |
 | `process_tree` | object | `interval_ms` (int), `samples` (int), `processes` (list of `{pid, name, peak_rss_bytes, first_seen_ns, last_seen_ns}`), `peak_rss_sum_of_process_peaks_bytes` (int: the upper bound that sums the per-process peaks; `peak_rss_bytes` is the peak of the summed samples). Source: the process monitor, which also writes `process.csv.gz` (§7.10). Absent or partial with a `process_unavailable` warning |
 | `monitors` | list[object] | one per monitor of the run: `name`, `output_dir` (string?, relative to the run directory), `files` (list[string], relative), `errors` (list[string]); `[]` when no monitor ran |
+| `threads` | object? | TinyLlama.c runs only (`null` for other engines; added 2026-12-03; pending Lucian's review, Q-10): `requested_per_rank` (int?: the CPUs of one rank in the placement, that is `--threads`), `started_per_rank` (int?: the team size the engine started, `engine/driver.json` `resolved.threads`; `null` when the file lacks it or the teams differ in size), `ranks` (int?), `requested_total` and `started_total` (int?: per rank times `ranks`) |
 | `perf.reason` | string? | why perf is unavailable (`null` when available) |
 | `perf.command_prefix` | list[string]? | the prefix put before `perf` (for example `sudo`), `null` when unavailable |
 | `perf.events` | object | group → event name → the probe's description of the event (as resolved on this node; `{}` when unavailable) |
@@ -723,6 +724,7 @@ A `fail` makes the run `invalid` with a Reason; `warn` adds a warning only.
 | `manifest_hash` | `manifest_sha256` differs from `workload.manifest.prompt_sha256` | brief §4.6 |
 | `request_count` | not exactly W warm-ups and R measured requests | brief §4.2 |
 | `placement_match` | the measured share on the requested tier is below the documented threshold (set in WP-5.2) | brief §4.6 |
+| `thread_count` | TinyLlama.c only: the team size the engine started differs from the requested one, or either cannot be determined (`skipped`, `not_applicable`, for other engines); added 2026-12-03, pending Lucian's review, Q-10 | `summary.json` `threads` |
 | `amx_prefill` | `amx_expected.prefill` is true and `amx_busy_cycles` in prefill is 0 (skipped, with a warning, when perf is unavailable) | ADR-012 |
 | `amx_unexpected` | never fails: `warn` when AMX busy > 0 where not expected | ADR-012 |
 | `no_multiplexing` | any perf event has `running_pct < 100` | brief §4.5 |
@@ -738,6 +740,7 @@ Additions (added 2026-12-01; pending Lucian's review, Q-10):
   exactly one of each); `amx_build` after `amx_unexpected`: fails when `amx_expected` is true in a phase and
   `engine.build` says AMX kernels were not compiled in (`amx_compiled`, else the `isa` sentence; value
   `{amx_compiled, source, phases}`; skipped with `build_amx_unknown`, `build_not_recorded` or `not_applicable`).
+- `thread_count` (added 2026-12-03; pending Lucian's review, Q-10) stands right after `placement_match` in `checks`.
 - Since R-3, `amx_unexpected` judges decode only on perf intervals that do not overlap that request's prefill, and
   `no_multiplexing` only on counted rows.
 - `placement_match` and the vLLM variant check use `protocol.placement_threshold` (R-2; 0.70 in the shipped campaigns,
