@@ -102,7 +102,9 @@ def _pick_sockets(topology: Topology, sockets: int, socket: int) -> list[int]:
     return available
 
 
-def _socket_rank(topology: Topology, tier: str, socket: int, reserve: int) -> RankPlacement:
+def _socket_rank(
+    topology: Topology, tier: str, socket: int, reserve: int, keep: int | None = None
+) -> RankPlacement:
     cpu_nodes = list(topology.cpu_nodes_of_socket(socket))
     if not cpu_nodes:
         raise PlacementError("no_cpu_nodes", f"socket {socket} has no CPU node")
@@ -133,6 +135,13 @@ def _socket_rank(topology: Topology, tier: str, socket: int, reserve: int) -> Ra
             f"reserving {reserve} cores leaves none of the {len(cores)} cores of socket {socket}",
         )
     cpus = cores[: len(cores) - reserve]
+    if keep is not None:
+        if keep > len(cpus):
+            raise PlacementError(
+                "cores_per_socket_too_large",
+                f"cores_per_socket {keep} exceeds the {len(cpus)} cores of socket {socket}",
+            )
+        cpus = cpus[:keep]  # the first `keep` physical cores in ascending CPU id
     return RankPlacement(socket=socket, cpus=cpus, cpu_nodes=cpu_nodes, mem_nodes=mem_nodes)
 
 
@@ -165,9 +174,14 @@ def resolve(
     *,
     topology: Topology | None = None,
     reserve_cores_per_socket: int = 0,
+    cores_per_socket: int | None = None,
     ranks: RankMode = "per-socket",
 ) -> ResolvedPlacement:
     """Resolve a treatment on ``topology`` (discovered from ``/`` when ``None``).
+
+    ``cores_per_socket`` keeps only the first N physical cores of each socket (ascending CPU id,
+    lowest SMT sibling); ``None`` keeps all. The cores left out are reserved cores, so
+    ``helper_cpu`` returns the first of them.
 
     ``socket`` selects the socket of a 1-socket treatment and is ignored otherwise.
     ``ranks="single"`` returns the union directly (single-process engines).
@@ -184,9 +198,15 @@ def resolve(
             "invalid_reserve",
             f"reserve_cores_per_socket must be >= 0, got {reserve_cores_per_socket}",
         )
+    if cores_per_socket is not None and cores_per_socket < 1:
+        raise PlacementError(
+            "invalid_cores_per_socket", f"cores_per_socket must be >= 1, got {cores_per_socket}"
+        )
     topo = topology if topology is not None else discover()
     chosen = _pick_sockets(topo, sockets, socket)
-    rank_list = [_socket_rank(topo, tier, s, reserve_cores_per_socket) for s in chosen]
+    rank_list = [
+        _socket_rank(topo, tier, s, reserve_cores_per_socket, cores_per_socket) for s in chosen
+    ]
     _check_allowed(topo, rank_list)
     policy: Policy = "interleave" if any(len(r.mem_nodes) > 1 for r in rank_list) else "membind"
     notes: tuple[str, ...] = ()

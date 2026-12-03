@@ -454,6 +454,8 @@ class PlacementConfig:
     socket: int | None
     notes: str | None
     source_path: Path
+    #: Physical cores kept per socket (the first N in ascending CPU id); `None` = all of them.
+    cores_per_socket: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -910,6 +912,7 @@ def _parse_placement(fields: _Fields, stem: str) -> PlacementConfig:
         raise fields.error("socket", "only valid with sockets: 1")
     if sockets == 1 and socket is None:
         socket = 0
+    cores = fields.opt("cores_per_socket", _int(1), None)
     return PlacementConfig(
         key=key,
         tier=fields.req("tier", _enum(TIERS)),
@@ -917,6 +920,7 @@ def _parse_placement(fields: _Fields, stem: str) -> PlacementConfig:
         socket=socket,
         notes=_notes(fields),
         source_path=Path(fields.source),
+        cores_per_socket=cores,
     )
 
 
@@ -1005,7 +1009,7 @@ _KIND_FIELDS: dict[str, tuple[tuple[str, ...], Callable[[_Fields, str], Any]]] =
         _parse_engine,
     ),
     "workload": (_HEADER + ("description", "manifest", "shapes"), _parse_workload),
-    "placement": (_HEADER + ("tier", "sockets", "socket"), _parse_placement),
+    "placement": (_HEADER + ("tier", "sockets", "socket", "cores_per_socket"), _parse_placement),
     "campaign": (_HEADER + ("tier", "matrix", "protocol"), _parse_campaign),
 }
 
