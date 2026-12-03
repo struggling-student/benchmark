@@ -1,0 +1,22 @@
+# Baseline repeat of the q8-threads sweep (campaign-id free): the 8B decode cell on one HBM socket with every core,
+# run again at the end of a job to show drift against the first run of that cell. `bench plan q8-threads-drift` gives
+# the cell and the estimate.
+schema_version: "1.0"
+kind: campaign
+key: q8-threads-drift
+tier: pilot
+protocol:
+  warmup_requests: 1         # W
+  measured_requests: 5       # R
+  prewarm_seconds: 30
+  perf_interval_ms: 200
+  perf_cycle: [mem, compute]
+  cv_threshold: 0.05
+  placement_threshold: 0.70   # ADR-042
+matrix:
+  - engines: [tinyllama]
+    models: [llama-3.1-8b]
+    checkpoints: [q8]
+    placements: [hbm-1s]
+    suites:
+      - {suite: decode, shapes: [128x512]}

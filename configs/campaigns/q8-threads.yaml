@@ -1,0 +1,42 @@
+# Thread-count sweep of TinyLlama.c Q8 decode. The same cells run with every core of a socket (the plain placements)
+# and with the first 14, 28 or 42 cores of each socket (the `-cN` placements, `cores_per_socket`): the cell id carries
+# the placement key, so each thread count is its own cell, and summary.json records the requested and the started
+# threads. The 8B decode runs on one socket (HBM and DDR) and on two (HBM); a long-context depth cell runs on HBM, one
+# socket; the 70B decode runs on the hybrid placements, two sockets. `tier: pilot` is only the label (the tier is an enum
+# of three values, `bench.config.CAMPAIGN_TIERS`). R = 5 measured requests, cycling the perf groups mem and
+# compute. `bench plan q8-threads` gives the cells, the skips and the estimate.
+schema_version: "1.0"
+kind: campaign
+key: q8-threads
+tier: pilot
+protocol:
+  warmup_requests: 1         # W
+  measured_requests: 5       # R
+  prewarm_seconds: 30
+  perf_interval_ms: 200
+  perf_cycle: [mem, compute]
+  cv_threshold: 0.05
+  placement_threshold: 0.70   # ADR-042
+matrix:
+  # 8B decode: one socket and two sockets, HBM and DDR, from 14 cores per socket to all of them
+  - engines: [tinyllama]
+    models: [llama-3.1-8b]
+    checkpoints: [q8]
+    placements:
+      [hbm-1s-c14, hbm-1s-c28, hbm-1s-c42, hbm-1s, ddr-1s-c14, ddr-1s-c28, ddr-1s-c42, ddr-1s, hbm-2s-c28, hbm-2s-c42, hbm-2s]
+    suites:
+      - {suite: decode, shapes: [128x512]}
+  # 8B at depth: 14 cores against all cores, HBM, one socket
+  - engines: [tinyllama]
+    models: [llama-3.1-8b]
+    checkpoints: [q8]
+    placements: [hbm-1s-c14, hbm-1s]
+    suites:
+      - {suite: depth, shapes: [8192x128]}
+  # 70B decode: hybrid, two sockets, 28 cores per socket against all cores
+  - engines: [tinyllama]
+    models: [llama-3.1-70b]
+    checkpoints: [q8]
+    placements: [hybrid-2s-c28, hybrid-2s]
+    suites:
+      - {suite: decode, shapes: [128x128]}

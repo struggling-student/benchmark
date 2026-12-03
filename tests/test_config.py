@@ -80,6 +80,8 @@ def test_shipped_keys_are_the_brief_tree() -> None:
         "explore-q8",
         "full",
         "pilot",
+        "q8-threads",
+        "q8-threads-drift",
         "smoke",
     ]
 
