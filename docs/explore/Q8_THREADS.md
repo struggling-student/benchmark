@@ -395,3 +395,59 @@ The decode loss on HBM is mostly inside the GEMV kernel and next to it, not betw
   flag polling. Leaving one core per socket to the harness is worth 4 % now.
 
 Engine changes are a separate decision (Checkpoint 2), and none were made here.
+
+## 8. Phase 3: two engine fixes, both dropped (2026-12-04)
+
+Two of the §7.8 levers were tried on the pin `b227bf5`, one commit each, on a TinyLlama.c branch
+(`perf/q8-decode`, deleted after the measurement). They were measured next to the unchanged pin in one job on one flat node, each cell's three engines
+back to back in a rotating order, R = 5, baseline drift +0.3 %. The engine configs and the campaign that ran them were on
+the benchmark branch `explore/q8-fixes`, deleted with it; neither was merged.
+
+- **Fix 1 (`2efd11b`).** The W8A8 GEMV also prefetches each weight row 2048 bytes ahead into L2, plus the row's scales
+  (§7.8, kernel term).
+- **Fix 2 (`6af97e7`, on top of fix 1).** The W2 input and the attention output are quantized inside the jobs that
+  produce them instead of on the leader (§7.8, serial term).
+
+Greedy token ids were identical for the pin and both fixes in every request of every cell, 70B `hybrid-2s` included.
+
+| cell (decode tok/s unless stated) | pin | fix 1 | fix 1 + 2 | fix 2 over fix 1 |
+|---|---|---|---|---|
+| 8B `hbm-1s-c14` 128×512 | 19.67 [19.66–19.69] | **+15.2 %** | +15.8 % | +0.5 % ~ |
+| 8B `hbm-1s` 128×512 | 49.08 [48.78–49.20] | −0.1 % ~ | −2.1 % | **−2.0 %** |
+| 8B `ddr-1s` 128×512 | 27.79 [27.77–27.80] | **−1.5 %** | −2.1 % | −0.7 % ~ |
+| 8B `hbm-2s` 128×512 | 84.26 [84.07–84.57] | +0.3 % ~ | −3.1 % | **−3.4 %** |
+| 8B `hbm-2s-c55` 128×512 | 87.59 [87.38–87.86] | +0.8 % ~ | −3.4 % | **−4.1 %** |
+| 8B `hbm-1s` 8192×128 | 36.91 [36.81–37.13] | **+2.0 %** | −1.2 % ~ | **−3.1 %** |
+| 70B `hybrid-2s` 128×128 | 10.18 [8.98–10.19] | −1.3 % ~ | −2.4 % ~ | −1.2 % |
+| 8B `hbm-1s` 2048×1, TTFT s | 1.773 [1.761–1.784] | +0.6 % ~ | +0.6 % ~ | 0.0 % ~ |
+
+Δ is the change in the median. "~" means the ranges overlap or |Δ| < 1 %.
+
+Both fail the keep rule (the gain beats the spread and nothing regresses by more than the spread). Fix 1 regresses
+`ddr-1s`. Fix 2 is slower than fix 1 wherever the cores are many, by ≈ 0.4–0.5 ms per token instead of the expected
+≈ 0.5 ms saving; why was not profiled. Nothing was merged; both branches were deleted.
+
+### 8.1 Full-socket decode runs at the package power limit
+
+The reason fix 1 gains at 14 threads and not at 56 is power. RAPL package power of the socket that runs the decode
+(decode window, median of R = 5; the other socket idles at 0.8 GHz):
+
+| cell | threads | pin W | fix 1 W | pin GHz | fix 1 GHz | pin GB/s | fix 1 GB/s |
+|---|---|---|---|---|---|---|---|
+| `hbm-1s-c14` | 14 | 335.5 | 349.7 | 2.47 | 2.48 | 167 | 192 |
+| `hbm-1s` | 56 | 348.9 | 349.0 | 1.85 | 1.75 | 414 | 417 |
+| `hbm-1s` 8192×128 | 56 | 348.9 | 349.3 | 1.76 | 1.64 | — | — |
+| `ddr-1s` | 56 | 349.2 | 349.2 | 2.24 | 2.15 | 236 | 233 |
+| `hbm-2s` (per socket) | 56 + 56 | 349.0 | 349.1 | 2.04 / 2.12 | 1.97 / 2.02 | 351 | 352 |
+
+- **Every full-socket decode run sits at 349 W**, the Xeon Max 9480's 350 W TDP, for the pin and for both fixes, on HBM
+  and DDR, on one socket and on two. The clock is what gives.
+- **At 14 threads the pin has headroom** (335 W at 2.47 GHz). Fix 1 spends it: the same clock, 14 W more, 15 % more
+  bytes. At 56 threads there is no headroom. The extra reads in flight cost the same power, the clock falls 3–7 %, and
+  the bytes per second stay where they were.
+- On HBM the stacks are inside the package, so HBM traffic itself draws from the same 350 W budget as the cores
+  (`docs/hardware.md` §7). DDR lost clock too, so the core and uncore activity of the prefetches is enough on its own.
+
+So the clock share of the 56-thread kernel term (§7.3 item 1: the kernel tool at 1.62 GHz and the decode at 1.85, against 2.08 for the plain read) is the
+package power limit. More misses in flight per core cannot raise full-socket decode bandwidth unless they cost less
+power per byte; on this node the remaining levers there are fewer instructions per byte, or work that moves fewer bytes.
