@@ -14,6 +14,12 @@ Last update: 2026-12-03.
 
 State 2026-12-02 19:55 CET: Phase A merged (A1 audit: nothing to capture beyond hybrid; A2 hybrid tier and `tinyllama-rows`, ADR-044 proposed; A3 campaigns, `--cells-from`, `split-cells.py`); TinyLlama.c pinned at **`b227bf5`** (pin-check cell valid); the four hybrid proof cells are `valid` with both tiers used (LOG). `explore-q8` (144 cells, 12.8 node-h planned) is running on both flat nodes. `explore-fp32` is trimmed by ladder steps 1–4 (13.2 node-h planned) but the total (≈ 26 node-h) is still over the ≈ 22 target, so it was put to Lucian (brief §8): **"Hold FP32"** until he has seen the Q8 tables.
 
+**Q8 thread sweep — 2026-12-04 (`q8-threads`, 8B and 70B Q8, R = 5, one flat node, TinyLlama.c `b227bf5`).** Why TinyLlama.c 8B Q8 decode reaches only 0.65–0.76 of the HBM ceiling (lead 5 below). One job, all 17 runs `valid`, drift 0.2 %. Write-up with the pre-registered predictions: `docs/explore/Q8_THREADS.md` §7; tables in `../bench-analysis/out-2026-12-03-q8-threads/`, verified from raw files. Findings (exploratory):
+1. HBM frac_n (against the n-thread read ceiling) is flat from 14 to 56 threads (≈ 0.75): the loss scales with bytes, not a fixed per-token cost; sync cost is ≤ 1 ms of the 5.0 ms gap.
+2. Gap at 56 threads, one socket: GEMV kernel 3.0 ms (too few misses in flight, not compute), serial work on the leader 1.0 ms, attention excess 0.86 ms, per-op 0.67 ms; residual −0.18.
+3. Two sockets: the penalty over half the one-socket time grows with threads (0.33 → 1.74 ms); UPI 26–30 MB/token; 55 cores per socket decode 4.3 % faster than 56 (helper preemption), so `hbm-2s` understates the engine by ≈ 4 %.
+Open: engine fixes await Lucian (Checkpoint 2); 8192×128 serial/attention terms (profiles stopped at the CLI's forward-pass limit); two-socket kernel terms (tools ran on one socket).
+
 **Q8 results — 2026-12-03 (`2026-12-explore-q8`, Llama 3.1 8B and 70B, R = 3, prewarm 30 s, TinyLlama.c pin `b227bf5`).**
 What ran: 154 planned cells, **144 `valid`, 0 invalid, 0 retried**, 10 skipped by the planner as designed (capacity:
 TinyLlama.c 70B `hbm-1s`/`hbm-2s`, five shapes). Per engine: `tinyllama` 56 valid + 10 skips, `tinyllama-rows` 28,
