@@ -1,0 +1,10 @@
+# snc4-hbm-2s-sock: SNC4 counterpart of hbm-2s, one rank per socket (ADR-046). LLAMA_TP_UNIT=socket:
+# 2 ranks x 56 cores (CPUs 0-111 on the target node); a rank interleaves its regions over the
+# HBM nodes of its socket's four memory domains. Resolved against the discovered topology.
+schema_version: "1.0"
+kind: placement
+key: snc4-hbm-2s-sock
+tier: hbm
+sockets: 2
+tp_unit: socket           # LLAMA_TP_UNIT
+snc_per_socket: 4         # refused on a node that is not SNC4 (clustering_mismatch)

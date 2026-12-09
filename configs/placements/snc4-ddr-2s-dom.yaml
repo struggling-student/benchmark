@@ -1,0 +1,11 @@
+# snc4-ddr-2s-dom: SNC4 counterpart of ddr-2s, one rank per memory domain (ADR-046).
+# LLAMA_TP_UNIT=domain, LLAMA_DOMAINS_PER_SOCKET=4: 8 ranks x 14 cores (CPUs 0-111 on the target node);
+# a rank binds to its own domain's DDR node. Resolved against the discovered topology.
+schema_version: "1.0"
+kind: placement
+key: snc4-ddr-2s-dom
+tier: ddr
+sockets: 2
+tp_unit: domain           # LLAMA_TP_UNIT
+domains_per_socket: 4     # LLAMA_DOMAINS_PER_SOCKET
+snc_per_socket: 4         # refused on a node that is not SNC4 (clustering_mismatch)

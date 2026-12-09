@@ -74,6 +74,19 @@ def test_shipped_keys_are_the_brief_tree() -> None:
         "hybrid-1s",
         "hybrid-2s",
         "hybrid-2s-c28",
+        "snc4-ddr-1s-dom",
+        "snc4-ddr-1s-sock",
+        "snc4-ddr-2s-dom",
+        "snc4-ddr-2s-sock",
+        "snc4-hbm-1s-dom",
+        "snc4-hbm-1s-dom-d2",
+        "snc4-hbm-1s-sock",
+        "snc4-hbm-2s-dom",
+        "snc4-hbm-2s-sock",
+        "snc4-hybrid-1s-dom",
+        "snc4-hybrid-1s-sock",
+        "snc4-hybrid-2s-dom",
+        "snc4-hybrid-2s-sock",
     ]
     assert c.config_keys("campaign") == [
         "core",
@@ -323,7 +336,8 @@ def test_unknown_engine_setting_is_kept_and_warned(tmp_path: Path) -> None:
 def test_placements_have_no_node_ids() -> None:
     for key in c.config_keys("placement"):
         placement = c.load_placement(key)
-        tier, sockets = key.split("-")[:2]  # `<tier>-<n>s[-cN]`
+        # `<tier>-<n>s[-cN]`, or `snc4-<tier>-<n>s-<arm>[-dN]` (ADR-046)
+        tier, sockets = key.removeprefix("snc4-").split("-")[:2]
         assert (placement.tier, f"{placement.sockets}s") == (tier, sockets)
         assert placement.socket == (0 if placement.sockets == 1 else None)
     text = "".join(p.read_text() for p in (ROOT / "configs/placements").glob("*.yaml"))

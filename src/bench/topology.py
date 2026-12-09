@@ -221,6 +221,12 @@ class Topology:
 
         return tuple(sorted(c.id for c in self.cpus if c.socket == socket and c.is_primary))
 
+    def physical_cores_of_node(self, node_id: int) -> tuple[int, ...]:
+        """One logical CPU per physical core of CPU node ``node_id`` (first sibling), ascending."""
+
+        cpus = set(self.node(node_id).cpus)
+        return tuple(sorted(c.id for c in self.cpus if c.id in cpus and c.is_primary))
+
     def logical_cpus_of_socket(self, socket: int) -> tuple[int, ...]:
         return tuple(sorted(c.id for c in self.cpus if c.socket == socket))
 

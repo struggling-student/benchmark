@@ -19,6 +19,16 @@ A treatment is ``tier`` in ``{"hbm", "ddr", "hybrid"}`` and ``sockets`` in ``{1,
 - ``policy`` = ``membind`` when a rank has one memory node, ``interleave`` when it has several
   (SNC4, unions); ``engine`` for ``hybrid``.
 
+ADR-046 adds two optional requests, made only by the placements that name them:
+
+- ``tp_unit="domain"`` with ``domains_per_socket=D``: D ranks per socket, one per memory domain
+  (the first D CPU nodes of the socket in node order). A domain rank has the physical cores of its
+  CPU node, that node as its DDR and the one HBM node paired with it by NUMA distance; a missing,
+  shared or tied pairing is refused (``hbm_pairing_ambiguous``), never guessed.
+  ``tp_unit="socket"`` keeps the socket ranks above. Both are recorded in the resolved placement.
+- ``snc_per_socket=N``: the node must have N CPU nodes per socket (``clustering_mismatch``
+  otherwise), so an SNC4 placement never resolves on a Quadrant node, or the reverse.
+
 An impossible treatment raises :class:`PlacementError` with a short machine-readable ``reason``.
 
 The renderers turn a placement into what each engine consumes: ``numactl`` arguments, vLLM's
@@ -145,6 +155,50 @@ def _socket_rank(
     return RankPlacement(socket=socket, cpus=cpus, cpu_nodes=cpu_nodes, mem_nodes=mem_nodes)
 
 
+def _domain_ranks(topology: Topology, tier: str, socket: int, domains: int) -> list[RankPlacement]:
+    """One rank per memory domain: the first ``domains`` CPU nodes of ``socket`` in node order
+    (TinyLlama.c's "first N allowed domains in node order"). Each rank's HBM node is the one
+    memory-only node paired with its CPU node; anything else is refused."""
+    cpu_nodes = sorted(topology.cpu_nodes_of_socket(socket))
+    if len(cpu_nodes) < domains:
+        raise PlacementError(
+            "not_enough_domains",
+            f"{domains} memory domains per socket requested, socket {socket} has "
+            f"{len(cpu_nodes)} CPU node(s) {cpu_nodes}",
+        )
+    ranks = []
+    for node in cpu_nodes[:domains]:
+        mem_nodes: list[int] = [node]
+        if tier != "ddr":
+            hbm = [p for p in topology.pairings if p.cpu_node == node]
+            if len(hbm) != 1 or hbm[0].tied_with:
+                found = [(p.memory_node, list(p.tied_with)) for p in hbm]
+                raise PlacementError(
+                    "hbm_pairing_ambiguous",
+                    f"CPU node {node} needs exactly one memory-only (HBM) node paired with it by "
+                    f"NUMA distance and no tie; found (node, tied CPU nodes) {found}",
+                )
+            mem_nodes = [hbm[0].memory_node] if tier == "hbm" else [node, hbm[0].memory_node]
+        cpus = list(topology.physical_cores_of_node(node))
+        if not cpus:
+            raise PlacementError("no_cpu_nodes", f"CPU node {node} has no physical core")
+        ranks.append(RankPlacement(socket=socket, cpus=cpus, cpu_nodes=[node], mem_nodes=mem_nodes))
+    return ranks
+
+
+def _check_pairings_untied(topology: Topology, ranks: list[RankPlacement]) -> None:
+    """A placement that names its rank unit uses no memory-only node whose pairing was a tie."""
+    used = {n for r in ranks for n in r.mem_nodes}
+    tied = [p for p in topology.pairings if p.memory_node in used and p.tied_with]
+    if tied:
+        raise PlacementError(
+            "hbm_pairing_ambiguous",
+            "memory-only node(s) "
+            + ", ".join(f"{p.memory_node} (CPU nodes {[p.cpu_node, *p.tied_with]})" for p in tied)
+            + " are equally near several CPU nodes",
+        )
+
+
 def _check_allowed(topology: Topology, ranks: list[RankPlacement]) -> None:
     if topology.allowed_cpus is not None:
         allowed = set(topology.allowed_cpus)
@@ -176,6 +230,9 @@ def resolve(
     reserve_cores_per_socket: int = 0,
     cores_per_socket: int | None = None,
     ranks: RankMode = "per-socket",
+    tp_unit: str | None = None,
+    domains_per_socket: int | None = None,
+    snc_per_socket: int | None = None,
 ) -> ResolvedPlacement:
     """Resolve a treatment on ``topology`` (discovered from ``/`` when ``None``).
 
@@ -185,6 +242,9 @@ def resolve(
 
     ``socket`` selects the socket of a 1-socket treatment and is ignored otherwise.
     ``ranks="single"`` returns the union directly (single-process engines).
+
+    ``tp_unit``, ``domains_per_socket`` and ``snc_per_socket`` are the ADR-046 requests (module
+    docstring); all three ``None`` resolve exactly as before.
     """
 
     if tier not in TIERS:
@@ -202,18 +262,56 @@ def resolve(
         raise PlacementError(
             "invalid_cores_per_socket", f"cores_per_socket must be >= 1, got {cores_per_socket}"
         )
+    if tp_unit not in (None, "socket", "domain"):
+        raise PlacementError(
+            "invalid_tp_unit", f"tp_unit must be 'socket', 'domain' or None, got {tp_unit!r}"
+        )
+    if (tp_unit == "domain") != (domains_per_socket is not None):
+        raise PlacementError(
+            "invalid_domains_per_socket",
+            "domains_per_socket is required with tp_unit 'domain' and valid only with it",
+        )
+    if domains_per_socket is not None and domains_per_socket < 1:
+        raise PlacementError(
+            "invalid_domains_per_socket",
+            f"domains_per_socket must be >= 1, got {domains_per_socket}",
+        )
+    if tp_unit is not None and (cores_per_socket is not None or reserve_cores_per_socket):
+        raise PlacementError(
+            "tp_unit_with_core_subset",
+            "a placement with a rank unit uses every physical core of its ranks "
+            "(no cores_per_socket, no reserved cores)",
+        )
     topo = topology if topology is not None else discover()
+    if snc_per_socket is not None and topo.snc_per_socket != snc_per_socket:
+        raise PlacementError(
+            "clustering_mismatch",
+            f"the placement needs {snc_per_socket} CPU node(s) per socket, this node has "
+            f"{topo.snc_per_socket} ({topo.cpu_nodes_per_socket}; hbm_mode {topo.hbm_mode})",
+        )
     chosen = _pick_sockets(topo, sockets, socket)
-    rank_list = [
-        _socket_rank(topo, tier, s, reserve_cores_per_socket, cores_per_socket) for s in chosen
-    ]
+    if tp_unit == "domain":
+        assert domains_per_socket is not None
+        rank_list = [r for s in chosen for r in _domain_ranks(topo, tier, s, domains_per_socket)]
+    else:
+        rank_list = [
+            _socket_rank(topo, tier, s, reserve_cores_per_socket, cores_per_socket) for s in chosen
+        ]
+    if tp_unit is not None:
+        _check_pairings_untied(topo, rank_list)
     _check_allowed(topo, rank_list)
     policy: Policy = "interleave" if any(len(r.mem_nodes) > 1 for r in rank_list) else "membind"
     notes: tuple[str, ...] = ()
     if tier == "hybrid":
         policy, notes = "engine", (HYBRID_NOTE,)
     resolved = ResolvedPlacement(
-        tier=tier, sockets=sockets, policy=policy, ranks=rank_list, notes=notes
+        tier=tier,
+        sockets=sockets,
+        policy=policy,
+        ranks=rank_list,
+        notes=notes,
+        tp_unit=tp_unit,
+        domains_per_socket=domains_per_socket,
     )
     return resolved.union() if ranks == "single" else resolved
 

@@ -40,6 +40,7 @@ ARTIFACT_FAMILIES = ("llamacpp", "vllm", "tinyllama")
 ENGINE_FAMILIES = (*ARTIFACT_FAMILIES, "fake")
 SHAPE_TAGS = ("prefill-heavy", "decode-heavy", "balanced", "depth", "long-prompt")
 TIERS = ("hbm", "ddr", "hybrid")  # hybrid: HBM + DDR at once, TinyLlama.c only
+TP_UNITS = ("socket", "domain")  # ADR-046: what one engine rank is, when a placement says so
 CAMPAIGN_TIERS = ("pilot", "core", "full")
 PERF_GROUPS = ("mem", "compute", "none")
 KV_DTYPES = ("f32", "f16", "bf16")
@@ -456,6 +457,13 @@ class PlacementConfig:
     source_path: Path
     #: Physical cores kept per socket (the first N in ascending CPU id); `None` = all of them.
     cores_per_socket: int | None = None
+    #: ADR-046: the rank unit (`socket` or `domain`) and, for `domain`, the memory domains used per
+    #: socket; `None` = not set, the placement resolves as before.
+    tp_unit: str | None = None
+    domains_per_socket: int | None = None
+    #: ADR-046: the CPU node count per socket the node must have (Quadrant: one, SNC4: four);
+    #: `None` = any.
+    snc_per_socket: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -913,6 +921,19 @@ def _parse_placement(fields: _Fields, stem: str) -> PlacementConfig:
     if sockets == 1 and socket is None:
         socket = 0
     cores = fields.opt("cores_per_socket", _int(1), None)
+    tp_unit = fields.opt("tp_unit", _enum(TP_UNITS), None)
+    domains = fields.opt("domains_per_socket", _int(1), None)
+    snc = fields.opt("snc_per_socket", _int(1), None)
+    if tp_unit == "domain" and domains is None:
+        raise fields.error("domains_per_socket", "required with tp_unit: domain (ADR-046)")
+    if domains is not None and tp_unit != "domain":
+        raise fields.error("domains_per_socket", "only valid with tp_unit: domain (ADR-046)")
+    if tp_unit is not None and cores is not None:
+        raise fields.error("cores_per_socket", "not valid together with tp_unit (ADR-046)")
+    if domains is not None and snc is not None and domains > snc:
+        raise fields.error(
+            "domains_per_socket", f"{domains} domains per socket on a node with {snc} (ADR-046)"
+        )
     return PlacementConfig(
         key=key,
         tier=fields.req("tier", _enum(TIERS)),
@@ -921,6 +942,9 @@ def _parse_placement(fields: _Fields, stem: str) -> PlacementConfig:
         notes=_notes(fields),
         source_path=Path(fields.source),
         cores_per_socket=cores,
+        tp_unit=tp_unit,
+        domains_per_socket=domains,
+        snc_per_socket=snc,
     )
 
 
@@ -1009,7 +1033,19 @@ _KIND_FIELDS: dict[str, tuple[tuple[str, ...], Callable[[_Fields, str], Any]]] =
         _parse_engine,
     ),
     "workload": (_HEADER + ("description", "manifest", "shapes"), _parse_workload),
-    "placement": (_HEADER + ("tier", "sockets", "socket", "cores_per_socket"), _parse_placement),
+    "placement": (
+        _HEADER
+        + (
+            "tier",
+            "sockets",
+            "socket",
+            "cores_per_socket",
+            "tp_unit",
+            "domains_per_socket",
+            "snc_per_socket",
+        ),
+        _parse_placement,
+    ),
     "campaign": (_HEADER + ("tier", "matrix", "protocol"), _parse_campaign),
 }
 

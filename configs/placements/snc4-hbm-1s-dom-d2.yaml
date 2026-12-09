@@ -1,0 +1,12 @@
+# snc4-hbm-1s-dom-d2: scaling arm of snc4-hbm-1s-dom (ADR-046): the first two memory domains of socket 0.
+# LLAMA_TP_UNIT=domain, LLAMA_DOMAINS_PER_SOCKET=2: 2 ranks x 14 cores (CPUs 0-27 on the target node); its
+# Quadrant counterpart is hbm-1s-c28. Resolved against the discovered topology.
+schema_version: "1.0"
+kind: placement
+key: snc4-hbm-1s-dom-d2
+tier: hbm
+sockets: 1
+socket: 0                 # socket ordinal in topology order, not a NUMA node id
+tp_unit: domain           # LLAMA_TP_UNIT
+domains_per_socket: 2     # LLAMA_DOMAINS_PER_SOCKET
+snc_per_socket: 4         # refused on a node that is not SNC4 (clustering_mismatch)

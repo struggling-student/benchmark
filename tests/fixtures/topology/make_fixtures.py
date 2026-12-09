@@ -24,6 +24,10 @@ Fixtures:
 - quadrant-flat-smt:         as quadrant-flat with 2 hardware threads per core (Linux-style
   numbering: siblings of cores 0-7 are CPUs 8-15).
 - laptop:                    1 node, 4 CPUs, no AVX-512/AMX, not a Xeon Max.
+
+`full_size_quadrant()` and `full_size_snc4()` return specs shaped like the target node (56 cores
+per socket; on SNC4 14 per CPU node) for tests that render full-size commands; those tests write
+them to a temporary directory, so they are not trees in this directory.
 """
 
 from __future__ import annotations
@@ -78,6 +82,24 @@ def _ranges(ids: list[int]) -> str:
     return ",".join(parts)
 
 
+def snc_distance(a: int, b: int) -> int:
+    """Synthetic SNC4 Flat distance between nodes ``a`` and ``b`` (CPU nodes 0-7, HBM node 8+i
+    nearest CPU node i): CPU->CPU 10 self / 12 same socket / 21 remote; CPU->HBM 13 own sub-node /
+    14 same socket / 23 remote; HBM->HBM 10 self / 14 same socket / 23 remote."""
+
+    if a == b:
+        return 10
+    a_hbm, b_hbm = a >= 8, b >= 8
+    same_socket = (a % 8) // 4 == (b % 8) // 4
+    if a_hbm != b_hbm:
+        if a % 8 == b % 8:
+            return 13
+        return 14 if same_socket else 23
+    if a_hbm:
+        return 14 if same_socket else 23
+    return 12 if same_socket else 21
+
+
 def _no_smt(socket_cpus: dict[int, list[int]]) -> dict[int, tuple[int, list[int]]]:
     return {cpu: (socket, [cpu]) for socket, cpus in socket_cpus.items() for cpu in cpus}
 
@@ -123,22 +145,6 @@ def specs() -> dict[str, Spec]:
     # own sub-node / 14 same socket / 23 remote; HBM->HBM 10 self / 14 same socket / 23 remote.
     snc_cpus = {n: [2 * n, 2 * n + 1] for n in range(8)}
     node_cpus = {**snc_cpus, **{8 + n: [] for n in range(8)}}
-
-    def snc_socket(node: int) -> int:
-        return (node % 8) // 4
-
-    def snc_distance(a: int, b: int) -> int:
-        if a == b:
-            return 10
-        a_hbm, b_hbm = a >= 8, b >= 8
-        same_socket = snc_socket(a) == snc_socket(b)
-        if a_hbm != b_hbm:
-            if a % 8 == b % 8:
-                return 13
-            return 14 if same_socket else 23
-        if a_hbm:
-            return 14 if same_socket else 23
-        return 12 if same_socket else 21
 
     out["snc4-flat"] = Spec(
         model=XEON_MAX,
@@ -199,6 +205,25 @@ def full_size_quadrant(cores: int = 56) -> Spec:
         node_mem_kib={0: 256 * gib, 1: 256 * gib, 2: 64 * gib, 3: 64 * gib},
         cpu_topology=_no_smt(sockets),
         distance=specs()["quadrant-flat"].distance,
+    )
+
+
+def full_size_snc4(cores_per_node: int = 14) -> Spec:
+    """A Flat/SNC4 node shaped like the target: 2 sockets x 4 CPU nodes of ``cores_per_node``
+    cores (nodes 0-7, node k = CPUs k*N .. k*N+N-1), HBM nodes 8-15 with node 8+k nearest CPU node
+    k. Written to a temporary directory by the tests that need it, never committed. Memory sizes
+    are round numbers and the distances are ``snc_distance``: synthetic, not the cluster's."""
+
+    gib = KIB_PER_GIB
+    node_cpus = {n: list(range(n * cores_per_node, (n + 1) * cores_per_node)) for n in range(8)}
+    sockets = {s: [c for n in range(4 * s, 4 * s + 4) for c in node_cpus[n]] for s in (0, 1)}
+    return Spec(
+        model=XEON_MAX,
+        flags=XEON_FLAGS,
+        node_cpus={**node_cpus, **{8 + n: [] for n in range(8)}},
+        node_mem_kib={n: (64 * gib if n < 8 else 16 * gib) for n in range(16)},
+        cpu_topology=_no_smt(sockets),
+        distance={a: [snc_distance(a, b) for b in range(16)] for a in range(16)},
     )
 
 
