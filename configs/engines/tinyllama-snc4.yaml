@@ -13,7 +13,7 @@ patches: []
 pin:
   repo: https://github.com/LucianCrainic/TinyLlama.c
   ref: feat/snc4-domains
-  commit: 6848ca66526624bd3aadf0ce96b3fc1a8745594e
+  commit: 3391d465eeaaf4a6e2e912513365e138cdd0135b
   image: null
   image_digest: null
   source: "ADR-002, ADR-046; SNC4 vs Quadrant campaign, 2026-12-09"

@@ -241,7 +241,7 @@ def test_the_clustering_assertion_on_quadrant_is_met() -> None:
 # --- the TinyLlama.c adapter --------------------------------------------------------------------
 
 STARTED = datetime(2026, 12, 9, 12, 0, 0, tzinfo=timezone.utc)
-SNC4_PIN = "6848ca66526624bd3aadf0ce96b3fc1a8745594e"
+SNC4_PIN = "3391d465eeaaf4a6e2e912513365e138cdd0135b"
 
 
 @pytest.fixture(autouse=True)
