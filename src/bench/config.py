@@ -731,6 +731,8 @@ _FAMILY_SETTINGS: dict[str, dict[str, tuple[bool, Check[Any]]]] = {
     "tinyllama": {
         "kernels": (True, _enum(("auto", "scalar", "avx512", "amx"))),
         "placement_strict": (True, _bool),
+        # ADR-046: the pin knows LLAMA_TP_UNIT and LLAMA_DOMAINS_PER_SOCKET; absent = it does not
+        "tp_unit_knobs": (False, _bool),
     },
     "fake": {},
 }

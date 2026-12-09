@@ -43,10 +43,21 @@ rank per socket (`rank_mode = "per-socket"`), passes `--threads` = the CPUs of o
 driver sets `LLAMA_THREADS` from it, ADR-027) and refuses a placement whose sockets have unequal
 CPU counts. The process itself is still one, wrapped with the union of the sockets' CPUs.
 
+**Rank units (ADR-046).** A placement that names its rank unit (`tp_unit`, the `snc4-*` keys)
+resolves to the ranks the engine will start: one per socket, or one per memory domain
+(`domains_per_socket` per socket). For such a placement the adapter also sets `LLAMA_TP_UNIT`,
+`LLAMA_DOMAINS_PER_SOCKET` (domain ranks only) and `LLAMA_THREADS` (the CPUs of one rank, equal to
+`--threads`, which the driver accepts), so every knob of the arm is in the recorded command
+environment; `--threads` is the CPUs of one rank as before. Only an engine config with
+`settings.tp_unit_knobs: true` (a pin that knows both variables, `tinyllama-snc4`) may run such a
+placement; any other is refused (`engine:tp_unit_unsupported`). A placement without `tp_unit`
+gets exactly the variables above, whatever the engine config.
+
 Deliberately not set (all recorded in `docs/engines/tinyllama.md`): `LLAMA_BENCH_PREWARM_SECONDS`
 (only with the CLI's `--benchmark`, TL-config:110, which the driver does not use; the driver does
 its own prewarm from `--prewarm-seconds`, ADR-013, C10), `LLAMA_THREADS` (the driver receives
-`--threads`, per socket), `LLAMA_TOPOLOGY` (auto), `LLAMA_PRECISION` (FP32 stays FP32).
+`--threads`, per socket; set as well only for a placement with a rank unit), `LLAMA_TOPOLOGY`
+(auto), `LLAMA_PRECISION` (FP32 stays FP32).
 """
 
 from __future__ import annotations
@@ -98,6 +109,8 @@ class TinyLlamaEngine(Engine):
             "LLAMA_PLACEMENT_STRICT",
             "LLAMA_KERNELS",
             "LLAMA_PREFILL_BATCH",
+            "LLAMA_TP_UNIT",  # ADR-046: from the placement's tp_unit
+            "LLAMA_DOMAINS_PER_SOCKET",
         )
 
     def program_name(self, cell: CellPlan) -> str:
@@ -162,13 +175,17 @@ class TinyLlamaEngine(Engine):
         CPUs of all sockets: a planned placement refuses a team larger than one socket's allowed
         CPUs (`TinyLlama.c@c5c73e3:src/kernels/kernels_simd.c:295-332`). Needs one rank per
         socket; sockets with unequal CPU counts are refused, because one `LLAMA_THREADS` serves
-        every socket."""
+        every socket. With domain ranks (ADR-046) the team is one memory domain's CPUs and the
+        placement has `domains_per_socket` ranks per socket."""
         ranks = placement.ranks
-        if len(ranks) != placement.sockets:
+        per_socket = placement.domains_per_socket if placement.tp_unit == "domain" else 1
+        expected = placement.sockets * (per_socket or 1)
+        if len(ranks) != expected:
             raise EngineError(
-                f"TinyLlama.c sets LLAMA_THREADS per socket (TL-config:92), but the placement has "
-                f"{len(ranks)} rank(s) for {placement.sockets} socket(s): resolve it with one rank "
-                "per socket (ranks='per-socket')"
+                f"TinyLlama.c sets LLAMA_THREADS per rank (TL-config:92), but the placement has "
+                f"{len(ranks)} rank(s) where {expected} are expected for {placement.sockets} "
+                "socket(s): resolve it with one rank per socket, or per memory domain "
+                "(ranks='per-socket')"
             )
         counts = [len(rank.cpus) for rank in ranks]
         if len(set(counts)) != 1:
@@ -188,7 +205,9 @@ class TinyLlamaEngine(Engine):
             raise EngineError(f"cannot build the numactl wrapper: {exc}") from exc
 
     def environment(self, cell: CellPlan, placement: ResolvedPlacement) -> dict[str, str]:
-        """The `LLAMA_*` variables of this cell (config `env` first, then the derived ones)."""
+        """The `LLAMA_*` variables of this cell (config `env` first, then the derived ones). A
+        placement with a rank unit (ADR-046) adds `LLAMA_TP_UNIT`, `LLAMA_DOMAINS_PER_SOCKET` and
+        `LLAMA_THREADS`; it needs the per-rank placement, not its union."""
         settings = self.config.settings
         single = placement.union()
         strict = bool(settings["placement_strict"])
@@ -200,17 +219,44 @@ class TinyLlamaEngine(Engine):
         env["LLAMA_KERNELS"] = str(settings["kernels"])
         if settings["prefill_batch"] is not None:
             env["LLAMA_PREFILL_BATCH"] = str(settings["prefill_batch"])
+        if single.tp_unit is not None:
+            if not settings.get("tp_unit_knobs", False):
+                raise EngineError(
+                    f"{cell.run_id}: engine:tp_unit_unsupported: placement "
+                    f"{single.treatment or cell.cell.placement} asks for rank unit "
+                    f"{single.tp_unit!r}, and engine config {self.config.key!r} does not declare "
+                    "settings.tp_unit_knobs (its pin may not know LLAMA_TP_UNIT and "
+                    "LLAMA_DOMAINS_PER_SOCKET)"
+                )
+            env["LLAMA_TP_UNIT"] = single.tp_unit
+            if single.domains_per_socket is not None:
+                env["LLAMA_DOMAINS_PER_SOCKET"] = str(single.domains_per_socket)
+            env["LLAMA_THREADS"] = str(self.threads_per_rank(placement))
         return env
 
     def placement_notes(self, placement: ResolvedPlacement) -> list[str]:
         """Things the engine's documentation does not cover for this placement (never an error)."""
         single = placement.union()
         notes = []
-        if len(single.cpu_nodes) > single.sockets:
+        if single.tp_unit is not None:
+            count = len(placement.ranks)
+            unit = "memory domain" if single.tp_unit == "domain" else "socket"
             notes.append(
-                "sub-NUMA clustering: TinyLlama.c documents Flat/Quadrant nodes only "
-                "(TL-config:138); LLAMA_PLACEMENT on SNC4 is not verified"
+                f"rank unit {single.tp_unit} (ADR-046): {count} rank(s), one per {unit}; the "
+                "started ranks, their CPUs and bound nodes are checked against the engine's "
+                "placement report (thread_count)"
             )
+        elif len(single.cpu_nodes) > single.sockets:
+            if self.config.settings.get("tp_unit_knobs", False):
+                notes.append(
+                    "sub-NUMA clustering: the placement names no rank unit, so LLAMA_TP_UNIT and "
+                    "LLAMA_DOMAINS_PER_SOCKET are unset and the engine's defaults apply"
+                )
+            else:
+                notes.append(
+                    "sub-NUMA clustering: TinyLlama.c documents Flat/Quadrant nodes only "
+                    "(TL-config:138); LLAMA_PLACEMENT on SNC4 is not verified"
+                )
         if not self.config.settings["placement_strict"]:
             notes.append("LLAMA_PLACEMENT_STRICT=0: legacy fallback, placement is not enforced")
         if single.tier == "hybrid":
@@ -242,7 +288,7 @@ class TinyLlamaEngine(Engine):
             str(self.program_path(cell)),
             *self.driver_arguments(cell, placement, paths),
         ]
-        return Command(argv=argv, env=self.environment(cell, single), cwd=paths.run_dir)
+        return Command(argv=argv, env=self.environment(cell, placement), cwd=paths.run_dir)
 
     # -- lifecycle
     # ---------------------------------------------------------------------------------------------

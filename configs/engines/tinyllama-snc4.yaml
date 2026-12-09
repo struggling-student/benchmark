@@ -1,0 +1,33 @@
+# TinyLlama.c at the SNC4 pin (ADR-046): the same engine, driver and settings as tinyllama.yaml, pinned to the
+# feat/snc4-domains commit that adds memory-domain ranks (LLAMA_TP_UNIT, LLAMA_DOMAINS_PER_SOCKET). A separate key, so
+# the tinyllama pin and every cell id built on it stay as they are; the build store keeps the two builds apart
+# (<build root>/<engine key>/<commit>). On a placement without a rank unit (every Quadrant key) the command is that of
+# tinyllama apart from the program path, so a Quadrant A/B of the two keys compares the pins alone.
+schema_version: "1.0"
+kind: engine
+key: tinyllama-snc4
+family: tinyllama
+variant: stock
+patched: false
+patches: []
+pin:
+  repo: https://github.com/LucianCrainic/TinyLlama.c
+  ref: feat/snc4-domains
+  commit: 6848ca66526624bd3aadf0ce96b3fc1a8745594e
+  image: null
+  image_digest: null
+  source: "ADR-002, ADR-046; SNC4 vs Quadrant campaign, 2026-12-09"
+driver:
+  source: drivers/tinyllama_driver.c         # WP-3.1; FP32 vs Q8 is chosen at link time (ADR-006)
+  programs: {fp32: tinyllama_driver_fp32, q8: tinyllama_driver_q8}
+settings:
+  kv_dtype: {fp32: f32, q8: f32}             # the engine has only an F32 KV cache (ADR-009)
+  prefill_batch: null                        # LLAMA_PREFILL_BATCH; null = engine default, recorded
+  thread_policy: all-cores
+  kernels: auto                              # LLAMA_KERNELS
+  placement_strict: true                     # LLAMA_PLACEMENT_STRICT=1, as in the 70B prior art
+  tp_unit_knobs: true                        # the pin knows LLAMA_TP_UNIT and LLAMA_DOMAINS_PER_SOCKET (ADR-046)
+env: {}                                      # other LLAMA_* variables may be added here; the derived ones are refused
+notes: >-
+  As tinyllama. On a placement with a rank unit (the snc4-* keys) the adapter also sets LLAMA_TP_UNIT,
+  LLAMA_DOMAINS_PER_SOCKET (domain ranks) and LLAMA_THREADS (the CPUs of one rank, as --threads) from the placement.

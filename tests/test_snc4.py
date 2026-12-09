@@ -4,12 +4,17 @@ assertion (`snc_per_socket`) and the shipped `snc4-*` keys, on the small `snc4-f
 
 from __future__ import annotations
 
+import dataclasses
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
+from bench import config as c
 from bench.config import ConfigError, load_placement
+from bench.engines import tinyllama
+from bench.engines.base import CellPlan, EngineError
 from bench.placement import PlacementError, resolve
 from bench.topology import Topology, discover
 from bench.types import ResolvedPlacement
@@ -228,3 +233,148 @@ def test_invalid_rank_unit_requests_are_refused(kwargs: dict, reason: str) -> No
 def test_the_clustering_assertion_on_quadrant_is_met() -> None:
     topo = discover(FIXTURES / "quadrant-flat")
     assert resolve("ddr", 2, topology=topo, snc_per_socket=1) == resolve("ddr", 2, topology=topo)
+
+
+# --- the TinyLlama.c adapter --------------------------------------------------------------------
+
+STARTED = datetime(2026, 12, 9, 12, 0, 0, tzinfo=timezone.utc)
+SNC4_PIN = "6848ca66526624bd3aadf0ce96b3fc1a8745594e"
+
+
+@pytest.fixture(autouse=True)
+def empty_stores(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BENCH_BUILD_ROOT", str(tmp_path / "builds"))
+    monkeypatch.setenv("BENCH_MODEL_ROOT", str(tmp_path / "models"))
+
+
+def _plan(engine: c.EngineConfig, placement_key: str, checkpoint: str = "q8") -> CellPlan:
+    model = c.load_model("llama-3.1-8b")
+    suite = c.load_workload("decode")
+    shape = suite.shape("128x512")
+    cell = c.Cell(engine.key, model.key, checkpoint, placement_key, suite.key, shape.id, 128, 512)
+    return CellPlan(
+        cell=cell,
+        run_id=cell.run_id(STARTED),
+        engine=engine,
+        model=model,
+        shape=shape,
+        protocol=c.Protocol(),
+        manifest_sha256="ab" * 32,
+    )
+
+
+def _command(engine_key: str, placement_key: str, topology: Topology):
+    config = c.load_engine(engine_key)
+    engine = tinyllama.ENGINE(config)
+    placement = dataclasses.replace(
+        _resolve_key(placement_key, topology, engine.rank_mode), treatment=placement_key
+    )
+    return engine, placement, engine.dry_run(_plan(config, placement_key), placement)
+
+
+DOM4 = {"LLAMA_TP_UNIT": "domain", "LLAMA_DOMAINS_PER_SOCKET": "4"}
+DOM2 = {"LLAMA_TP_UNIT": "domain", "LLAMA_DOMAINS_PER_SOCKET": "2"}
+
+
+def _option(argv: tuple[str, ...], name: str) -> str:
+    return argv[argv.index(name) + 1]
+
+
+def test_snc4_engine_keys_share_the_pin_and_differ_from_tinyllama_only_there() -> None:
+    stock, rows = c.load_engine("tinyllama-snc4"), c.load_engine("tinyllama-snc4-rows")
+    assert stock.pin.commit == rows.pin.commit == SNC4_PIN
+    assert stock.pin.ref == rows.pin.ref == "feat/snc4-domains"
+    assert stock.settings["tp_unit_knobs"] is rows.settings["tp_unit_knobs"] is True
+    assert (stock.variant, rows.variant) == ("stock", "hybrid-rows")
+    assert rows.env == {"LLAMA_HYBRID_SPLIT": "rows"} and stock.env == {}
+    for old_key, new in (("tinyllama", stock), ("tinyllama-rows", rows)):
+        old = c.load_engine(old_key)
+        assert old.pin.commit == "b227bf5c34aeb40514474bfcffa5f6aa048b1913"
+        assert "tp_unit_knobs" not in old.settings
+        assert {k: v for k, v in new.settings.items() if k != "tp_unit_knobs"} == old.settings
+        assert (new.driver, new.env, new.family) == (old.driver, old.env, old.family)
+
+
+@pytest.mark.parametrize(
+    ("key", "cpus", "threads", "extra"),
+    [
+        ("snc4-hbm-1s-sock", "0-55", 56, {"LLAMA_TP_UNIT": "socket"}),
+        ("snc4-hbm-1s-dom", "0-55", 14, DOM4),
+        ("snc4-hbm-2s-sock", "0-111", 56, {"LLAMA_TP_UNIT": "socket"}),
+        ("snc4-hbm-2s-dom", "0-111", 14, DOM4),
+        ("snc4-hbm-1s-dom-d2", "0-27", 14, DOM2),
+    ],
+)
+def test_arm_commands(snc4_root: Path, key: str, cpus: str, threads: int, extra: dict) -> None:
+    _, placement, command = _command("tinyllama-snc4", key, discover(snc4_root))
+    assert command.argv[:2] == ("numactl", f"--physcpubind={cpus}")
+    assert command.argv[2] == "<build:tinyllama-snc4/tinyllama_driver_q8>"
+    assert _option(command.argv, "--threads") == str(threads)
+    assert command.env == {
+        "LLAMA_KERNELS": "auto",
+        "LLAMA_PLACEMENT": "hbm-only",
+        "LLAMA_PLACEMENT_STRICT": "1",
+        "LLAMA_SOCKETS": str(placement.sockets),
+        "LLAMA_THREADS": str(threads),
+        **extra,
+    }
+
+
+def test_ddr_and_hybrid_arms_name_their_placement(snc4_root: Path) -> None:
+    topo = discover(snc4_root)
+    for key, value in (("snc4-ddr-2s-dom", "ddr"), ("snc4-hybrid-1s-sock", "hybrid")):
+        _, _, command = _command("tinyllama-snc4", key, topo)
+        assert command.env["LLAMA_PLACEMENT"] == value
+    _, _, rows = _command("tinyllama-snc4-rows", "snc4-hybrid-2s-dom", topo)
+    assert rows.env["LLAMA_HYBRID_SPLIT"] == "rows" and rows.env["LLAMA_TP_UNIT"] == "domain"
+    with pytest.raises(EngineError, match="rows_needs_hybrid"):
+        _command("tinyllama-snc4-rows", "snc4-hbm-1s-dom", topo)
+
+
+def test_an_engine_without_the_knobs_refuses_a_rank_unit(snc4_root: Path) -> None:
+    for key in ("tinyllama", "tinyllama-rows"):
+        placement = "snc4-hybrid-1s-dom" if key.endswith("rows") else "snc4-hbm-1s-sock"
+        with pytest.raises(EngineError, match="engine:tp_unit_unsupported"):
+            _command(key, placement, discover(snc4_root))
+
+
+SWAP = {"tinyllama_llama": "tinyllama-snc4_llama", "<build:tinyllama/": "<build:tinyllama-snc4/"}
+
+
+def _renamed(arg: str) -> str:
+    for old, new in SWAP.items():
+        arg = arg.replace(old, new)
+    return arg
+
+
+def test_the_snc4_engine_on_a_quadrant_key_is_the_tinyllama_command(quadrant_root: Path) -> None:
+    topo = discover(quadrant_root)
+    for key in ("hbm-1s", "hbm-2s", "ddr-2s", "hybrid-2s"):
+        _, _, old = _command("tinyllama", key, topo)
+        _, _, new = _command("tinyllama-snc4", key, topo)
+        assert new.env == old.env and "LLAMA_TP_UNIT" not in new.env
+        assert new.argv == tuple(_renamed(a) for a in old.argv)
+
+
+def test_engine_config_env_may_not_set_the_rank_unit() -> None:
+    for name in ("LLAMA_TP_UNIT", "LLAMA_DOMAINS_PER_SOCKET"):
+        config = dataclasses.replace(c.load_engine("tinyllama-snc4"), env={name: "socket"})
+        with pytest.raises(EngineError, match=name):
+            tinyllama.ENGINE(config)
+
+
+def test_domain_ranks_need_the_per_rank_placement(snc4_root: Path) -> None:
+    engine, placement, _ = _command("tinyllama-snc4", "snc4-hbm-2s-dom", discover(snc4_root))
+    assert engine.threads_per_rank(placement) == 14
+    with pytest.raises(EngineError, match="8 are expected"):
+        engine.threads_per_rank(placement.union())
+
+
+def test_notes_name_the_rank_unit(snc4_root: Path) -> None:
+    topo = discover(snc4_root)
+    engine, placement, _ = _command("tinyllama-snc4", "snc4-hbm-1s-dom", topo)
+    notes = engine.placement_notes(placement)
+    assert any("rank unit domain" in n and "4 rank(s)" in n for n in notes)
+    assert not any("not verified" in n for n in notes)
+    plain = engine.placement_notes(_resolve_key("hbm-1s", topo, engine.rank_mode))
+    assert any("engine's defaults apply" in n for n in plain)

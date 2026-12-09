@@ -46,6 +46,8 @@ def test_shipped_keys_are_the_brief_tree() -> None:
         "llamacpp",
         "tinyllama",
         "tinyllama-rows",
+        "tinyllama-snc4",
+        "tinyllama-snc4-rows",
         "vllm",
         "vllm-hbm",
     ]
