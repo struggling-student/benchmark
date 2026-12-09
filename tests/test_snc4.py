@@ -14,6 +14,7 @@ import pytest
 from test_checks import Run, evaluate, result_of
 
 from bench import config as c
+from bench.cli import main
 from bench.config import ConfigError, load_placement
 from bench.engines import tinyllama
 from bench.engines.base import CellPlan, EngineError
@@ -545,3 +546,84 @@ def test_a_placement_without_a_rank_unit_keeps_the_previous_facts(run: Run) -> N
         "started_total": 112,
     }
     assert outcome.checks["thread_count"]["detail"] == "56 threads per rank, as requested"
+
+
+# --- the campaign files -------------------------------------------------------------------------
+
+#: SNC4 campaign -> the reference campaign whose protocol and shapes it reuses
+CAMPAIGNS = {"2026-12-snc4-quadrant": "explore-q8", "2026-12-snc4-quadrant-r5": "q8-threads"}
+
+
+def _quadrant_counterpart(cell: c.Cell) -> str:
+    """The reference cell id: engine tinyllama, the Quadrant placement of the same tier and
+    sockets (hbm-1s-c28 for the two-domain scaling arm), the same suite and shape."""
+    placement = cell.placement.removeprefix("snc4-")
+    placement = "hbm-1s-c28" if placement.endswith("-d2") else placement.rsplit("-", 1)[0]
+    engine = cell.engine.replace("tinyllama-snc4", "tinyllama")
+    return dataclasses.replace(cell, engine=engine, placement=placement).cell_id
+
+
+@pytest.mark.parametrize(("key", "reference"), sorted(CAMPAIGNS.items()))
+def test_every_snc4_cell_has_its_reference_cell(key: str, reference: str) -> None:
+    config, ref = c.load_campaign(key), c.load_campaign(reference)
+    assert config.protocol == ref.protocol
+    ref_cells = {cell.cell_id: cell for cell in c.expand_campaign(ref)}
+    for cell in c.expand_campaign(config):
+        assert cell.engine == "tinyllama-snc4" and cell.checkpoint == "q8"
+        twin = ref_cells[_quadrant_counterpart(cell)]
+        assert (twin.suite, twin.shape_id, twin.context_cap) == (
+            cell.suite,
+            cell.shape_id,
+            cell.context_cap,
+        )
+
+
+def test_the_matrix_has_both_arms_of_every_row() -> None:
+    cells = c.expand_campaign(c.load_campaign("2026-12-snc4-quadrant"))
+    r5 = c.expand_campaign(c.load_campaign("2026-12-snc4-quadrant-r5"))
+    assert (len(cells), len(r5)) == (46, 7)
+    ids = {cell.cell_id for cell in cells + r5}
+    for cell_id in ids:
+        if "-sock_" in cell_id:
+            assert cell_id.replace("-sock_", "-dom_") in ids
+        elif "-dom-d2_" not in cell_id:
+            assert cell_id.replace("-dom_", "-sock_") in ids
+    assert {cell.shape_id for cell in r5} == {"128x512"}
+    assert all(cell.model == "llama-3.1-8b" for cell in r5)
+    assert not any(cell.shape_id == "128x512" for cell in cells)
+    assert not any(cell.model == "llama-3.1-8b" and "hybrid" in cell.placement for cell in cells)
+
+
+def test_plan_prints_the_cells_and_the_estimate(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["plan", "2026-12-snc4-quadrant-r5"]) == 0
+    out = capsys.readouterr().out
+    assert "7 cells in campaign '2026-12-snc4-quadrant-r5'" in out
+    assert "placement=snc4-hbm-1s-dom-d2" in out and "estimate" in out
+
+
+def test_on_a_quadrant_node_every_snc4_cell_is_skipped(
+    quadrant_root: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = ["campaign", "2026-12-snc4-quadrant-r5", "--topology", str(quadrant_root)]
+    assert main([*args, "--results-root", str(tmp_path), "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert out.count("# SKIP (placement:clustering_mismatch)") == 7
+
+
+def test_dry_run_on_snc4_renders_both_arms(
+    snc4_root: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = ["campaign", "2026-12-snc4-quadrant-r5", "--topology", str(snc4_root)]
+    assert main([*args, "--results-root", str(tmp_path), "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    blocks = {b.splitlines()[0]: b for b in out.split("# tinyllama-snc4_")[1:]}
+    assert len(blocks) == 7 and "SKIP" not in out and "ERROR" not in out
+    dom = next(b for k, b in blocks.items() if "_snc4-hbm-2s-dom_" in k)
+    assert "LLAMA_DOMAINS_PER_SOCKET=4" in dom and "LLAMA_TP_UNIT=domain" in dom
+    assert "LLAMA_THREADS=14" in dom and "--threads 14 " in dom
+    assert "--physcpubind=0-111" in dom
+    sock = next(b for k, b in blocks.items() if "_snc4-hbm-1s-sock_" in k)
+    assert "LLAMA_TP_UNIT=socket" in sock and "LLAMA_DOMAINS_PER_SOCKET" not in sock
+    assert "LLAMA_THREADS=56" in sock and "--physcpubind=0-55" in sock
+    d2 = next(b for k, b in blocks.items() if "_snc4-hbm-1s-dom-d2_" in k)
+    assert "LLAMA_DOMAINS_PER_SOCKET=2" in d2 and "--physcpubind=0-27" in d2

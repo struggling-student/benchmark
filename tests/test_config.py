@@ -91,6 +91,8 @@ def test_shipped_keys_are_the_brief_tree() -> None:
         "snc4-hybrid-2s-sock",
     ]
     assert c.config_keys("campaign") == [
+        "2026-12-snc4-quadrant",
+        "2026-12-snc4-quadrant-r5",
         "core",
         "explore-fp32",
         "explore-q8",
