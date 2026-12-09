@@ -57,6 +57,25 @@ def test_cache_mode_keeps_ref_ghz_but_not_the_roofline() -> None:
     assert "hbm_mode" in note["message"] and "cache" in note["message"]
 
 
+def test_an_snc4_node_keeps_ref_ghz_but_not_the_quadrant_roofline() -> None:
+    """ADR-046: the ceilings were measured on Quadrant; no SNC4 ceiling exists yet."""
+    topology = discover(FIXTURES / "snc4-flat")
+    assert (topology.hbm_mode, topology.snc_per_socket) == ("flat", 4)
+    out, notes = cal.resolve(topology)
+    assert out["ref_ghz"]["value"] == 1.9
+    assert out["roofline_gbps"] == {"value": None, "source": None}
+    (note,) = notes
+    assert note["code"] == "calibration_missing"
+    assert note["fields"] == ["calibration.roofline_gbps"]
+    assert "snc_per_socket 1" in note["message"] and "has 4" in note["message"]
+
+
+def test_the_shipped_roofline_requires_quadrant() -> None:
+    raw = cal.load_calibration(cal.calibration_dir() / "xeon-max-9480.yaml")
+    assert raw["factors"]["roofline_gbps"]["requires"] == {"hbm_mode": "flat", "snc_per_socket": 1}
+    assert raw["factors"]["ref_ghz"]["requires"] == {}
+
+
 def test_a_factor_without_a_source_is_refused(tmp_path: Path) -> None:
     path = tmp_path / "bad.yaml"
     path.write_text(
