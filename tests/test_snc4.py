@@ -8,8 +8,10 @@ import dataclasses
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import pytest
+from test_checks import Run, evaluate, result_of
 
 from bench import config as c
 from bench.config import ConfigError, load_placement
@@ -378,3 +380,168 @@ def test_notes_name_the_rank_unit(snc4_root: Path) -> None:
     assert not any("not verified" in n for n in notes)
     plain = engine.placement_notes(_resolve_key("hbm-1s", topo, engine.rank_mode))
     assert any("engine's defaults apply" in n for n in plain)
+
+
+# --- the started layout (thread_count) ----------------------------------------------------------
+
+
+@pytest.fixture
+def run(tmp_path: Path) -> Run:
+    return Run(tmp_path / "run")
+
+
+def _requested_dom(sockets: int = 1, per_socket: int = 4) -> list[dict[str, Any]]:
+    return [
+        {
+            "socket": s,
+            "cpus": list(range(14 * (4 * s + d), 14 * (4 * s + d) + 14)),
+            "cpu_nodes": [4 * s + d],
+            "mem_nodes": [8 + 4 * s + d],
+        }
+        for s in range(sockets)
+        for d in range(per_socket)
+    ]
+
+
+def _started(requested: list[dict[str, Any]], unit: str) -> list[dict[str, Any]]:
+    return [
+        {
+            "rank": i,
+            "socket": r["socket"],
+            "domain": i if unit == "domain" else None,
+            "threads": len(r["cpus"]),
+            "cpus": list(r["cpus"]),
+            "bound_nodes": list(r["mem_nodes"]),
+        }
+        for i, r in enumerate(requested)
+    ]
+
+
+def _layout_run(
+    run: Run,
+    requested: list[dict[str, Any]],
+    unit: str | None,
+    report: Any,
+    teams: int | None = None,
+    threads: int | None = None,
+) -> None:
+    def mutate(data: dict[str, Any]) -> None:
+        data["engine"]["family"] = "tinyllama"
+        data["cell"]["engine"] = "tinyllama-snc4"
+        data["placement"]["resolved"]["ranks"] = requested
+        if unit is not None:
+            data["placement"]["resolved"]["tp_unit"] = unit
+            data["placement"]["resolved"]["domains_per_socket"] = 4 if unit == "domain" else None
+
+    run.yaml(mutate)
+    size = threads if threads is not None else len(requested[0]["cpus"])
+    count = teams if teams is not None else len(requested)
+    run.json(
+        "engine/driver.json",
+        {
+            "resolved": {
+                "threads": size,
+                "teams": [{"index": i, "threads": size} for i in range(count)],
+            }
+        },
+    )
+    if report is not None:
+        run.json("engine/placement_report.json", report)
+
+
+def test_the_requested_domain_layout_passes(run: Run) -> None:
+    requested = _requested_dom()
+    _layout_run(run, requested, "domain", {"ranks": _started(requested, "domain")})
+    outcome = evaluate(run)
+    assert result_of(outcome, "thread_count") == "pass"
+    facts = outcome.threads
+    assert facts is not None
+    assert (facts["ranks"], facts["started_ranks"], facts["driver_teams"]) == (4, 4, 4)
+    assert facts["tp_unit"] == "domain" and facts["layout_problems"] == []
+    assert facts["rank_layout"][1] == {
+        "rank": 1,
+        "domain": 1,
+        "threads": 14,
+        "cpus": "14-27",
+        "bound_nodes": [9],
+    }
+
+
+def test_the_socket_layout_passes(run: Run) -> None:
+    requested = [
+        {
+            "socket": 0,
+            "cpus": list(range(56)),
+            "cpu_nodes": [0, 1, 2, 3],
+            "mem_nodes": [8, 9, 10, 11],
+        }
+    ]
+    started = _started(requested, "socket")
+    started[0]["bound_nodes"] = [8, 9, 10, 11]
+    _layout_run(run, requested, "socket", {"ranks": started})
+    assert result_of(evaluate(run), "thread_count") == "pass"
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        (lambda ranks: ranks[:1], "the engine started 1 rank(s), 4 requested"),
+        (
+            lambda ranks: [{**r, "cpus": list(range(56))} for r in ranks],
+            "rank 0: CPUs 0-55 started",
+        ),
+        (lambda ranks: [{**r, "threads": 56} for r in ranks], "rank 0: 56 threads started"),
+        (lambda ranks: [{**r, "domain": None} for r in ranks], "for a 'domain' rank"),
+        (lambda ranks: [{**r, "bound_nodes": [0]} for r in ranks], "rank 0: bound nodes [0]"),
+        (lambda ranks: [{**r, "bound_nodes": []} for r in ranks], "rank 0: bound nodes []"),
+    ],
+)
+def test_a_wrong_started_layout_fails(run: Run, change: Any, expected: str) -> None:
+    requested = _requested_dom()
+    _layout_run(run, requested, "domain", {"ranks": change(_started(requested, "domain"))})
+    outcome = evaluate(run)
+    assert result_of(outcome, "thread_count") == "fail" and outcome.status == "invalid"
+    assert expected in outcome.checks["thread_count"]["detail"]
+
+
+def test_one_rank_of_14_where_four_were_asked_fails(run: Run) -> None:
+    """The case the thread count alone cannot see: every team has the requested size."""
+    requested = _requested_dom()
+    _layout_run(run, requested, "domain", {"ranks": _started(requested, "domain")[:1]}, teams=1)
+    outcome = evaluate(run)
+    assert result_of(outcome, "thread_count") == "fail"
+    detail = outcome.checks["thread_count"]["detail"]
+    assert "1 rank(s), 4 requested" in detail and "1 team(s), 4 ranks requested" in detail
+
+
+def test_a_missing_engine_report_fails_a_rank_unit_cell(run: Run) -> None:
+    requested = _requested_dom()
+    _layout_run(run, requested, "domain", None)
+    outcome = evaluate(run)
+    assert result_of(outcome, "thread_count") == "fail"
+    assert "placement_report.json does not exist" in outcome.checks["thread_count"]["detail"]
+    _layout_run(run, requested, "domain", {"ranks": None})
+    assert "has no ranks records" in evaluate(run).checks["thread_count"]["detail"]
+
+
+def test_a_placement_without_a_rank_unit_keeps_the_previous_facts(run: Run) -> None:
+    requested = [
+        {
+            "socket": s,
+            "cpus": list(range(56 * s, 56 * s + 56)),
+            "cpu_nodes": [s],
+            "mem_nodes": [2 + s],
+        }
+        for s in (0, 1)
+    ]
+    _layout_run(run, requested, None, {"ranks": []})  # a report the check must not read
+    outcome = evaluate(run)
+    assert result_of(outcome, "thread_count") == "pass"
+    assert outcome.threads == {
+        "requested_per_rank": 56,
+        "started_per_rank": 56,
+        "ranks": 2,
+        "requested_total": 112,
+        "started_total": 112,
+    }
+    assert outcome.checks["thread_count"]["detail"] == "56 threads per rank, as requested"
