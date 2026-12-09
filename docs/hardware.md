@@ -134,6 +134,15 @@ this checkout):
   `-c28`, `-c42`, `hbm-2s-c28`, `-c42`, `hybrid-2s-c28`) are their base placement plus the field; the placement key, so
   the cell id, carries the thread count. The planner and the estimator accept the field and scale nothing: the estimates
   are those of the base placement.
+- **Rank units (ADR-046).** Optional fields `tp_unit` (`socket` or `domain`), `domains_per_socket` (with `domain` only,
+  required there) and `snc_per_socket`. `domain` gives `domains_per_socket` ranks per socket, one per memory domain: the
+  first N CPU nodes of the socket in node order, each rank with that node's physical cores, that node as its DDR and the
+  one memory-only node paired with it (13 against 14 in the synthetic `snc4-flat` distances); a missing, shared or tied
+  pairing is refused (`hbm_pairing_ambiguous`). `socket` keeps the socket ranks above. `snc_per_socket` refuses a node
+  with another CPU node count (`clustering_mismatch`), so the `snc4-*` keys (`snc4-{hbm,ddr,hybrid}-{1s,2s}-{sock,dom}`
+  and `snc4-hbm-1s-dom-d2`, all with `snc_per_socket: 4`) never resolve on a Quadrant node. Placements without the
+  fields resolve exactly as before, also on an SNC4 node. Only TinyLlama.c at a pin that knows the knobs
+  (`tinyllama-snc4`) runs them ([engines/tinyllama.md](engines/tinyllama.md)).
 - **Single-process engines.** `ResolvedPlacement.union()` merges the ranks into one: all CPUs, all CPU nodes, all memory
   nodes, policy `interleave` when there is more than one memory node (the `hbm-2s` row above).
 - **Threads.** The adapters take `--threads` from the resolved CPUs (`thread_policy` of the engine config: `all-cores` or
@@ -172,7 +181,7 @@ after the run, ADR-034), not the command line.
 | --- | --- | --- | --- |
 | llama.cpp | `numactl --physcpubind=<list>` and a strict thread pool over the same CPUs | `--membind` (one node) or `--interleave` (several), `-lm none`, no `--numa` | on two sockets one process spans both: no CPU tensor parallelism, about half of all reads cross UPI (brief §3.3). [engines/llamacpp.md](engines/llamacpp.md) |
 | vLLM | `VLLM_CPU_OMP_THREADS_BIND` from `vllm_threads_bind`, one rank per socket; never `auto`, never `OMP_PROC_BIND` or `OMP_PLACES` | stock: the engine binds each worker to the node of its first core, which is DDR in Flat mode and overrides `numactl`. Patched `vllm-hbm`: `BENCH_VLLM_MEMORY_NODES` from `memory_nodes_per_rank` | no `numactl` wrapper. [engines/vllm.md](engines/vllm.md) |
-| TinyLlama.c | `numactl --physcpubind=<list>` only | the engine binds and verifies its own pages (`LLAMA_PLACEMENT`, `LLAMA_SOCKETS`, `LLAMA_PLACEMENT_STRICT`) | SNC4 not documented by the engine. [engines/tinyllama.md](engines/tinyllama.md) |
+| TinyLlama.c | `numactl --physcpubind=<list>` only | the engine binds and verifies its own pages (`LLAMA_PLACEMENT`, `LLAMA_SOCKETS`, `LLAMA_PLACEMENT_STRICT`) | SNC4 ranks per socket or per memory domain with `tinyllama-snc4` and the `snc4-*` placements (ADR-046). [engines/tinyllama.md](engines/tinyllama.md) |
 
 vLLM reads `Mems_allowed_list` (the cpuset, not the memory policy) to find the visible memory nodes
 (`docs/refactor/phase0/engine-facts.md`). Whether a comma-separated CPU list per rank (needed on SMT or interleaved CPU

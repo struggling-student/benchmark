@@ -1296,7 +1296,8 @@ ceiling depends on the working set. (3) `ref_ghz` = 1.9, read on a Flat node of 
 `roofline_fraction` and `ghz_effective` are non-null. Runs already written keep their `null`s (the calibration is recorded
 in `run.yaml`, and `bench` does not rewrite finished runs). The ceiling is a full-socket (56-thread) figure, so a run on
 fewer cores reads below 1 by construction. The kernels are hw-bench's: re-measure if the power limit, firmware or uncore
-policy changes (hw-bench STREAMGAP E6 ties the HBM plateau to a power-limited uncore clock). SNC is out of scope (Lucian,
+policy changes (hw-bench STREAMGAP E6 ties the HBM plateau to a power-limited uncore clock). Amended by ADR-046: the
+roofline factor now requires `snc_per_socket: 1`. SNC is out of scope (Lucian,
 2026-12-02): no node with SNC enabled is available, the ceilings are Quadrant (SNC1) values, and the file has no SNC
 condition; add one and measure SNC4 ceilings if such a node appears. Not yet checked: two-socket runs of engines that span sockets (the
 formula multiplies the per-socket ceiling by the placement's sockets; hw-bench's dual-socket rate was 0.984 to 1.017 times
@@ -1332,3 +1333,42 @@ and the check `thread_count` fails a TinyLlama.c cell whose started team differs
 unknown. (4) The planner and estimator accept the field and scale nothing.
 *Consequences.* A trimmed run is not a full-socket run: the roofline fraction (a full-socket ceiling) reads below 1 by
 construction. Nothing is cluster-validated.
+
+### ADR-046 — SNC4 rank units, the SNC4 pin and clustering-keyed calibration — **proposed** (SNC4 vs Quadrant campaign, 2026-12-09; exploratory)
+
+*Context.* TinyLlama.c `feat/snc4-domains` runs one tensor-parallel rank per memory domain on a Flat/SNC4 node
+(`LLAMA_TP_UNIT=domain`, `LLAMA_DOMAINS_PER_SOCKET`; 4 domains of 14 cores per socket) or keeps the whole-socket rank
+(`LLAMA_TP_UNIT=socket`). The harness resolved one rank per socket only, so `--threads` (= `LLAMA_THREADS`, the team size
+of a rank) was 56 where a domain rank allows 14, and `thread_count` could not tell one rank of 14 from four. The roofline
+ceilings were Quadrant values with no SNC condition (ADR-043), and nothing in `bench` refused an SNC4 cell on a Quadrant
+node or the reverse.
+*Decision.* (1) Engine keys `tinyllama-snc4` and `tinyllama-snc4-rows` (as `tinyllama-rows`) pin
+`feat/snc4-domains` `3391d465eeaaf4a6e2e912513365e138cdd0135b` (the head when the campaign was set up; not on origin then,
+built from a bundle; it differs from `6848ca6`, first chosen, only in `tests/tools/test_tools.py`) with
+`settings.tp_unit_knobs: true`. `tinyllama` and `tinyllama-rows` keep `b227bf5`; the driver builds unchanged at both pins.
+(2) Placement fields `tp_unit` (`socket` | `domain`), `domains_per_socket` (required with `domain`, invalid otherwise) and
+`snc_per_socket` (the CPU node count per socket the node must have, else `clustering_mismatch`); `tp_unit` excludes
+`cores_per_socket` and reserved cores. A domain rank is one CPU node (the first D of the socket in node order, as the
+engine takes them) with its physical cores, that node as DDR and the one HBM node paired with it by NUMA distance; a
+missing, shared or tied pairing is refused (`hbm_pairing_ambiguous`), also for socket ranks of a placement with a rank
+unit. The resolved record (`run.yaml` `placement.resolved`, `placement.json`) carries `tp_unit` and `domains_per_socket`
+only when set. Thirteen `snc4-*` keys: `{hbm,ddr,hybrid}-{1s,2s}-{sock,dom}` (`dom` = 4 domains per socket, set
+explicitly also on two sockets, where it is the engine's default) and the scaling arm `snc4-hbm-1s-dom-d2`. (3) For a
+placement with a rank unit the TinyLlama.c adapter sets `LLAMA_TP_UNIT`, `LLAMA_DOMAINS_PER_SOCKET` (domain) and
+`LLAMA_THREADS` (equal to `--threads`, which the driver accepts), expects `sockets x domains_per_socket` ranks, and refuses
+an engine config without `tp_unit_knobs` (`engine:tp_unit_unsupported`, at command time: the planner's `refusal` does not
+see the placement). Without a rank unit nothing changes: the Quadrant commands are pinned byte for byte by
+`tests/test_quadrant_reference.py`, whose golden file was rendered before this change. (4) For those cells
+`thread_count` also compares the engine's report (`engine/placement_report.json` `ranks`: count, per-rank `threads`,
+`cpus`, `domain`, `bound_nodes` ⊆ the requested memory nodes and non-empty) and the driver's team count with the request,
+and fails on any difference or a missing report; `summary.json` `threads` gains `tp_unit`, `started_ranks`,
+`driver_teams`, `rank_layout`, `layout_problems` for them only. (5) A calibration `requires` may name `snc_per_socket`;
+the Xeon Max `roofline_gbps` requires 1, so SNC4 runs get `null` with `calibration_missing` until SNC4 ceilings are
+measured. (6) Campaigns `2026-12-snc4-quadrant` (46 cells, explore-q8's protocol and shapes) and
+`2026-12-snc4-quadrant-r5` (the seven 8B decode 128x512 cells, q8-threads' protocol): one protocol per campaign file.
+*Consequences.* SNC4 cells have their own cell ids (engine and placement keys) and must run under campaign ids of their
+own (the idle baseline is per campaign id and node). The planner budgets and estimates per socket from the Quadrant node
+profile and knows no per-domain HBM budget (16 GiB nodes): a cell it plans can still be refused by the engine. The harness
+pairs HBM by SLIT, the engine from its own topology discovery; a disagreement fails `thread_count` (bound nodes), it is
+not hidden. The perf uncore counts per socket are unchanged and unverified under the SNC4 BIOS. Nothing is
+cluster-validated.
