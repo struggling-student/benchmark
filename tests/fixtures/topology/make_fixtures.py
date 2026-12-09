@@ -184,6 +184,24 @@ def specs() -> dict[str, Spec]:
     return out
 
 
+def full_size_quadrant(cores: int = 56) -> Spec:
+    """A Flat/Quadrant node shaped like the target (2 sockets of ``cores`` cores, no SMT), for tests
+    that render full-size commands. It is written to a temporary directory by the test that needs
+    it, never committed. Memory sizes are round numbers and the distances are those of
+    ``quadrant-flat``: synthetic, not the cluster's."""
+
+    gib = KIB_PER_GIB
+    sockets = {0: list(range(cores)), 1: list(range(cores, 2 * cores))}
+    return Spec(
+        model=XEON_MAX,
+        flags=XEON_FLAGS,
+        node_cpus={0: sockets[0], 1: sockets[1], 2: [], 3: []},
+        node_mem_kib={0: 256 * gib, 1: 256 * gib, 2: 64 * gib, 3: 64 * gib},
+        cpu_topology=_no_smt(sockets),
+        distance=specs()["quadrant-flat"].distance,
+    )
+
+
 def write(spec: Spec, root: Path) -> None:
     """Write one fixture tree under ``root`` (``root/sys/...`` and ``root/proc/cpuinfo``)."""
 
