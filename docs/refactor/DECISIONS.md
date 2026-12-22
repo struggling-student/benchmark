@@ -1383,3 +1383,16 @@ chains; refused otherwise). Every `tinyllama*` config refers to `tinyllama.yaml`
 resolved pin, never the reference. The keys stay, for the cell ids.
 *Consequences.* Results of earlier campaigns used the earlier pins; their `run.yaml` says so. The build store holds one
 build per key and commit, so a new pin needs a new `bench build` per key.
+
+### ADR-048 — Spare cores, where the harness runs, and huge pages — **proposed** (engine-pin pilot, 2026-12-22)
+
+*Context.* With every core of both sockets running an engine thread, decode had slow tokens in all three engines, and
+the harness was suspected. Separately, TinyLlama.c socket ranks on SNC4 decoded 30-36 % faster with 4 KiB pages on a node
+whose transparent huge pages are `[always]`; the other two engines interleave there as well.
+*Decision.* (1) Placement field `reserve_cores_per_domain: N` leaves the N highest-numbered cores of every CPU node
+free, so ranks stay equal for every engine and rank unit (Quadrant: 55 of 56 per socket; SNC4: 13 of 14 per domain, 52
+per socket). The `-r1d` keys use it. (2) Placement field `thp: never` (the `-nothp` keys) starts the engine under
+`src/bench/nothp.py` (`PR_SET_THP_DISABLE`, inherited over fork and exec), the outermost wrapper and the same one for
+every engine. (3) The `sched` monitor records per request the run delay of the pinned engine threads and what ran beside
+them; the process monitor records `AnonHugePages` and `THP_enabled` of the engine's processes (`huge_pages`).
+*Consequences.* A spare core is part of the placement key, hence of the cell id. The planner scales nothing for it.

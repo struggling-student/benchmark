@@ -80,6 +80,7 @@ Local and test runs use the same layout under `results/_local/` (git-ignored).
 Files and directories the store writes that the tree above does not show (added 2026-12-01; pending Lucian's review, Q-10):
 
 - `<run id>/process.csv.gz`: RSS samples of the engine process tree (§7.10).
+- `<run id>/sched.csv.gz`: what every thread ran and waited during each request (§7.11).
 - `<run id>/perf/windows.json`: per-window values derived from the perf series (§7.6).
 - `<run id>/perf/<group>-<request_index>.raw.txt.gz` and `<run id>/perf/<group>-load.raw.txt.gz`: raw perf output
   per request, and of the session that covers the load window (for example `perf/mem-load.raw.txt.gz`) (§7.6).
@@ -116,6 +117,7 @@ writes; the list is not claimed to be complete.
 | Code | Where | Meaning |
 | --- | --- | --- |
 | `process_unavailable` | `process.csv.gz`, `summary.process_tree`, `peak_rss_bytes` | the process tree could not be listed or read (no `psutil`, access denied, the driver pid was never reported); RSS values are missing or partial |
+| `sched_unavailable` | `sched.csv.gz`, `summary.sched` | no `/proc/<pid>/schedstat` (not Linux) |
 | `process_vanished` | placement | a process exited before its `numa_maps` could be read |
 | `numa_maps_unavailable`, `numa_maps_permission_denied`, `numa_maps_partial` | placement | `/proc/<pid>/numa_maps` missing (not Linux), not readable, or readable for only some processes |
 | `numastat_unavailable`, `numastat_partial` | placement | `numastat -p` gave no table, or a table for only some processes |
@@ -394,6 +396,7 @@ Keys of `run.yaml` that the tables above do not list (added 2026-12-01; pending 
 - `workload.manifest.synthetic` (bool).
 - `placement.resolved` also has `treatment` (the placement key) and `notes` (list[string]); each `ranks[]` entry also
   has `socket` (int).
+- `placement.resolved` of a placement with `thp: never` (ADR-048, added 2026-12-22) also has `thp`.
 - `placement.resolved` of a placement with a rank unit (ADR-046, added 2026-12-09) also has `tp_unit` (`socket` or
   `domain`) and `domains_per_socket` (int?; `null` for `socket`), with one `ranks[]` entry per rank (per memory domain
   for `domain`); the keys are absent for every other placement. The same holds for `placement.json`
@@ -513,7 +516,8 @@ Keys of `summary.json` that the table above does not list (added 2026-12-01; pen
 | `variant_detected` | string? | vLLM only: the variant the placement evidence shows (`stock`, `hbm-patched` or `undetermined`); `null` when not decided |
 | `variant_check` | object? | detail of that decision: `variant`, `reasons` (list[string]), `min_share` (float?), `ranks` (list of objects, one per rank), `moment` (which placement snapshot was used), `labelled` (the variant the run was labelled with); `null` when not decided |
 | `driver_signal` | string? | present with `driver_exit_code: null` when a signal ended the driver |
-| `process_tree` | object | `interval_ms` (int), `samples` (int), `processes` (list of `{pid, name, peak_rss_bytes, first_seen_ns, last_seen_ns}`), `peak_rss_sum_of_process_peaks_bytes` (int: the upper bound that sums the per-process peaks; `peak_rss_bytes` is the peak of the summed samples). Source: the process monitor, which also writes `process.csv.gz` (§7.10). Absent or partial with a `process_unavailable` warning |
+| `process_tree` | object | `interval_ms` (int), `samples` (int), `huge_pages` (list? of `{pid, name, thp_enabled, rss_bytes, anonymous_bytes, anon_huge_bytes}`, read once at the first `ready`; added 2026-12-22, ADR-048), `processes` (list of `{pid, name, peak_rss_bytes, first_seen_ns, last_seen_ns}`), `peak_rss_sum_of_process_peaks_bytes` (int: the upper bound that sums the per-process peaks; `peak_rss_bytes` is the peak of the summed samples). Source: the process monitor, which also writes `process.csv.gz` (§7.10). Absent or partial with a `process_unavailable` warning |
+| `sched` | object | added 2026-12-22 (ADR-048): `harness_cpus` (list[int]) and `harness_cpus_source` (`reserved`, `unused_socket`, `shared`: where the harness's own threads and children ran; empty for `shared`, not pinned); `requests` (list? of per-request objects: `request_index`, `pinned_threads`, `pinned_wait_ms`, `pinned_wait_max_ms`, `pinned_involuntary`, `floating_engine_ms`, `harness_ms`, `other_ms`, `on_engine_cpus_ms`; meaning in `bench.monitor.sched`; `null` without `/proc/<pid>/schedstat`) |
 | `monitors` | list[object] | one per monitor of the run: `name`, `output_dir` (string?, relative to the run directory), `files` (list[string], relative), `errors` (list[string]); `[]` when no monitor ran |
 | `threads` | object? | TinyLlama.c runs only (`null` for other engines; added 2026-12-03; pending Lucian's review, Q-10): `requested_per_rank` (int?: the CPUs of one rank in the placement, that is `--threads`), `started_per_rank` (int?: the team size the engine started, `engine/driver.json` `resolved.threads`; `null` when the file lacks it or the teams differ in size), `ranks` (int?), `requested_total` and `started_total` (int?: per rank times `ranks`); for a placement with a rank unit (ADR-046, added 2026-12-09) also `tp_unit` (string), `started_ranks` (int?: records in `engine/placement_report.json` `ranks`), `driver_teams` (int?: `engine/driver.json` `resolved.teams`), `rank_layout` (list of `{rank, domain, threads, cpus, bound_nodes}` as the engine reported them) and `layout_problems` (list[string]: every difference from the requested ranks; empty when none) |
 | `perf.reason` | string? | why perf is unavailable (`null` when available) |
@@ -649,6 +653,21 @@ process monitor. Gzip CSV with a header row. Summary values are in `summary.json
 
 The file is written even when it holds only a few rows; an unreadable process is missing from the rows and has a
 `process_unavailable` warning.
+
+### 7.11 `sched.csv.gz` (added 2026-12-22, ADR-048)
+
+One row per thread that ran or waited between the start and the end of a request (never during it: two snapshots of
+`/proc`). Gzip CSV with a header row; written by the `sched` monitor.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `request_index` | int | the request (warm-ups included) |
+| `role` | string | `engine` (the driver's process tree), `harness` (the `bench` process and its other descendants) or `other` (any other process, main thread only) |
+| `pid`, `tid`, `comm` | int, int, string | the thread |
+| `cpu` | int | the CPU it last ran on |
+| `pinned` | 0 or 1 | its allowed set is exactly one CPU |
+| `run_ns`, `wait_ns` | int | time on a CPU, and time runnable but waiting for one, during the request |
+| `voluntary`, `involuntary` | int | context switches during the request |
 
 ## 8. Metrics (definitions; computed in Phase 5)
 

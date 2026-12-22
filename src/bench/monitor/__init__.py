@@ -12,7 +12,8 @@ never touch the store:
     stop()                after the driver exited (also on failure); returns a MonitorResult
 
 Optional hook (duck-typed, ADR-034): `on_done(n)` when the driver's `done n` arrives on the control
-pipe. The harness calls it on every monitor that has it.
+pipe. The harness calls it on every monitor that has it. `on_go(k)` (ADR-048) comes after every
+monitor's `on_ready(k)`, right before `go k`.
 
 Rules for every monitor (brief §4.5): missing permissions, files or events give `None` plus a
 warning that names the reason, never a zero and never an estimate. Time stamps that must line

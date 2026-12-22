@@ -17,6 +17,12 @@ sample; the total of a sample is the sum of its rows) and, in `summary`:
   `/proc/<pid>/status` when readable), `first_seen_ns`, `last_seen_ns`; plus
   `peak_rss_sum_of_process_peaks_bytes`, the upper bound that sums those per-process peaks.
 
+* `huge_pages` (ADR-048): read once per driver process at the first `ready` (weights and KV cache
+  are in place, no request is running): `pid`, `name`, `thp_enabled` (`THP_enabled` of
+  `/proc/<pid>/status`; false = `PR_SET_THP_DISABLE` is in force), and from
+  `/proc/<pid>/smaps_rollup` `rss_bytes`, `anonymous_bytes` and `anon_huge_bytes`
+  (`AnonHugePages`). `None` where a file cannot be read.
+
 `rss_by_node_bytes` is NOT produced here: it comes from `/proc/<pid>/numa_maps` in WP-4.3 (the
 placement monitor, `placement.json`); results-format §7.5 takes it from there.
 
@@ -60,6 +66,38 @@ def read_vmhwm(pid: int) -> int | None:
         return None
     match = _HWM.search(text)
     return int(match.group(1)) * 1024 if match else None
+
+
+def _kb_fields(path: Path, names: dict[str, str]) -> dict[str, int | None]:
+    """`{key: bytes}` for the `Name:  N kB` lines of a /proc file; None for what is missing."""
+    found: dict[str, int | None] = dict.fromkeys(names)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return found
+    for line in text.splitlines():
+        label, _, rest = line.partition(":")
+        for key, name in names.items():
+            if label == name and rest.split()[:1] and rest.split()[0].isdigit():
+                found[key] = int(rest.split()[0]) * 1024
+    return found
+
+
+def read_huge_pages(pid: int, proc: Path = Path("/proc")) -> dict[str, Any]:
+    """The `huge_pages` record of one process, without its name."""
+    enabled = None
+    try:
+        status = (proc / str(pid) / "status").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        status = ""
+    match = re.search(r"^THP_enabled:\s+([01])$", status, re.MULTILINE)
+    if match:
+        enabled = match.group(1) == "1"
+    sizes = _kb_fields(
+        proc / str(pid) / "smaps_rollup",
+        {"rss_bytes": "Rss", "anonymous_bytes": "Anonymous", "anon_huge_bytes": "AnonHugePages"},
+    )
+    return {"pid": pid, "thp_enabled": enabled, **sizes}
 
 
 @dataclass(slots=True)
@@ -232,6 +270,7 @@ class ProcessMonitor:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._early_warnings: list[str] = []
+        self._huge_pages: list[dict[str, Any]] | None = None
 
     def start(self, ctx: MonitorContext) -> None:
         self._ctx = ctx
@@ -266,6 +305,11 @@ class ProcessMonitor:
 
     def on_ready(self, request_index: int, group: str | None) -> None:
         del request_index, group
+        if self._huge_pages is None and self._sampler is not None:
+            self._huge_pages = [
+                {**read_huge_pages(pid), "name": seen.name}
+                for pid, seen in sorted(self._sampler.seen.items())
+            ]
 
     def stop(self) -> MonitorResult:
         self._stop.set()
@@ -283,6 +327,8 @@ class ProcessMonitor:
             )
         warnings = list(sampler.warnings)
         summary = sampler.summary(self._interval_ms)
+        if "process_tree" in summary:
+            summary["process_tree"]["huge_pages"] = self._huge_pages
         if not sampler.totals and sampler.available:
             warnings.append(
                 f"process_unavailable: no RSS could be read for pid {sampler.pid} or its children"

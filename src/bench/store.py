@@ -623,6 +623,7 @@ MONITOR_OUTPUT_DIRS: Mapping[str, str] = {
     "rapl": "",
     "process": "",
     "placement": "",
+    "sched": "",
 }
 
 #: summary.json fields a monitor fills; named in a `monitor_error` warning when it fails.
@@ -631,6 +632,7 @@ _MONITOR_FIELDS: Mapping[str, tuple[str, ...]] = {
     "rapl": ("power",),
     "process": ("peak_rss_bytes",),
     "placement": ("rss_by_node_bytes",),
+    "sched": ("sched",),
 }
 
 #: summary.json fields that only the store writes; a monitor fragment cannot replace them.
@@ -661,21 +663,24 @@ _STORE_FIELDS = frozenset(
 )
 
 #: summary.json fields that a monitor of the default set provides (results-format §7.5).
-_MONITORED_FIELDS = ("perf", "power", "peak_rss_bytes", "rss_by_node_bytes")
+_MONITORED_FIELDS = ("perf", "power", "peak_rss_bytes", "rss_by_node_bytes", "sched")
 
 
 def default_monitors(setup: MonitorSetup) -> list[Any]:
     """The Phase 4 monitors: perf (probed here, before the driver command exists, ADR-032), RAPL,
-    process RSS and placement evidence. Without perf, powercap or `/proc` (macOS) each one returns
+    process RSS and placement evidence, after the scheduler evidence of ADR-048, which must read
+    first at the end of a request. Without perf, powercap or `/proc` (macOS) each one returns
     `None` fields plus warnings that name the reason."""
     from .engines.vllm import WORKER_COMMS as VLLM_WORKER_COMMS
     from .monitor.perf import PerfMonitor, probe_perf
     from .monitor.placement import PlacementMonitor
     from .monitor.process import ProcessMonitor
     from .monitor.rapl import RaplMonitor
+    from .monitor.sched import SchedMonitor
 
     probe = probe_perf(xeon_max=setup.topology.xeon_max)
     return [
+        SchedMonitor(),
         PerfMonitor(probe=probe),
         RaplMonitor(),
         ProcessMonitor(),
@@ -791,6 +796,10 @@ class _Monitors:
                     f"on_ready({request_index})",
                     lambda s=slot: s.monitor.on_ready(request_index, group),
                 )
+        for slot in self.slots:  # ADR-048: the last thing before `go`
+            hook = getattr(slot.monitor, "on_go", None)
+            if slot.usable and callable(hook):
+                self._guard(slot, f"on_go({request_index})", lambda h=hook: h(request_index))
 
     def on_done(self, requests_done: int) -> None:
         for slot in self.slots:
