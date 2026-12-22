@@ -1,0 +1,11 @@
+# snc4-mixed-2s-sock-r1d: mixed-2s on an SNC4 node, one rank per socket interleaved over the DDR and HBM nodes of
+# its four domains (ADR-046, ADR-050). One spare core per CPU node (ADR-048).
+schema_version: "1.0"
+kind: placement
+key: snc4-mixed-2s-sock-r1d
+tier: hybrid
+sockets: 2
+hybrid_policy: interleave     # pages over both tiers by the kernel; the engine plans nothing
+tp_unit: socket
+snc_per_socket: 4             # refused on a node that is not SNC4 (clustering_mismatch)
+reserve_cores_per_domain: 1   # one core of every CPU node (Quadrant: a socket, SNC4: a memory domain)

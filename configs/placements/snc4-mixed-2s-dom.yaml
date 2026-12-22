@@ -1,0 +1,11 @@
+# snc4-mixed-2s-dom: mixed-2s on an SNC4 node, one rank per memory domain interleaved over that domain's DDR and HBM
+# node (ADR-046, ADR-050). vLLM only.
+schema_version: "1.0"
+kind: placement
+key: snc4-mixed-2s-dom
+tier: hybrid
+sockets: 2
+hybrid_policy: interleave     # pages over both tiers by the kernel; the engine plans nothing
+tp_unit: domain
+domains_per_socket: 4
+snc_per_socket: 4             # refused on a node that is not SNC4 (clustering_mismatch)

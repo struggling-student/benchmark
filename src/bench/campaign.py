@@ -221,6 +221,7 @@ def classify(plan: estimate.CampaignPlan, topology: Topology | None) -> list[Ent
                     snc_per_socket=config.snc_per_socket,
                     reserve_cores_per_domain=config.reserve_cores_per_domain,
                     thp=config.thp,
+                    hybrid_policy=config.hybrid_policy,
                 )
             except PlacementError as exc:
                 entries.append(

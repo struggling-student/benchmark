@@ -20,6 +20,10 @@ MEMORY_POLICIES = ("membind", "interleave", "engine")
 #: What one engine rank is when a placement says so (ADR-046): a whole socket, or one memory domain
 #: (a CPU-bearing NUMA node with its paired HBM node; four per socket on SNC4).
 TP_UNITS = ("socket", "domain")
+#: How a `hybrid` placement spreads memory when the engine does not plan it (ADR-050):
+#: `interleave` = pages round-robin over the HBM and DDR nodes of each rank. Unset = the engine
+#: plans (policy `engine`, TinyLlama.c).
+HYBRID_POLICIES = ("interleave",)
 #: Transparent-huge-page treatments of a placement (ADR-048).
 THP_MODES = ("never",)
 
@@ -76,7 +80,8 @@ class ResolvedPlacement:
     - `ranks`: one entry per engine rank. llama.cpp and TinyLlama.c run one process (one rank,
       possibly spanning two sockets); vLLM runs one tensor-parallel rank per socket.
     - `policy`: `membind` (allocate only on `mem_nodes`), `interleave` (round-robin pages over
-      `mem_nodes`) or `engine` (`hybrid`: the engine binds its own memory over `mem_nodes`).
+      `mem_nodes`; on `hybrid` with `hybrid_policy: interleave` those are HBM and DDR nodes) or
+      `engine` (`hybrid`: the engine binds its own memory over `mem_nodes`).
     - `treatment`: the placement key (`hbm-1s` ...), for provenance.
     - `tp_unit`, `domains_per_socket`: the rank structure a placement asks for explicitly (ADR-046:
       `socket`, or `domain` with N domains per socket, each rank one domain). `None` for every

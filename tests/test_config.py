@@ -83,6 +83,10 @@ def test_shipped_keys_are_the_brief_tree() -> None:
         "hybrid-1s",
         "hybrid-2s",
         "hybrid-2s-c28",
+        "mixed-1s",
+        "mixed-1s-r1d",
+        "mixed-2s",
+        "mixed-2s-r1d",
         "snc4-ddr-1s-dom",
         "snc4-ddr-1s-sock",
         "snc4-ddr-2s-dom",
@@ -93,15 +97,25 @@ def test_shipped_keys_are_the_brief_tree() -> None:
         "snc4-hbm-1s-dom-r1d",
         "snc4-hbm-1s-dom-r1d-nothp",
         "snc4-hbm-1s-sock",
+        "snc4-hbm-1s-sock-r1d",
         "snc4-hbm-2s-dom",
         "snc4-hbm-2s-dom-nothp",
         "snc4-hbm-2s-dom-r1d",
         "snc4-hbm-2s-dom-r1d-nothp",
         "snc4-hbm-2s-sock",
+        "snc4-hbm-2s-sock-r1d",
         "snc4-hybrid-1s-dom",
         "snc4-hybrid-1s-sock",
         "snc4-hybrid-2s-dom",
         "snc4-hybrid-2s-sock",
+        "snc4-mixed-1s-dom",
+        "snc4-mixed-1s-dom-r1d",
+        "snc4-mixed-1s-sock",
+        "snc4-mixed-1s-sock-r1d",
+        "snc4-mixed-2s-dom",
+        "snc4-mixed-2s-dom-r1d",
+        "snc4-mixed-2s-sock",
+        "snc4-mixed-2s-sock-r1d",
     ]
     assert c.config_keys("campaign") == [
         "2026-12-snc4-quadrant",
@@ -377,6 +391,11 @@ def test_placements_have_no_node_ids() -> None:
         placement = c.load_placement(key)
         # `<tier>-<n>s[-cN]`, or `snc4-<tier>-<n>s-<arm>[-dN]` (ADR-046)
         tier, sockets = key.removeprefix("snc4-").split("-")[:2]
+        if tier == "mixed":  # HBM and DDR by page interleave (ADR-050)
+            assert placement.hybrid_policy == "interleave"
+            tier = "hybrid"
+        else:
+            assert placement.hybrid_policy is None
         assert (placement.tier, f"{placement.sockets}s") == (tier, sockets)
         assert placement.socket == (0 if placement.sockets == 1 else None)
     text = "".join(p.read_text() for p in (ROOT / "configs/placements").glob("*.yaml"))
