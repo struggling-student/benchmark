@@ -26,6 +26,8 @@ from bench.monitor.perf import PerfMonitor, PerfProbe
 from bench.monitor.placement import PlacementMonitor
 from bench.monitor.process import ProcessMonitor
 from bench.monitor.rapl import RaplMonitor
+from bench.monitor.sched import SchedMonitor
+from bench.placement import resolve
 from bench.store import MonitorSetup, default_monitors
 from bench.topology import virtual
 from bench.trace import read_trace
@@ -414,8 +416,11 @@ def test_summary_fragments_are_merged(tmp_path: Path) -> None:
     )
     process.files = (Path("missing.txt"),)
     placement = Fragment("placement", {"rss_by_node_bytes": {"0": 4096}})
+    sched = Fragment("sched", {"sched": {"requests": None}})
     rogue = Fragment("rogue", {"peak_rss_bytes": 999, "status": "valid", "extra": [1]})
-    result = run_fake(tmp_path, perf_cycle=CYCLE, monitors=[perf, rapl, process, placement, rogue])
+    result = run_fake(
+        tmp_path, perf_cycle=CYCLE, monitors=[sched, perf, rapl, process, placement, rogue]
+    )
     assert result.status == "valid", result.reasons
     summary = read_summary(result)
     assert summary["perf"]["available"] is True and summary["perf"]["sessions"] == []
@@ -541,7 +546,7 @@ def _setup(family: str, wrapper: tuple[str, ...]) -> MonitorSetup:
     plan = SimpleNamespace(engine=SimpleNamespace(family=family))
     return MonitorSetup(
         plan=plan,  # type: ignore[arg-type]
-        placement=None,  # type: ignore[arg-type]
+        placement=resolve("ddr", 1, topology=virtual(1, 4)),
         topology=virtual(1, 4),
         wrapper=wrapper,
     )
@@ -549,7 +554,8 @@ def _setup(family: str, wrapper: tuple[str, ...]) -> MonitorSetup:
 
 def test_default_set_and_the_tinyllama_placement_report() -> None:
     wrapper = ("numactl", "--membind=0", "--physcpubind=0-3")
-    perf, rapl, process, placement = default_monitors(_setup("tinyllama", wrapper))
+    sched, perf, rapl, process, placement = default_monitors(_setup("tinyllama", wrapper))
+    assert isinstance(sched, SchedMonitor)  # first: it closes a request before perf restarts
     assert isinstance(perf, PerfMonitor) and perf.probe is not None  # probed before the command
     assert isinstance(rapl, RaplMonitor) and isinstance(process, ProcessMonitor)
     assert isinstance(placement, PlacementMonitor)
@@ -594,6 +600,6 @@ def test_real_monitors_on_macos_degrade_to_null_and_warnings(tmp_path: Path) -> 
     assert (run_dir / "perf" / "windows.json").exists() and (run_dir / "process.csv.gz").exists()
     assert not (run_dir / "power.csv.gz").exists()
     files = {r["name"]: r for r in summary["monitors"]}
-    assert set(files) == {"perf", "rapl", "process", "placement"}
+    assert set(files) == {"sched", "perf", "rapl", "process", "placement"}
     assert all(r["errors"] == [] for r in files.values())
     assert files["placement"]["files"] == ["placement.json"]

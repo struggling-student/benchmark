@@ -121,11 +121,17 @@ this checkout):
 | `cache` | `ddr-1s` | `--physcpubind=0-3 --membind=0` | `0-3` | `0` |
 
 - **CPUs.** The first hardware thread of every physical core of the socket, minus `reserve_cores_per_socket` of the
-  highest-numbered ones. **`reserve` is a parameter of `placement.resolve()` only.** No placement config and no CLI option
-  sets it, so every `bench run` and `bench campaign` uses 0 and a rank gets every physical core of its socket. The
-  parameter exists because the prior art kept one core per socket spare (cores 55 and 111 in the 70B runs, the vLLM client
+  highest-numbered ones. That argument is a parameter of `placement.resolve()` only: no placement config sets it. It
+  exists because the prior art kept one core per socket spare (cores 55 and 111 in the 70B runs, the vLLM client
   pinned to core 55; `docs/refactor/phase0/tinyllama-prior-art.md` B.2 to B.4). `helper_cpu()` returns a reserved CPU on the
-  lowest socket in use, or `None` when nothing was reserved. Making `reserve` a setting is not done.
+  lowest socket in use, or `None` when nothing was reserved.
+- **Spare cores and the harness (ADR-048).** The placement field `reserve_cores_per_domain: N` leaves the N
+  highest-numbered cores of every CPU node free: 55 of 56 cores per socket on Quadrant, 13 of 14 per memory domain (52 per
+  socket) on SNC4, the same set for socket ranks and domain ranks. The `-r1d` keys set it to 1. It cannot be combined with
+  `reserve_cores_per_socket` or `cores_per_socket` (`invalid_reserve`). During a cell the harness (samplers, `perf stat`)
+  is pinned to the reserved cores, else to the CPUs of the unused socket, else not at all (`harness_cpus()`).
+- **Huge pages (ADR-048).** The placement field `thp: never` starts the engine under `src/bench/nothp.py`, which sets
+  `PR_SET_THP_DISABLE` for the command and everything it starts. Absent = the node's setting. The `-nothp` keys set it.
 - **Cores per socket.** An optional placement field `cores_per_socket` (a positive integer, at most the socket's physical
   cores; `resolve(cores_per_socket=N)`) keeps the first N physical cores of each socket in ascending CPU id (the lowest
   SMT sibling, as above), so TinyLlama.c's `--threads` (the CPUs of one socket) and `--physcpubind` both shrink. A larger
