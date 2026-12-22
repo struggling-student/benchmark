@@ -17,6 +17,9 @@ TIERS = ("hbm", "ddr", "hybrid")
 #: `engine`: no harness memory policy; the engine plans and binds its own memory (the `hybrid` tier,
 #: TinyLlama.c only), so no `numactl --membind/--interleave` is rendered.
 MEMORY_POLICIES = ("membind", "interleave", "engine")
+#: What one engine rank is when a placement says so (ADR-046): a whole socket, or one memory domain
+#: (a CPU-bearing NUMA node with its paired HBM node; four per socket on SNC4).
+TP_UNITS = ("socket", "domain")
 
 
 def _ids(name: str, values: Iterable[int], *, allow_empty: bool = False) -> tuple[int, ...]:
@@ -73,6 +76,9 @@ class ResolvedPlacement:
     - `policy`: `membind` (allocate only on `mem_nodes`), `interleave` (round-robin pages over
       `mem_nodes`) or `engine` (`hybrid`: the engine binds its own memory over `mem_nodes`).
     - `treatment`: the placement key (`hbm-1s` ...), for provenance.
+    - `tp_unit`, `domains_per_socket`: the rank structure a placement asks for explicitly (ADR-046:
+      `socket`, or `domain` with N domains per socket, each rank one domain). `None` for every
+      placement that does not set them; then `to_dict()` leaves them out.
     """
 
     tier: str
@@ -81,6 +87,8 @@ class ResolvedPlacement:
     policy: str
     treatment: str | None = None
     notes: tuple[str, ...] = field(default=())
+    tp_unit: str | None = None
+    domains_per_socket: int | None = None
 
     def __post_init__(self) -> None:
         if self.tier not in TIERS:
@@ -89,6 +97,18 @@ class ResolvedPlacement:
             raise ValueError(f"sockets must be 1 or 2, got {self.sockets!r}")
         if self.policy not in MEMORY_POLICIES:
             raise ValueError(f"policy must be one of {MEMORY_POLICIES}, got {self.policy!r}")
+        if self.tp_unit is not None and self.tp_unit not in TP_UNITS:
+            raise ValueError(f"tp_unit must be one of {TP_UNITS} or None, got {self.tp_unit!r}")
+        if self.domains_per_socket is not None and (
+            self.tp_unit != "domain"
+            or isinstance(self.domains_per_socket, bool)
+            or not isinstance(self.domains_per_socket, int)
+            or self.domains_per_socket < 1
+        ):
+            raise ValueError(
+                "domains_per_socket is an integer >= 1 and only valid with tp_unit 'domain', got "
+                f"{self.domains_per_socket!r} with tp_unit {self.tp_unit!r}"
+            )
         ranks = tuple(self.ranks)
         if not ranks or not all(isinstance(rank, RankPlacement) for rank in ranks):
             raise ValueError("ranks must be a non-empty sequence of RankPlacement")
@@ -134,10 +154,12 @@ class ResolvedPlacement:
             else ("membind" if len(mem_nodes) == 1 else "interleave"),
             treatment=self.treatment,
             notes=self.notes,
+            tp_unit=self.tp_unit,
+            domains_per_socket=self.domains_per_socket,
         )
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "treatment": self.treatment,
             "tier": self.tier,
             "sockets": self.sockets,
@@ -145,6 +167,10 @@ class ResolvedPlacement:
             "ranks": [rank.to_dict() for rank in self.ranks],
             "notes": list(self.notes),
         }
+        if self.tp_unit is not None:  # only placements that ask for a rank unit (ADR-046)
+            out["tp_unit"] = self.tp_unit
+            out["domains_per_socket"] = self.domains_per_socket
+        return out
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> ResolvedPlacement:
@@ -163,6 +189,8 @@ class ResolvedPlacement:
                 for rank in data["ranks"]
             ),
             notes=tuple(data.get("notes", ())),
+            tp_unit=data.get("tp_unit"),
+            domains_per_socket=data.get("domains_per_socket"),
         )
 
 

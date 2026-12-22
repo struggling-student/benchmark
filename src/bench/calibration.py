@@ -64,14 +64,21 @@ def load_calibration(path: Path) -> dict[str, Any]:
 
 
 def _unmet(requires: Mapping[str, Any], topology: Topology) -> str | None:
-    """The first condition of `requires` that this node fails, as a sentence, or `None`."""
-    # SNC is not considered: the ceilings in configs/calibration/ were measured on Quadrant (SNC1)
-    # nodes and no node with SNC4 is available. If one becomes available, add a `snc_per_socket`
-    # condition here (Topology.snc_per_socket) and measure its ceilings before applying any.
+    """The first condition of `requires` that this node fails, as a sentence, or `None`.
+
+    `snc_per_socket` (ADR-046) is the clustering: CPU nodes per socket (`Topology.snc_per_socket`),
+    so a ceiling measured on Quadrant (one) never applies on an SNC4 node (four), or on a node
+    whose clustering is unknown."""
     for name, wanted in requires.items():
         if name == "hbm_mode":
             if topology.hbm_mode != wanted:
                 return f"needs hbm_mode {wanted!r}, this node is {topology.hbm_mode!r}"
+        elif name == "snc_per_socket":
+            if topology.snc_per_socket != wanted:
+                return (
+                    f"needs snc_per_socket {wanted!r} (clustering), this node has "
+                    f"{topology.snc_per_socket!r}"
+                )
         else:
             return f"unknown condition {name!r}"
     return None

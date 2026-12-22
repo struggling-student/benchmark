@@ -321,6 +321,9 @@ def _placement(
             topology=topology,
             cores_per_socket=config.cores_per_socket,
             ranks=mode,
+            tp_unit=config.tp_unit,
+            domains_per_socket=config.domains_per_socket,
+            snc_per_socket=config.snc_per_socket,
         )
         return dataclasses.replace(resolved, treatment=config.key)
     except PlacementError as exc:

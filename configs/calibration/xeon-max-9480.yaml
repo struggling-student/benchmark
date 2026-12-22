@@ -34,3 +34,6 @@ factors:
       (HBM 387 GB/s at 28 cores, flat-bandwidth2-20261011T230637Z)
     requires:
       hbm_mode: flat
+      # Measured on Quadrant (one CPU node per socket). Not applied on SNC4 (four): no SNC4 ceiling
+      # is measured yet, so SNC4 cells get null with calibration_missing (ADR-046).
+      snc_per_socket: 1

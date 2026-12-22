@@ -1,0 +1,90 @@
+# SNC4 vs Quadrant, the explore-q8 part (ADR-046): TinyLlama.c Q8 (gs32, the prepared checkpoints) on a Flat/SNC4
+# node, each cell in two arms of the same placement tier and socket count: `-sock` (one rank per socket,
+# LLAMA_TP_UNIT=socket) and `-dom` (one rank per memory domain, LLAMA_TP_UNIT=domain, LLAMA_DOMAINS_PER_SOCKET=4).
+# Every shape is a cell of explore-q8 (same suites, shape ids and context caps; this file defines no shape) and the
+# protocol is explore-q8's: W = 1, R = 3 (one measured request per perf group mem, compute, none), prewarm 30 s.
+# The Quadrant reference of `tinyllama-snc4` + `snc4-<tier>-<n>s-<arm>` is `tinyllama` + `<tier>-<n>s` in the explore-q8
+# results. The 128x512 decode cells are in 2026-12-snc4-quadrant-r5 (q8-threads protocol). The snc4-* placements
+# refuse a node that is not SNC4 (clustering_mismatch), so these cells never run on a Quadrant node; run them under
+# campaign ids of their own (the idle baseline is per campaign id and node). `tier: pilot` is only the label.
+# `bench plan 2026-12-snc4-quadrant` gives the cells and the estimate (the planner budgets per socket from the node
+# profile and estimates both arms alike).
+schema_version: "1.0"
+kind: campaign
+key: 2026-12-snc4-quadrant
+tier: pilot
+protocol:                    # explore-q8's protocol, unchanged
+  warmup_requests: 1         # W
+  measured_requests: 3       # R: one per perf group (mem, compute, none)
+  prewarm_seconds: 30
+  perf_interval_ms: 200
+  perf_cycle: [mem, compute, none]
+  cv_threshold: 0.05
+  placement_threshold: 0.70   # ADR-042
+matrix:
+  # 8B, HBM, one socket
+  - engines: [tinyllama-snc4]
+    models: [llama-3.1-8b]
+    checkpoints: [q8]
+    placements: [snc4-hbm-1s-sock, snc4-hbm-1s-dom]
+    suites:
+      - {suite: depth, shapes: [8192x128]}
+      - {suite: prefill-sweep, shapes: [2048x1, 8192x1]}
+  # 8B, HBM, two sockets
+  - engines: [tinyllama-snc4]
+    models: [llama-3.1-8b]
+    checkpoints: [q8]
+    placements: [snc4-hbm-2s-sock, snc4-hbm-2s-dom]
+    suites:
+      - {suite: shapes, shapes: [8192x1024]}
+      - {suite: prefill-sweep, shapes: [512x1, 2048x1]}
+  # 8B, DDR, one socket
+  - engines: [tinyllama-snc4]
+    models: [llama-3.1-8b]
+    checkpoints: [q8]
+    placements: [snc4-ddr-1s-sock, snc4-ddr-1s-dom]
+    suites:
+      - {suite: shapes, shapes: [8192x1024]}
+      - {suite: prefill-sweep, shapes: [512x1, 8192x1]}
+  # 8B, DDR, two sockets
+  - engines: [tinyllama-snc4]
+    models: [llama-3.1-8b]
+    checkpoints: [q8]
+    placements: [snc4-ddr-2s-sock, snc4-ddr-2s-dom]
+    suites:
+      - {suite: depth, shapes: [32768x128]}
+      - {suite: prefill-sweep, shapes: [512x1, 8192x1]}
+  # 70B, hybrid (layer split, the plain key as in explore-q8), one socket
+  - engines: [tinyllama-snc4]
+    models: [llama-3.1-70b]
+    checkpoints: [q8]
+    placements: [snc4-hybrid-1s-sock, snc4-hybrid-1s-dom]
+    suites:
+      - {suite: decode, shapes: [128x128]}
+      - {suite: prefill-sweep, shapes: [2048x1]}
+  # 70B, hybrid, two sockets
+  - engines: [tinyllama-snc4]
+    models: [llama-3.1-70b]
+    checkpoints: [q8]
+    placements: [snc4-hybrid-2s-sock, snc4-hybrid-2s-dom]
+    suites:
+      - {suite: decode, shapes: [128x128]}
+      - {suite: depth, shapes: [8192x128]}
+      - {suite: prefill-sweep, shapes: [2048x1, 8192x1]}
+  # 70B, DDR, one socket
+  - engines: [tinyllama-snc4]
+    models: [llama-3.1-70b]
+    checkpoints: [q8]
+    placements: [snc4-ddr-1s-sock, snc4-ddr-1s-dom]
+    suites:
+      - {suite: decode, shapes: [128x128]}
+      - {suite: prefill-sweep, shapes: [2048x1]}
+  # 70B, DDR, two sockets
+  - engines: [tinyllama-snc4]
+    models: [llama-3.1-70b]
+    checkpoints: [q8]
+    placements: [snc4-ddr-2s-sock, snc4-ddr-2s-dom]
+    suites:
+      - {suite: decode, shapes: [128x128]}
+      - {suite: depth, shapes: [8192x128]}
+      - {suite: prefill-sweep, shapes: [2048x1]}

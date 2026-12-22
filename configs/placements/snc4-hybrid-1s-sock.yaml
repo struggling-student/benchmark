@@ -1,0 +1,11 @@
+# snc4-hybrid-1s-sock: SNC4 counterpart of hybrid-1s, one rank per socket (ADR-046). LLAMA_TP_UNIT=socket:
+# 1 rank x 56 cores (CPUs 0-55 on the target node); a rank interleaves its regions over the
+# DDR and HBM nodes of its socket's four memory domains. Resolved against the discovered topology.
+schema_version: "1.0"
+kind: placement
+key: snc4-hybrid-1s-sock
+tier: hybrid
+sockets: 1
+socket: 0                 # socket ordinal in topology order, not a NUMA node id
+tp_unit: socket           # LLAMA_TP_UNIT
+snc_per_socket: 4         # refused on a node that is not SNC4 (clustering_mismatch)

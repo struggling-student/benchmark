@@ -394,6 +394,10 @@ Keys of `run.yaml` that the tables above do not list (added 2026-12-01; pending 
 - `workload.manifest.synthetic` (bool).
 - `placement.resolved` also has `treatment` (the placement key) and `notes` (list[string]); each `ranks[]` entry also
   has `socket` (int).
+- `placement.resolved` of a placement with a rank unit (ADR-046, added 2026-12-09) also has `tp_unit` (`socket` or
+  `domain`) and `domains_per_socket` (int?; `null` for `socket`), with one `ranks[]` entry per rank (per memory domain
+  for `domain`); the keys are absent for every other placement. The same holds for `placement.json`
+  `requested.resolved`.
 - TinyLlama.c 2-socket cells have one `ranks[]` entry per socket since R-1 (2026-12-01): the driver's `--threads`
   is one socket's CPU count (the team size per socket), while the process still runs on both sockets' CPUs. Runs
   before R-1 had one combined rank and twice the thread count; they are not comparable (review F1).
@@ -511,7 +515,7 @@ Keys of `summary.json` that the table above does not list (added 2026-12-01; pen
 | `driver_signal` | string? | present with `driver_exit_code: null` when a signal ended the driver |
 | `process_tree` | object | `interval_ms` (int), `samples` (int), `processes` (list of `{pid, name, peak_rss_bytes, first_seen_ns, last_seen_ns}`), `peak_rss_sum_of_process_peaks_bytes` (int: the upper bound that sums the per-process peaks; `peak_rss_bytes` is the peak of the summed samples). Source: the process monitor, which also writes `process.csv.gz` (§7.10). Absent or partial with a `process_unavailable` warning |
 | `monitors` | list[object] | one per monitor of the run: `name`, `output_dir` (string?, relative to the run directory), `files` (list[string], relative), `errors` (list[string]); `[]` when no monitor ran |
-| `threads` | object? | TinyLlama.c runs only (`null` for other engines; added 2026-12-03; pending Lucian's review, Q-10): `requested_per_rank` (int?: the CPUs of one rank in the placement, that is `--threads`), `started_per_rank` (int?: the team size the engine started, `engine/driver.json` `resolved.threads`; `null` when the file lacks it or the teams differ in size), `ranks` (int?), `requested_total` and `started_total` (int?: per rank times `ranks`) |
+| `threads` | object? | TinyLlama.c runs only (`null` for other engines; added 2026-12-03; pending Lucian's review, Q-10): `requested_per_rank` (int?: the CPUs of one rank in the placement, that is `--threads`), `started_per_rank` (int?: the team size the engine started, `engine/driver.json` `resolved.threads`; `null` when the file lacks it or the teams differ in size), `ranks` (int?), `requested_total` and `started_total` (int?: per rank times `ranks`); for a placement with a rank unit (ADR-046, added 2026-12-09) also `tp_unit` (string), `started_ranks` (int?: records in `engine/placement_report.json` `ranks`), `driver_teams` (int?: `engine/driver.json` `resolved.teams`), `rank_layout` (list of `{rank, domain, threads, cpus, bound_nodes}` as the engine reported them) and `layout_problems` (list[string]: every difference from the requested ranks; empty when none) |
 | `perf.reason` | string? | why perf is unavailable (`null` when available) |
 | `perf.command_prefix` | list[string]? | the prefix put before `perf` (for example `sudo`), `null` when unavailable |
 | `perf.events` | object | group → event name → the probe's description of the event (as resolved on this node; `{}` when unavailable) |
@@ -724,7 +728,7 @@ A `fail` makes the run `invalid` with a Reason; `warn` adds a warning only.
 | `manifest_hash` | `manifest_sha256` differs from `workload.manifest.prompt_sha256` | brief §4.6 |
 | `request_count` | not exactly W warm-ups and R measured requests | brief §4.2 |
 | `placement_match` | the measured share on the requested tier is below the documented threshold (set in WP-5.2) | brief §4.6 |
-| `thread_count` | TinyLlama.c only: the team size the engine started differs from the requested one, or either cannot be determined (`skipped`, `not_applicable`, for other engines); added 2026-12-03, pending Lucian's review, Q-10 | `summary.json` `threads` |
+| `thread_count` | TinyLlama.c only: the team size the engine started differs from the requested one, or either cannot be determined (`skipped`, `not_applicable`, for other engines); added 2026-12-03, pending Lucian's review, Q-10; for a placement with a rank unit (ADR-046) also when the started rank count, a rank's threads, CPUs or domain, or its bound nodes (non-empty, within the requested memory nodes) differ from the request, or the engine report is missing | `summary.json` `threads` |
 | `amx_prefill` | `amx_expected.prefill` is true and `amx_busy_cycles` in prefill is 0 (skipped, with a warning, when perf is unavailable) | ADR-012 |
 | `amx_unexpected` | never fails: `warn` when AMX busy > 0 where not expected | ADR-012 |
 | `no_multiplexing` | any perf event has `running_pct < 100` | brief §4.5 |
