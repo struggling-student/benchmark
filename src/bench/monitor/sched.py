@@ -39,6 +39,7 @@ import io
 import logging
 import os
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -159,7 +160,7 @@ class SchedMonitor:
     name = "sched"
 
     def __init__(
-        self, harness_cpus: tuple[int, ...] = (), harness_cpus_source: str = "shared"
+        self, harness_cpus: Sequence[int] = (), harness_cpus_source: str = "shared"
     ) -> None:
         self._harness = (list(harness_cpus), harness_cpus_source)
         self._ctx: MonitorContext | None = None

@@ -87,6 +87,7 @@ from .config import (
 from .engines.base import CellPlan, CollectedTrace, Command, Engine, RunPaths
 from .metrics import MetricsResult, compute_summary_metrics, inputs_from_run_yaml
 from .monitor import MonitorContext, MonitorResult, warning_from_text
+from .placement import harness_cpus
 from .sitepaths import collect_roots, redact
 from .topology import Topology
 from .trace import REQUESTS_FILE, write_json
@@ -680,7 +681,7 @@ def default_monitors(setup: MonitorSetup) -> list[Any]:
 
     probe = probe_perf(xeon_max=setup.topology.xeon_max)
     return [
-        SchedMonitor(),
+        SchedMonitor(*harness_cpus(setup.topology, setup.placement)),
         PerfMonitor(probe=probe),
         RaplMonitor(),
         ProcessMonitor(),
@@ -1426,7 +1427,7 @@ def execute_cell(
     `terminated: SIGTERM` and its index row; then `Terminated` (carrying the result) is raised. A
     signal that arrives while the run is being finalized is held until finalization is done.
     """
-    with terminate_on_signals():
+    with terminate_on_signals(), _harness_affinity() as pin_harness:
         return _execute_cell(
             plan,
             engine,
@@ -1443,7 +1444,41 @@ def execute_cell(
             timeout_s=timeout_s,
             on_ready=on_ready,
             monitors=monitors,
+            pin_harness=pin_harness,
         )
+
+
+@contextmanager
+def _harness_affinity() -> Iterator[Callable[[Sequence[int]], None]]:
+    """Yields `pin(cpus)`, which binds every thread of this process, and so every thread and child
+    it starts afterwards (samplers, `perf stat`), to `cpus` (ADR-048); the previous affinity comes
+    back on exit, for the next cell. Without `sched_setaffinity` (macOS) `pin` does nothing."""
+    before: dict[int, set[int]] = {}
+
+    def threads() -> list[int]:
+        try:
+            return [int(name) for name in os.listdir("/proc/self/task")]
+        except OSError:
+            return []
+
+    def pin(cpus: Sequence[int]) -> None:
+        if not cpus or not hasattr(os, "sched_setaffinity"):
+            return
+        for tid in threads():
+            try:
+                before.setdefault(tid, os.sched_getaffinity(tid))
+                os.sched_setaffinity(tid, cpus)
+            except OSError as exc:
+                logger.warning("cannot pin harness thread %d to %s: %s", tid, list(cpus), exc)
+
+    try:
+        yield pin
+    finally:
+        for tid in threads() if before else []:
+            try:
+                os.sched_setaffinity(tid, before.get(tid, before[min(before)]))
+            except OSError:
+                pass
 
 
 def _execute_cell(
@@ -1463,6 +1498,7 @@ def _execute_cell(
     timeout_s: float | None,
     on_ready: Callable[[int], None] | None,
     monitors: MonitorFactory | Sequence[Any] | None,
+    pin_harness: Callable[[Sequence[int]], None],
 ) -> RunResult:
     run_dir = reservation.run_dir
     if any(run_dir.iterdir()):
@@ -1554,6 +1590,9 @@ def _execute_cell(
         ctx.monitors.start(lambda slot: _monitor_context(ctx, slot))
         log.info("launching %s: %s", plan.run_id, ctx.command.render())
         process = engine.launch(ctx.command, paths)
+        # After the launch (the engine keeps the whole node, its wrapper binds it) and before the
+        # sampler threads and perf start: they inherit it (ADR-048).
+        pin_harness(harness_cpus(topology, placement)[0])
         ctx.monitors.on_process(process.pid)  # right after launch: perf covers the load
         if pipe is not None:
             try:

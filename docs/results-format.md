@@ -651,6 +651,10 @@ process monitor. Gzip CSV with a header row. Summary values are in `summary.json
 | `pid` | int | process id |
 | `rss_bytes` | int | resident set size of that process at `t_ns` |
 
+Since 2026-12-22 (ADR-048) the process tree is listed at every `ready` and between requests only; the samples inside a
+request read the processes already known. Earlier runs listed it at every sample, which took 15 to 20 ms of a core each
+time and stalled the token in flight when every core had an engine thread.
+
 The file is written even when it holds only a few rows; an unreadable process is missing from the rows and has a
 `process_unavailable` warning.
 

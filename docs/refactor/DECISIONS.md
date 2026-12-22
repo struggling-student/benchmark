@@ -1395,4 +1395,7 @@ per socket). The `-r1d` keys use it. (2) Placement field `thp: never` (the `-not
 `src/bench/nothp.py` (`PR_SET_THP_DISABLE`, inherited over fork and exec), the outermost wrapper and the same one for
 every engine. (3) The `sched` monitor records per request the run delay of the pinned engine threads and what ran beside
 them; the process monitor records `AnonHugePages` and `THP_enabled` of the engine's processes (`huge_pages`).
+(4) During a cell the harness pins its own threads and children (samplers, `perf stat`) to the reserved cores, else to
+the socket the placement does not use, else nowhere (`harness_cpus`; recorded in `summary.json` `sched`). (5) The RSS
+sampler no longer lists the node's processes during a request.
 *Consequences.* A spare core is part of the placement key, hence of the cell id. The planner scales nothing for it.

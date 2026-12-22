@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from bench import cli, launch
+from bench import cli, launch, store
 from bench import config as c
 from bench.engines import llamacpp, tinyllama, vllm
 from bench.engines.base import CellPlan
@@ -113,6 +113,22 @@ def test_where_the_harness_runs(snc4: Topology) -> None:
     one = _placement("tinyllama-snc4", "snc4-hbm-1s-dom", snc4)
     assert harness_cpus(snc4, one) == (list(range(56, 112)), "unused_socket")
     assert harness_cpus(snc4, _placement("vllm-hbm", "hbm-2s", snc4)) == ([], "shared")
+
+
+def test_the_harness_is_pinned_and_released(monkeypatch: pytest.MonkeyPatch) -> None:
+    affinity = {1: {0, 1, 2, 3}}
+    monkeypatch.setattr(store.os, "listdir", lambda path: [str(t) for t in affinity])
+    monkeypatch.setattr(store.os, "sched_getaffinity", lambda t: affinity[t], raising=False)
+    monkeypatch.setattr(
+        store.os, "sched_setaffinity", lambda t, c: affinity.update({t: set(c)}), raising=False
+    )
+    with store._harness_affinity() as pin:
+        pin([])  # a full node: nothing to pin to
+        assert affinity == {1: {0, 1, 2, 3}}
+        pin([3])
+        affinity[2] = {3}  # a sampler thread started since inherits the pin
+        assert affinity[1] == {3}
+    assert affinity == {1: {0, 1, 2, 3}, 2: {0, 1, 2, 3}}
 
 
 # --- thp: never ---------------------------------------------------------------------------------
