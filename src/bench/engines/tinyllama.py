@@ -68,6 +68,7 @@ from typing import Any
 
 from .. import artifacts, build
 from ..config import EngineConfig
+from ..launch import thp_prefix
 from ..placement import PlacementError, physcpubind_arg
 from ..types import ResolvedPlacement
 from .base import CellPlan, Command, Engine, EngineError, RunPaths
@@ -284,6 +285,7 @@ class TinyLlamaEngine(Engine):
         (`threads_per_rank`)."""
         single = placement.union()
         argv = [
+            *thp_prefix(single),
             *self.placement_wrapper(cell, single),
             str(self.program_path(cell)),
             *self.driver_arguments(cell, placement, paths),

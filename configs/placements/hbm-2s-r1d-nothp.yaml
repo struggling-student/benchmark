@@ -1,0 +1,8 @@
+# hbm-2s-r1d-nothp: hbm-2s-r1d with transparent huge pages disabled for the engine (ADR-048).
+schema_version: "1.0"
+kind: placement
+key: hbm-2s-r1d-nothp
+tier: hbm
+sockets: 2
+reserve_cores_per_domain: 1   # one core of every CPU node (Quadrant: a socket, SNC4: a memory domain)
+thp: never                    # the engine's process tree runs with PR_SET_THP_DISABLE

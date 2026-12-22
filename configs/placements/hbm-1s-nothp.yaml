@@ -1,0 +1,7 @@
+# hbm-1s-nothp: hbm-1s with transparent huge pages disabled for the engine (ADR-048).
+schema_version: "1.0"
+kind: placement
+key: hbm-1s-nothp
+tier: hbm
+sockets: 1
+thp: never                    # the engine's process tree runs with PR_SET_THP_DISABLE

@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import REPO_ROOT, EngineConfig
+from ..launch import thp_prefix
 from ..trace import write_json
 from ..types import ResolvedPlacement
 from .base import CellPlan, Command, Engine, EngineError, RunPaths
@@ -114,6 +115,7 @@ class FakeEngine(Engine):
 
     def command(self, cell: CellPlan, placement: ResolvedPlacement, paths: RunPaths) -> Command:
         argv = [
+            *thp_prefix(placement),
             sys.executable,
             "-m",
             "bench.engines.fake_driver",

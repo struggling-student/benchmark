@@ -40,6 +40,7 @@ ARTIFACT_FAMILIES = ("llamacpp", "vllm", "tinyllama")
 ENGINE_FAMILIES = (*ARTIFACT_FAMILIES, "fake")
 SHAPE_TAGS = ("prefill-heavy", "decode-heavy", "balanced", "depth", "long-prompt")
 TIERS = ("hbm", "ddr", "hybrid")  # hybrid: HBM + DDR at once, TinyLlama.c only
+THP_MODES = ("never",)  # ADR-048
 TP_UNITS = ("socket", "domain")  # ADR-046: what one engine rank is, when a placement says so
 CAMPAIGN_TIERS = ("pilot", "core", "full")
 PERF_GROUPS = ("mem", "compute", "none")
@@ -464,6 +465,10 @@ class PlacementConfig:
     #: ADR-046: the CPU node count per socket the node must have (Quadrant: one, SNC4: four);
     #: `None` = any.
     snc_per_socket: int | None = None
+    #: ADR-048: cores of every CPU node (a socket on Quadrant, a memory domain on SNC4) left free.
+    reserve_cores_per_domain: int = 0
+    #: ADR-048: `never` = transparent huge pages disabled for the engine; `None` = as the node.
+    thp: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -956,6 +961,9 @@ def _parse_placement(fields: _Fields, stem: str) -> PlacementConfig:
         raise fields.error("domains_per_socket", "only valid with tp_unit: domain (ADR-046)")
     if tp_unit is not None and cores is not None:
         raise fields.error("cores_per_socket", "not valid together with tp_unit (ADR-046)")
+    reserve = fields.opt("reserve_cores_per_domain", _int(1), 0)
+    if reserve and cores is not None:
+        raise fields.error("reserve_cores_per_domain", "not valid with cores_per_socket (ADR-048)")
     if domains is not None and snc is not None and domains > snc:
         raise fields.error(
             "domains_per_socket", f"{domains} domains per socket on a node with {snc} (ADR-046)"
@@ -971,6 +979,8 @@ def _parse_placement(fields: _Fields, stem: str) -> PlacementConfig:
         tp_unit=tp_unit,
         domains_per_socket=domains,
         snc_per_socket=snc,
+        reserve_cores_per_domain=reserve,
+        thp=fields.opt("thp", _enum(THP_MODES), None),
     )
 
 
@@ -1066,6 +1076,8 @@ _KIND_FIELDS: dict[str, tuple[tuple[str, ...], Callable[[_Fields, str], Any]]] =
             "sockets",
             "socket",
             "cores_per_socket",
+            "reserve_cores_per_domain",
+            "thp",
             "tp_unit",
             "domains_per_socket",
             "snc_per_socket",

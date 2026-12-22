@@ -1,0 +1,10 @@
+# snc4-hbm-2s-dom-nothp: snc4-hbm-2s-dom with transparent huge pages disabled for the engine (ADR-048).
+schema_version: "1.0"
+kind: placement
+key: snc4-hbm-2s-dom-nothp
+tier: hbm
+sockets: 2
+tp_unit: domain               # LLAMA_TP_UNIT
+domains_per_socket: 4         # LLAMA_DOMAINS_PER_SOCKET
+snc_per_socket: 4             # refused on a node that is not SNC4 (clustering_mismatch)
+thp: never                    # the engine's process tree runs with PR_SET_THP_DISABLE

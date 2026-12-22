@@ -20,6 +20,8 @@ MEMORY_POLICIES = ("membind", "interleave", "engine")
 #: What one engine rank is when a placement says so (ADR-046): a whole socket, or one memory domain
 #: (a CPU-bearing NUMA node with its paired HBM node; four per socket on SNC4).
 TP_UNITS = ("socket", "domain")
+#: Transparent-huge-page treatments of a placement (ADR-048).
+THP_MODES = ("never",)
 
 
 def _ids(name: str, values: Iterable[int], *, allow_empty: bool = False) -> tuple[int, ...]:
@@ -79,6 +81,8 @@ class ResolvedPlacement:
     - `tp_unit`, `domains_per_socket`: the rank structure a placement asks for explicitly (ADR-046:
       `socket`, or `domain` with N domains per socket, each rank one domain). `None` for every
       placement that does not set them; then `to_dict()` leaves them out.
+    - `thp`: `never` starts the engine with transparent huge pages disabled for its whole process
+      tree (ADR-048); `None` = the node's setting, and `to_dict()` leaves it out.
     """
 
     tier: str
@@ -89,6 +93,7 @@ class ResolvedPlacement:
     notes: tuple[str, ...] = field(default=())
     tp_unit: str | None = None
     domains_per_socket: int | None = None
+    thp: str | None = None
 
     def __post_init__(self) -> None:
         if self.tier not in TIERS:
@@ -109,6 +114,8 @@ class ResolvedPlacement:
                 "domains_per_socket is an integer >= 1 and only valid with tp_unit 'domain', got "
                 f"{self.domains_per_socket!r} with tp_unit {self.tp_unit!r}"
             )
+        if self.thp not in (None, *THP_MODES):
+            raise ValueError(f"thp must be one of {THP_MODES} or None, got {self.thp!r}")
         ranks = tuple(self.ranks)
         if not ranks or not all(isinstance(rank, RankPlacement) for rank in ranks):
             raise ValueError("ranks must be a non-empty sequence of RankPlacement")
@@ -156,6 +163,7 @@ class ResolvedPlacement:
             notes=self.notes,
             tp_unit=self.tp_unit,
             domains_per_socket=self.domains_per_socket,
+            thp=self.thp,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -170,6 +178,8 @@ class ResolvedPlacement:
         if self.tp_unit is not None:  # only placements that ask for a rank unit (ADR-046)
             out["tp_unit"] = self.tp_unit
             out["domains_per_socket"] = self.domains_per_socket
+        if self.thp is not None:  # ADR-048
+            out["thp"] = self.thp
         return out
 
     @classmethod
@@ -191,6 +201,7 @@ class ResolvedPlacement:
             notes=tuple(data.get("notes", ())),
             tp_unit=data.get("tp_unit"),
             domains_per_socket=data.get("domains_per_socket"),
+            thp=data.get("thp"),
         )
 
 

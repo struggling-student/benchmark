@@ -1,0 +1,8 @@
+# hbm-1s-r1d: hbm-1s with one spare core per memory domain (ADR-048): 55 per socket on Quadrant, 52 on SNC4.
+# The spare cores hold the harness (and whatever the engine leaves unpinned).
+schema_version: "1.0"
+kind: placement
+key: hbm-1s-r1d
+tier: hbm
+sockets: 1
+reserve_cores_per_domain: 1   # one core of every CPU node (Quadrant: a socket, SNC4: a memory domain)

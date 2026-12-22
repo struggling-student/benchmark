@@ -26,6 +26,11 @@ ADR-046 adds two optional requests, made only by the placements that name them:
   CPU node, that node as its DDR and the one HBM node paired with it by NUMA distance; a missing,
   shared or tied pairing is refused (``hbm_pairing_ambiguous``), never guessed.
   ``tp_unit="socket"`` keeps the socket ranks above. Both are recorded in the resolved placement.
+- ``reserve_cores_per_domain=N`` (ADR-048) leaves the N highest-numbered cores of every CPU node
+  of a used socket free, so the ranks stay equal whatever their unit: on SNC4 a domain rank of 14
+  cores becomes 13 and a socket rank 52; on Quadrant (one CPU node per socket) it is the same as
+  ``reserve_cores_per_socket=N``.
+- ``thp="never"`` (ADR-048) is recorded for the launcher; it changes no CPU and no memory node.
 - ``snc_per_socket=N``: the node must have N CPU nodes per socket (``clustering_mismatch``
   otherwise), so an SNC4 placement never resolves on a Quadrant node, or the reverse.
 
@@ -53,6 +58,7 @@ __all__ = [
     "PlacementError",
     "RankPlacement",
     "ResolvedPlacement",
+    "harness_cpus",
     "helper_cpu",
     "memory_nodes_per_rank",
     "numactl_args",
@@ -112,8 +118,25 @@ def _pick_sockets(topology: Topology, sockets: int, socket: int) -> list[int]:
     return available
 
 
+def _without_domain_reserve(topology: Topology, node: int, reserve: int) -> list[int]:
+    """The physical cores of a CPU node minus its ``reserve`` highest-numbered ones."""
+    cores = list(topology.physical_cores_of_node(node))
+    if reserve and reserve >= len(cores):
+        raise PlacementError(
+            "reserve_exhausts_cores",
+            f"reserving {reserve} cores per domain leaves none of the {len(cores)} cores of CPU "
+            f"node {node}",
+        )
+    return cores[: len(cores) - reserve]
+
+
 def _socket_rank(
-    topology: Topology, tier: str, socket: int, reserve: int, keep: int | None = None
+    topology: Topology,
+    tier: str,
+    socket: int,
+    reserve: int,
+    keep: int | None = None,
+    domain_reserve: int = 0,
 ) -> RankPlacement:
     cpu_nodes = list(topology.cpu_nodes_of_socket(socket))
     if not cpu_nodes:
@@ -145,6 +168,9 @@ def _socket_rank(
             f"reserving {reserve} cores leaves none of the {len(cores)} cores of socket {socket}",
         )
     cpus = cores[: len(cores) - reserve]
+    if domain_reserve:
+        kept = {c for n in cpu_nodes for c in _without_domain_reserve(topology, n, domain_reserve)}
+        cpus = [c for c in cpus if c in kept]
     if keep is not None:
         if keep > len(cpus):
             raise PlacementError(
@@ -155,7 +181,9 @@ def _socket_rank(
     return RankPlacement(socket=socket, cpus=cpus, cpu_nodes=cpu_nodes, mem_nodes=mem_nodes)
 
 
-def _domain_ranks(topology: Topology, tier: str, socket: int, domains: int) -> list[RankPlacement]:
+def _domain_ranks(
+    topology: Topology, tier: str, socket: int, domains: int, reserve: int = 0
+) -> list[RankPlacement]:
     """One rank per memory domain: the first ``domains`` CPU nodes of ``socket`` in node order
     (TinyLlama.c's "first N allowed domains in node order"). Each rank's HBM node is the one
     memory-only node paired with its CPU node; anything else is refused."""
@@ -179,7 +207,7 @@ def _domain_ranks(topology: Topology, tier: str, socket: int, domains: int) -> l
                     f"NUMA distance and no tie; found (node, tied CPU nodes) {found}",
                 )
             mem_nodes = [hbm[0].memory_node] if tier == "hbm" else [node, hbm[0].memory_node]
-        cpus = list(topology.physical_cores_of_node(node))
+        cpus = _without_domain_reserve(topology, node, reserve)
         if not cpus:
             raise PlacementError("no_cpu_nodes", f"CPU node {node} has no physical core")
         ranks.append(RankPlacement(socket=socket, cpus=cpus, cpu_nodes=[node], mem_nodes=mem_nodes))
@@ -228,11 +256,13 @@ def resolve(
     *,
     topology: Topology | None = None,
     reserve_cores_per_socket: int = 0,
+    reserve_cores_per_domain: int = 0,
     cores_per_socket: int | None = None,
     ranks: RankMode = "per-socket",
     tp_unit: str | None = None,
     domains_per_socket: int | None = None,
     snc_per_socket: int | None = None,
+    thp: str | None = None,
 ) -> ResolvedPlacement:
     """Resolve a treatment on ``topology`` (discovered from ``/`` when ``None``).
 
@@ -253,10 +283,16 @@ def resolve(
         raise PlacementError(
             "invalid_ranks", f"ranks must be 'per-socket' or 'single', got {ranks!r}"
         )
-    if reserve_cores_per_socket < 0:
+    for name, reserve in (
+        ("reserve_cores_per_socket", reserve_cores_per_socket),
+        ("reserve_cores_per_domain", reserve_cores_per_domain),
+    ):
+        if reserve < 0:
+            raise PlacementError("invalid_reserve", f"{name} must be >= 0, got {reserve}")
+    if reserve_cores_per_domain and (reserve_cores_per_socket or cores_per_socket is not None):
         raise PlacementError(
             "invalid_reserve",
-            f"reserve_cores_per_socket must be >= 0, got {reserve_cores_per_socket}",
+            "reserve_cores_per_domain excludes reserve_cores_per_socket and cores_per_socket",
         )
     if cores_per_socket is not None and cores_per_socket < 1:
         raise PlacementError(
@@ -279,8 +315,8 @@ def resolve(
     if tp_unit is not None and (cores_per_socket is not None or reserve_cores_per_socket):
         raise PlacementError(
             "tp_unit_with_core_subset",
-            "a placement with a rank unit uses every physical core of its ranks "
-            "(no cores_per_socket, no reserved cores)",
+            "a placement with a rank unit keeps its ranks equal: reserve cores with "
+            "reserve_cores_per_domain (no cores_per_socket, no reserve_cores_per_socket)",
         )
     topo = topology if topology is not None else discover()
     if snc_per_socket is not None and topo.snc_per_socket != snc_per_socket:
@@ -292,10 +328,22 @@ def resolve(
     chosen = _pick_sockets(topo, sockets, socket)
     if tp_unit == "domain":
         assert domains_per_socket is not None
-        rank_list = [r for s in chosen for r in _domain_ranks(topo, tier, s, domains_per_socket)]
+        rank_list = [
+            r
+            for s in chosen
+            for r in _domain_ranks(topo, tier, s, domains_per_socket, reserve_cores_per_domain)
+        ]
     else:
         rank_list = [
-            _socket_rank(topo, tier, s, reserve_cores_per_socket, cores_per_socket) for s in chosen
+            _socket_rank(
+                topo,
+                tier,
+                s,
+                reserve_cores_per_socket,
+                cores_per_socket,
+                reserve_cores_per_domain,
+            )
+            for s in chosen
         ]
     if tp_unit is not None:
         _check_pairings_untied(topo, rank_list)
@@ -312,6 +360,7 @@ def resolve(
         notes=notes,
         tp_unit=tp_unit,
         domains_per_socket=domains_per_socket,
+        thp=thp,
     )
     return resolved.union() if ranks == "single" else resolved
 
@@ -347,6 +396,34 @@ def helper_cpu(topology: Topology, resolved: ResolvedPlacement) -> int | None:
     first_socket = min(_union_sockets(topology, resolved) or {r.socket for r in resolved.ranks})
     on_first = [c for c in spare if topology.cpu(c).socket == first_socket]
     return (on_first or spare)[0]
+
+
+def harness_cpus(topology: Topology, resolved: ResolvedPlacement) -> tuple[list[int], str]:
+    """Where the harness's own threads and children run during a cell (ADR-048), and why:
+
+    - ``reserved``: the cores of the used sockets that no rank uses;
+    - ``unused_socket``: the physical cores of the sockets the placement does not use;
+    - ``shared``: ``[]``, every core of the node belongs to a rank and the harness is not pinned.
+
+    Only CPUs this process may use count (``allowed_cpus``)."""
+    allowed = None if topology.allowed_cpus is None else set(topology.allowed_cpus)
+
+    def usable(cpus: list[int]) -> list[int]:
+        return [c for c in cpus if allowed is None or c in allowed]
+
+    spare = usable(reserved_cpus(topology, resolved))
+    if spare:
+        return spare, "reserved"
+    used = {c for r in resolved.ranks for c in r.cpus}
+    other = usable(
+        [
+            c
+            for s in topology.sockets
+            if not used & set(topology.physical_cores_of_socket(s))
+            for c in topology.physical_cores_of_socket(s)
+        ]
+    )
+    return (other, "unused_socket") if other else ([], "shared")
 
 
 # --------------------------------------------------------------------------------------------------

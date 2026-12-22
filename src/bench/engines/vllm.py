@@ -42,7 +42,7 @@ from typing import Any
 
 from ..artifacts import ArtifactError, ArtifactMissing, load_build, load_model_artifact
 from ..config import REPO_ROOT, EngineConfig
-from ..launch import Bind, LaunchError, apptainer_command
+from ..launch import Bind, LaunchError, apptainer_command, thp_prefix
 from ..placement import memory_nodes_per_rank, vllm_threads_bind
 from ..trace import Problem
 from ..types import ResolvedPlacement
@@ -418,7 +418,7 @@ class VllmEngine(Engine):
                 )
             except LaunchError as exc:
                 raise EngineError(f"{plan.run_id}: {exc}") from exc
-        return Command(argv=argv, env=env, cwd=REPO_ROOT)
+        return Command(argv=[*thp_prefix(placement), *argv], env=env, cwd=REPO_ROOT)
 
     @staticmethod
     def _binds(driver: Path, model_path: Path, paths: RunPaths) -> list[Bind]:

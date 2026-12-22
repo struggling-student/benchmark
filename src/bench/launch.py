@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import shutil
+import sys
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,6 +28,7 @@ __all__ = [
     "container_path",
     "host_env",
     "numactl_prefix",
+    "thp_prefix",
 ]
 
 logger = logging.getLogger(__name__)
@@ -65,6 +67,14 @@ def numactl_prefix(placement: ResolvedPlacement | RankPlacement) -> list[str]:
     prefix = [numactl, *numactl_args(placement)]
     logger.debug("NUMA wrapper: %s", prefix)
     return prefix
+
+
+def thp_prefix(placement: ResolvedPlacement) -> list[str]:
+    """The outermost wrapper of a placement with `thp: never` (ADR-048): `python -I nothp.py`, the
+    same for every engine. Empty for every other placement."""
+    if placement.thp is None:
+        return []
+    return [sys.executable, "-I", str(Path(__file__).with_name("nothp.py"))]
 
 
 def check_image(image: str) -> str:
