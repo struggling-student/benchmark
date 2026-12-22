@@ -93,6 +93,16 @@ def _with_settings(config: c.EngineConfig, **settings: Any) -> c.EngineConfig:
     return dataclasses.replace(config, settings={**config.settings, **settings})
 
 
+#: The Q8 settings of ADR-049 switched off: the tests of the derived variables hold whatever the
+#: shipped configs set (the golden files show the shipped commands).
+OFF = {
+    "kv_dtype": {"fp32": "f32", "q8": "f32"},
+    "q8_decode": None,
+    "hybrid_packed": None,
+    "hybrid_weights_hbm_layers": None,
+}
+
+
 def dump(engine_key: str, fixture: str) -> str:
     topology = discover(TOPOLOGIES / fixture)
     engine = GOLDEN_ENGINES[engine_key](c.load_engine(engine_key))
@@ -222,19 +232,23 @@ def test_llamacpp_optional_settings_are_passed_and_recorded() -> None:
 
 def test_amx_expected_per_phase_adr_012() -> None:
     for key in ENGINES:
-        engine = ENGINES[key](c.load_engine(key))
+        config = c.load_engine(key)
+        if config.family == "tinyllama":
+            config = _with_settings(config, **OFF)
+        engine = ENGINES[key](config)
         assert engine.amx_expected(_plan(key, "fp32", "ddr-1s")) == {
             "prefill": False,
             "decode": False,
         }
-        assert engine.amx_expected(_plan(key, "q8", "ddr-1s")) == {
+        assert engine.amx_expected(_plan(key, "q8", "ddr-1s", config)) == {
             "prefill": True,
             "decode": False,
         }
 
 
 def test_tinyllama_environment_and_wrapper() -> None:
-    _, _, command = _command("tinyllama", "q8", "hbm-1s")
+    config = _with_settings(c.load_engine("tinyllama"), **OFF)
+    _, _, command = _command("tinyllama", "q8", "hbm-1s", config=config)
     assert command.argv[:2] == ("numactl", "--physcpubind=0-3")  # CPU set only, no memory policy
     assert not any(arg.startswith(("--membind", "--interleave")) for arg in command.argv)
     assert command.argv[2] == "<build:tinyllama/tinyllama_driver_q8>"
@@ -302,7 +316,11 @@ def test_llamacpp_threads_stay_the_cpus_of_both_sockets() -> None:
 
 def test_tinyllama_settings_variations() -> None:
     config = _with_settings(
-        c.load_engine("tinyllama"), prefill_batch=128, kernels="avx512", placement_strict=False
+        c.load_engine("tinyllama"),
+        **OFF,
+        prefill_batch=128,
+        kernels="avx512",
+        placement_strict=False,
     )
     engine, plan, ddr = _command("tinyllama", "q8", "ddr-1s", config=config)
     assert ddr.env["LLAMA_PREFILL_BATCH"] == "128"
@@ -317,6 +335,82 @@ def test_tinyllama_settings_variations() -> None:
     )
     with pytest.raises(EngineError, match="requires placement_strict"):
         _command("tinyllama", "q8", "hbm-1s", config=config)
+
+
+# -- the Q8 settings of ADR-049
+
+PACKED_BF16 = {"kv_dtype": {"fp32": "f32", "q8": "bf16"}, "q8_decode": "packed"}
+HYBRID = {"hybrid_packed": "hbm", "hybrid_weights_hbm_layers": 0}
+
+
+def _new_variables(env: dict[str, str]) -> dict[str, str]:
+    names = ("LLAMA_KV_DTYPE", "LLAMA_Q8_DECODE", "LLAMA_HYBRID_")
+    return {k: v for k, v in env.items() if k.startswith(names)}
+
+
+def test_tinyllama_q8_settings_reach_q8_cells_only() -> None:
+    config = _with_settings(c.load_engine("tinyllama"), **PACKED_BF16, **HYBRID)
+    both = {"LLAMA_KV_DTYPE": "bf16", "LLAMA_Q8_DECODE": "packed"}
+    engine, plan, command = _command("tinyllama", "q8", "hbm-2s", config=config)
+    assert _new_variables(command.env) == both
+    assert plan.kv_dtype == "bf16"  # run.yaml engine.kv_dtype, the KV bytes of §8.3
+    assert engine.amx_expected(plan) == {"prefill": True, "decode": True}
+    _, _, hybrid = _command("tinyllama", "q8", "hybrid-2s", config=config)
+    assert _new_variables(hybrid.env) == {
+        **both,
+        "LLAMA_HYBRID_PACKED": "hbm",
+        "LLAMA_HYBRID_WEIGHTS_HBM_LAYERS": "0",
+    }
+    for placement in ("hbm-2s", "hybrid-2s"):
+        engine, plan, fp32 = _command("tinyllama", "fp32", placement, config=config)
+        assert _new_variables(fp32.env) == {} and plan.kv_dtype == "f32"
+        assert engine.amx_expected(plan) == {"prefill": False, "decode": False}
+
+
+def test_tinyllama_q8_settings_set_nothing_when_off_and_are_shared_by_both_node_modes() -> None:
+    off = _with_settings(c.load_engine("tinyllama"), **OFF)
+    assert tinyllama.ENGINE.q8_environment(off, "hybrid") == {}
+    one, other = (dict(c.load_engine(k).settings) for k in ("tinyllama", "tinyllama-snc4"))
+    assert other.pop("tp_unit_knobs") is True
+    assert one == other  # both node modes measure the same engine
+    raw = dataclasses.replace(c.load_engine("tinyllama"), env={"LLAMA_Q8_DECODE": "packed"})
+    with pytest.raises(EngineError, match="LLAMA_Q8_DECODE"):  # env would reach FP32 cells
+        tinyllama.ENGINE(raw)
+
+
+def test_tinyllama_row_split_refuses_the_settings_that_undo_it() -> None:
+    rows = c.load_engine("tinyllama-rows")
+    for settings, code in (
+        ({"q8_decode": "packed"}, "engine:rows_ignored_by_packed_decode"),
+        ({"hybrid_weights_hbm_layers": 0}, "engine:rows_refuses_weight_layers"),
+    ):
+        refused = tinyllama.ENGINE.refusal(_with_settings(rows, **settings), "hybrid", "q8")
+        assert refused is not None and refused[0] == code
+
+
+@pytest.mark.parametrize(
+    ("checkpoint", "settings", "resolved", "codes"),
+    [
+        ("q8", PACKED_BF16, {"kv_dtype": "bf16", "q8_decode": "packed"}, set()),
+        ("q8", PACKED_BF16, {"kv_dtype": "bf16", "q8_decode": "rows"}, {"q8_decode_mismatch"}),
+        ("q8", PACKED_BF16, {"kv_dtype": "f32", "q8_decode": "packed"}, {"kv_dtype_mismatch"}),
+        ("q8", PACKED_BF16, {}, {"kv_dtype_mismatch", "q8_decode_mismatch"}),
+        ("q8", OFF, {"kv_dtype": "bf16", "q8_decode": "packed"}, {"kv_dtype_mismatch"}),
+        ("q8", OFF, {"kv_dtype": "f32", "q8_decode": "rows"}, set()),
+        ("q8", {**OFF, "q8_decode": "rows"}, {"q8_decode": "packed"}, {"q8_decode_mismatch"}),
+        ("fp32", PACKED_BF16, {"kv_dtype": "f32", "q8_decode": None}, set()),
+        ("fp32", PACKED_BF16, {"kv_dtype": "bf16"}, {"kv_dtype_mismatch"}),
+    ],
+)
+def test_tinyllama_settings_are_checked_against_the_engine_report(
+    tmp_path: Path, checkpoint: str, settings: dict, resolved: dict, codes: set[str]
+) -> None:
+    config = _with_settings(c.load_engine("tinyllama"), **settings)
+    engine, plan, _ = _command("tinyllama", checkpoint, "hbm-1s", config=config)
+    (tmp_path / "engine").mkdir()
+    (tmp_path / "engine" / "driver.json").write_text(json.dumps({"resolved": resolved}))
+    collected = engine.collect(RunPaths(tmp_path, tmp_path, tmp_path), cell=plan)
+    assert {p.code for p in collected.problems if p.code.endswith("_mismatch")} == codes
 
 
 def test_tinyllama_snc4_is_flagged_as_not_verified() -> None:
@@ -413,9 +507,7 @@ def test_two_rank_placement_is_collapsed_to_the_union() -> None:
 # Stores: build and model
 
 
-def _store_build(
-    config: c.EngineConfig, programs: list[str], options: dict | None = None
-) -> Path:
+def _store_build(config: c.EngineConfig, programs: list[str], options: dict | None = None) -> Path:
     directory = a.build_dir(config)
     (directory / "bin").mkdir(parents=True)
     entries = {}

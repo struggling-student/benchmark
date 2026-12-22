@@ -70,8 +70,17 @@ from .. import artifacts, build
 from ..config import EngineConfig
 from ..launch import thp_prefix
 from ..placement import PlacementError, physcpubind_arg
+from ..trace import Problem
 from ..types import ResolvedPlacement
-from .base import CellPlan, Command, Engine, EngineError, RunPaths
+from .base import (
+    DRIVER_INFO_FILE,
+    CellPlan,
+    CollectedTrace,
+    Command,
+    Engine,
+    EngineError,
+    RunPaths,
+)
 
 __all__ = ["ENGINE", "TinyLlamaEngine"]
 
@@ -112,6 +121,10 @@ class TinyLlamaEngine(Engine):
             "LLAMA_PREFILL_BATCH",
             "LLAMA_TP_UNIT",  # ADR-046: from the placement's tp_unit
             "LLAMA_DOMAINS_PER_SOCKET",
+            "LLAMA_KV_DTYPE",  # ADR-049: these four from the settings, in Q8 cells only
+            "LLAMA_Q8_DECODE",
+            "LLAMA_HYBRID_PACKED",
+            "LLAMA_HYBRID_WEIGHTS_HBM_LAYERS",
         )
 
     def program_name(self, cell: CellPlan) -> str:
@@ -169,7 +182,37 @@ class TinyLlamaEngine(Engine):
                     f"{config.key}: LLAMA_HYBRID_SPLIT=rows needs a Q8 checkpoint "
                     f"({checkpoint} given)",
                 )
+            settings = config.settings
+            if settings.get("q8_decode") == "packed":
+                return (
+                    "engine:rows_ignored_by_packed_decode",
+                    f"{config.key}: with LLAMA_Q8_DECODE=packed decode ignores the row split, so "
+                    "the cell would not measure this variant (ADR-049)",
+                )
+            if settings.get("hybrid_weights_hbm_layers") is not None:
+                return (
+                    "engine:rows_refuses_weight_layers",
+                    f"{config.key}: LLAMA_HYBRID_SPLIT=rows refuses "
+                    "LLAMA_HYBRID_WEIGHTS_HBM_LAYERS (ADR-049)",
+                )
         return None
+
+    @staticmethod
+    def q8_environment(config: EngineConfig, tier: str) -> dict[str, str]:
+        """The variables of a Q8 cell's settings (ADR-049); an FP32 cell never gets them. F32 KV and
+        null settings set nothing: the engine's default runs, and `collect` checks the KV type."""
+        settings = config.settings
+        env = {}
+        if settings["kv_dtype"]["q8"] != "f32":
+            env["LLAMA_KV_DTYPE"] = str(settings["kv_dtype"]["q8"])
+        if settings.get("q8_decode") is not None:
+            env["LLAMA_Q8_DECODE"] = str(settings["q8_decode"])
+        if tier == "hybrid":
+            if settings.get("hybrid_packed") is not None:
+                env["LLAMA_HYBRID_PACKED"] = str(settings["hybrid_packed"])
+            if settings.get("hybrid_weights_hbm_layers") is not None:
+                env["LLAMA_HYBRID_WEIGHTS_HBM_LAYERS"] = str(settings["hybrid_weights_hbm_layers"])
+        return env
 
     def threads_per_rank(self, placement: ResolvedPlacement) -> int:
         """`--threads` = the team size of ONE socket (`LLAMA_THREADS`, TL-config:92), never the
@@ -214,6 +257,8 @@ class TinyLlamaEngine(Engine):
         strict = bool(settings["placement_strict"])
         self.refuse_cell(cell, single)
         env = dict(self.config.env)
+        if cell.cell.checkpoint == "q8":
+            env.update(self.q8_environment(self.config, single.tier))
         env["LLAMA_SOCKETS"] = str(single.sockets)
         env["LLAMA_PLACEMENT"] = PLACEMENT_BY_TIER[single.tier]
         env["LLAMA_PLACEMENT_STRICT"] = "1" if strict else "0"
@@ -275,6 +320,8 @@ class TinyLlamaEngine(Engine):
         settings = self.config.settings
         if settings["kernels"] not in ("auto", "amx") or settings["prefill_batch"] == 1:
             expected["prefill"] = False
+        if cell.cell.checkpoint == "q8" and cell.kv_dtype == "bf16":
+            expected["decode"] = True  # decode attention reads the BF16 cache with AMX (ADR-049)
         return expected
 
     # -- command
@@ -291,6 +338,35 @@ class TinyLlamaEngine(Engine):
             *self.driver_arguments(cell, placement, paths),
         ]
         return Command(argv=argv, env=self.environment(cell, placement), cwd=paths.run_dir)
+
+    # -- results
+    # ---------------------------------------------------------------------------------------------
+
+    def collect(self, paths: RunPaths, *, cell: CellPlan | None = None) -> CollectedTrace:
+        """Base validation plus ADR-049: the KV type and the decode weights the engine says it used
+        must be the ones the cell asked for. Null counts as a difference for anything but F32 KV:
+        an engine that cannot name the setting does not have it."""
+        collected = super().collect(paths, cell=cell)
+        info = collected.driver_info
+        if cell is None or not isinstance(info, dict):
+            return collected
+        resolved = info.get("resolved") or {}
+        checks = [("kv_dtype", cell.kv_dtype, "f32")]
+        wanted = self.config.settings.get("q8_decode")
+        if cell.cell.checkpoint == "q8" and wanted is not None:
+            checks.append(("q8_decode", wanted, None))
+        for name, asked, implied in checks:
+            used = resolved.get(name)
+            if used != asked and not (used is None and asked == implied):
+                collected.problems.append(
+                    Problem(
+                        f"{name}_mismatch",
+                        f"the cell asks for {name} {asked}, the engine ran "
+                        f"{used or 'something it does not report'} "
+                        f"({DRIVER_INFO_FILE} resolved.{name})",
+                    )
+                )
+        return collected
 
     # -- lifecycle
     # ---------------------------------------------------------------------------------------------

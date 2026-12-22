@@ -267,6 +267,9 @@ def _plan(engine: c.EngineConfig, placement_key: str, checkpoint: str = "q8") ->
 
 def _command(engine_key: str, placement_key: str, topology: Topology):
     config = c.load_engine(engine_key)
+    # the Q8 settings of ADR-049 off, whatever the shipped config sets
+    off = {"kv_dtype": {"fp32": "f32", "q8": "f32"}, "q8_decode": None}
+    config = dataclasses.replace(config, settings={**config.settings, **off})
     engine = tinyllama.ENGINE(config)
     placement = dataclasses.replace(
         _resolve_key(placement_key, topology, engine.rank_mode), treatment=placement_key

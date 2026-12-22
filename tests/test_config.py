@@ -311,7 +311,8 @@ def test_engine_rules(tmp_path: Path) -> None:
     assert (stock.variant, stock.patched) == ("stock", False)
     assert stock.kv_dtype("fp32") == "f32" and stock.kv_dtype("q8") == "bf16"
     assert c.load_engine("llamacpp").kv_dtype("q8") == "f16"
-    assert c.load_engine("tinyllama").kv_dtype("q8") == "f32"
+    assert c.load_engine("tinyllama").kv_dtype("fp32") == "f32"
+    assert c.load_engine("tinyllama").kv_dtype("q8") in ("f32", "bf16")  # ADR-049
     assert c.load_engine("llamacpp").settings["flash_attention"] == "on"
 
     root = _copy_configs(tmp_path)

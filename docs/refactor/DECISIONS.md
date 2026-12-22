@@ -1399,3 +1399,19 @@ them; the process monitor records `AnonHugePages` and `THP_enabled` of the engin
 the socket the placement does not use, else nowhere (`harness_cpus`; recorded in `summary.json` `sched`). (5) The RSS
 sampler no longer lists the node's processes during a request.
 *Consequences.* A spare core is part of the placement key, hence of the cell id. The planner scales nothing for it.
+
+### ADR-049 — TinyLlama.c Q8 settings, checked against the engine's report — **proposed** (engine-pin pilot, 2026-12-22)
+
+*Context.* The engine is gaining a BF16-only K/V cache (`LLAMA_KV_DTYPE=bf16`) and a decode kernel on the packed weights
+(`LLAMA_Q8_DECODE=packed`). Both concern W8A8 only: an FP32 engine refuses the first. The packed decode falls back to the
+row-major weights with a log line, and the driver wrote `kv_dtype: f32` as a constant, so a run could be labelled with
+settings it did not use.
+*Decision.* (1) Typed settings instead of `env`: `kv_dtype.q8` accepts `bf16`; `q8_decode`, `hybrid_packed` and
+`hybrid_weights_hbm_layers` are optional, null in every shipped config. The adapter sets the variables for Q8 cells only,
+the hybrid ones on the `hybrid` tier only. (2) The driver reports the K/V type and the decode weights the engine names
+after load. CMake looks for the two functions in the engine's `kernels.h`, so the driver still builds from older pins;
+there it reports `f32` (or null when the variable is set) and a null `q8_decode`. (3) `collect` compares them with what the
+cell asked for: `kv_dtype_mismatch` and `q8_decode_mismatch` fail `trace_valid`. (4) ADR-009's "native" Q8 KV type of
+TinyLlama.c becomes the setting's value, ADR-012's decode phase expects AMX when it is `bf16`.
+*Consequences.* The K/V bytes of the decode read model (results-format §8.3) follow `kv_dtype`. With `bf16` TinyLlama.c and
+vLLM use the same K/V type in Q8 cells; llama.cpp stays F16, the same size. Changing the settings needs a pin that has them.

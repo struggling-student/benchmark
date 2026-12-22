@@ -221,6 +221,7 @@ is a `PlacementError.reason` of `src/bench/placement.py`: `no_sockets`, `invalid
 `invalid_ranks`, `invalid_reserve`, `reserve_exhausts_cores`, `cpus_not_allowed`, `mems_not_allowed`,
 `multi_rank_numactl`, `engine_memory_policy`. An engine adapter that cannot run a tier or checkpoint class refuses the cell
 in the planner (`Engine.refusal`): `placement:hybrid_unsupported` (llama.cpp, vLLM on a `hybrid-*` placement),
+`engine:rows_ignored_by_packed_decode` and `engine:rows_refuses_weight_layers` (ADR-049),
 `placement:rows_needs_hybrid` and `engine:rows_needs_q8` (the `tinyllama-rows` variant off a hybrid placement or in an
 FP32 cell), `engine:placement_not_strict` (TinyLlama.c `hbm`/`hybrid` without `placement_strict`). The full text of a
 skip is only printed by `bench campaign`; no column holds it.

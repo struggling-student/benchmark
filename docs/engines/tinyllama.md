@@ -111,11 +111,29 @@ verified on the node**). Decode runs AVX-512 and FP32 never gets AMX unless `LLA
 
 ## 5. KV dtype, Q8 treatment
 
-The engine has only an F32 KV cache; both classes record `kv_dtype: f32` (ADR-009; `config.py` refuses another value).
+FP32 cells run and record `kv_dtype: f32` (ADR-009). Q8 cells run `f32` or `bf16` (`settings.kv_dtype.q8`, ADR-049).
 With `LLAMA_ATTN=amx` (the W8A8 default on AMX hosts) the engine also keeps a persistent BF16 copy of K and V, which costs
 half the FP32 cache again (TL-config:65, 176); this is engine behaviour, recorded in the engine's report, and enters the
 capacity estimate only if `bench.estimate` models it (not checked here). Q8 is the gs32 repack of the llama.cpp Q8_0
 blocks (ADR-010); TinyLlama.c's own gs64 export and the W8A8 import (recorded as failed, C17) are not used.
+
+**Q8 settings (ADR-049).** They reach Q8 cells only; an FP32 cell keeps the engine's defaults. All are off in the shipped
+configs until the pin has them, and `env` may not set these variables (it would reach FP32 cells too).
+
+| Setting | Variable | Set for | Checked against `engine/driver.json` |
+| --- | --- | --- | --- |
+| `kv_dtype.q8: bf16` | `LLAMA_KV_DTYPE=bf16` (`f32` sets nothing) | every Q8 cell | `resolved.kv_dtype`, else `kv_dtype_mismatch` |
+| `q8_decode: rows` or `packed` | `LLAMA_Q8_DECODE` | every Q8 cell | `resolved.q8_decode`, else `q8_decode_mismatch` |
+| `hybrid_packed: hbm` or `ddr` | `LLAMA_HYBRID_PACKED` | Q8 on `hybrid` | through `q8_decode`: the engine falls back to `rows` when the copies are in DDR and weights in HBM |
+| `hybrid_weights_hbm_layers: N` | `LLAMA_HYBRID_WEIGHTS_HBM_LAYERS` | Q8 on `hybrid` | not checked; `resolved.llama_env` records it |
+
+The reported values are what the engine runs, after its fallbacks at load (`kernels_kv_dtype_name()`,
+`k_q8_decode_name()`). A mismatch fails `trace_valid`, so the run is not `valid`. Packed decode under `hybrid` needs
+`hybrid_packed: hbm`, and `hybrid_weights_hbm_layers: 0` when both copies of the weights do not fit (70B). The
+`tinyllama*-rows` variants refuse `q8_decode: packed` (decode would ignore the row split) and
+`hybrid_weights_hbm_layers`. To switch a setting on, edit it in `tinyllama.yaml` and `tinyllama-snc4.yaml` (a test keeps
+them equal) and regenerate the command dumps: `BENCH_UPDATE_GOLDEN=1 .venv/bin/python -m pytest
+tests/test_native_engines.py tests/test_quadrant_reference.py`. With BF16 KV, `amx_expected.decode` is true: decode attention uses AMX-BF16.
 
 ## 6. Quirks and fairness notes
 
@@ -189,7 +207,7 @@ goes to DDR (TL-config:143-168). llama.cpp and vLLM refuse the tier: their cells
   stored per engine key).
 - **What the rows variant refuses.** The engine accepts `rows` only with `LLAMA_PLACEMENT=hybrid` and a Q8 checkpoint, so
   the planner skips its other cells: `placement:rows_needs_hybrid` on `hbm-*`/`ddr-*`, `engine:rows_needs_q8` in FP32.
-- **Other knobs.** An engine config may set any other `LLAMA_HYBRID_*`, `LLAMA_HBM_BUDGET_GIB` or `LLAMA_DDR_BUDGET_GIB`
+- **Other knobs.** An engine config may set any other `LLAMA_HYBRID_*` (not the two of ADR-049, §5), `LLAMA_HBM_BUDGET_GIB` or `LLAMA_DDR_BUDGET_GIB`
   in `env`; the adapter passes them through and records them (only the five variables of section 2 are refused).
 - **Capacity and time (`bench plan`).** The budget of a hybrid cell is HBM + DDR per socket, so the 70B cells are planned.
   No hybrid rate has been measured here: the time estimate uses the DDR rates of the same engine family and socket

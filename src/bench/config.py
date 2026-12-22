@@ -677,14 +677,14 @@ def _kv_policy(family: str) -> Check[dict[str, str]]:
     def check(value: Any, source: str, path: str) -> dict[str, str]:
         fields = _Fields(value, path, source, CHECKPOINT_CLASSES)
         policy = {name: fields.req(name, _enum(KV_DTYPES)) for name in CHECKPOINT_CLASSES}
-        # ADR-009: FP32 cells use F32 KV in every engine; TinyLlama.c has only an F32 KV cache.
+        # ADR-009: FP32 cells use F32 KV in every engine; TinyLlama.c has F32 and BF16 (ADR-049).
         if policy["fp32"] != "f32":
             raise ConfigError(
                 source, _join(path, "fp32"), "must be f32 (ADR-009: matched F32 KV in FP32 cells)"
             )
-        if family == "tinyllama" and policy["q8"] != "f32":
+        if family == "tinyllama" and policy["q8"] not in ("f32", "bf16"):
             raise ConfigError(
-                source, _join(path, "q8"), "must be f32 (TinyLlama.c has only an F32 KV cache)"
+                source, _join(path, "q8"), "must be f32 or bf16 (TinyLlama.c's KV caches, ADR-049)"
             )
         return policy
 
@@ -738,6 +738,10 @@ _FAMILY_SETTINGS: dict[str, dict[str, tuple[bool, Check[Any]]]] = {
         "placement_strict": (True, _bool),
         # ADR-046: the pin knows LLAMA_TP_UNIT and LLAMA_DOMAINS_PER_SOCKET; absent = it does not
         "tp_unit_knobs": (False, _bool),
+        # ADR-049, Q8 cells only; absent or null = the engine's default, nothing set or checked
+        "q8_decode": (False, _nullable(_enum(("rows", "packed")))),
+        "hybrid_packed": (False, _nullable(_enum(("hbm", "ddr")))),
+        "hybrid_weights_hbm_layers": (False, _nullable(_int(0))),
     },
     "fake": {},
 }
