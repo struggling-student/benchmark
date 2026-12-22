@@ -241,7 +241,6 @@ def test_the_clustering_assertion_on_quadrant_is_met() -> None:
 # --- the TinyLlama.c adapter --------------------------------------------------------------------
 
 STARTED = datetime(2026, 12, 9, 12, 0, 0, tzinfo=timezone.utc)
-SNC4_PIN = "3391d465eeaaf4a6e2e912513365e138cdd0135b"
 
 
 @pytest.fixture(autouse=True)
@@ -283,16 +282,14 @@ def _option(argv: tuple[str, ...], name: str) -> str:
     return argv[argv.index(name) + 1]
 
 
-def test_snc4_engine_keys_share_the_pin_and_differ_from_tinyllama_only_there() -> None:
+def test_snc4_engine_keys_differ_from_tinyllama_only_in_the_rank_unit_knobs() -> None:
     stock, rows = c.load_engine("tinyllama-snc4"), c.load_engine("tinyllama-snc4-rows")
-    assert stock.pin.commit == rows.pin.commit == SNC4_PIN
-    assert stock.pin.ref == rows.pin.ref == "feat/snc4-domains"
     assert stock.settings["tp_unit_knobs"] is rows.settings["tp_unit_knobs"] is True
     assert (stock.variant, rows.variant) == ("stock", "hybrid-rows")
     assert rows.env == {"LLAMA_HYBRID_SPLIT": "rows"} and stock.env == {}
     for old_key, new in (("tinyllama", stock), ("tinyllama-rows", rows)):
         old = c.load_engine(old_key)
-        assert old.pin.commit == "b227bf5c34aeb40514474bfcffa5f6aa048b1913"
+        assert old.pin == new.pin  # one TinyLlama.c pin (ADR-047)
         assert "tp_unit_knobs" not in old.settings
         assert {k: v for k, v in new.settings.items() if k != "tp_unit_knobs"} == old.settings
         assert (new.driver, new.env, new.family) == (old.driver, old.env, old.family)

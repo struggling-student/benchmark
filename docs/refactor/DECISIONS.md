@@ -1372,3 +1372,14 @@ profile and knows no per-domain HBM budget (16 GiB nodes): a cell it plans can s
 pairs HBM by SLIT, the engine from its own topology discovery; a disagreement fails `thread_count` (bound nodes), it is
 not hidden. The perf uncore counts per socket are unchanged and unverified under the SNC4 BIOS. Nothing is
 cluster-validated.
+
+### ADR-047 — One TinyLlama.c pin — **proposed** (engine-pin pilot, 2026-12-22)
+
+*Context.* The four `tinyllama*` configs carried two pins (`b227bf5`, `3391d46`), and a third (`a5e11a6`) existed on an
+exploration branch, so two keys did not name one engine.
+*Decision.* An engine config may say `pin: {same_as: <engine key>}` and takes that config's pin (same family, no
+chains; refused otherwise). Every `tinyllama*` config refers to `tinyllama.yaml`, which pins
+`8220edb4467c399a2f74ababef9b696211c1a1fd` until the engine freeze names the final commit. `run.yaml` records the
+resolved pin, never the reference. The keys stay, for the cell ids.
+*Consequences.* Results of earlier campaigns used the earlier pins; their `run.yaml` says so. The build store holds one
+build per key and commit, so a new pin needs a new `bench build` per key.

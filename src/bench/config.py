@@ -767,19 +767,26 @@ def _settings(
     return result
 
 
-def _parse_engine(fields: _Fields, stem: str) -> EngineConfig:
-    key = _header(fields, "engine", stem)
-    warnings: list[str] = []
-    family = fields.req("family", _enum(ENGINE_FAMILIES))
-    variant = fields.req("variant", _key)
-    patched = fields.req("patched", _bool)
-    patches = fields.req("patches", _list(_str, unique=True))
-    if patched != bool(patches):
-        raise fields.error("patches", "must be non-empty exactly when patched is true")
-    # ADR-007: a patched variant is never `stock`. An unpatched one is `stock` or a labelled tuned
-    # variant (a different setting of the same engine, brief §12 rule 3: e.g. `hybrid-rows`).
-    if patched and variant == "stock":
-        raise fields.error("variant", "must not be `stock` when patched is true (ADR-007)")
+def _parse_pin(fields: _Fields, family: str) -> Pin:
+    """The `pin` block: its own fields, or `{same_as: <engine key>}`, which takes the pin of that
+    config (same directory, same family), so engines built from one upstream commit name it once.
+    `run.yaml` records the resolved pin either way. A chain of references is refused."""
+    raw = fields.data.get("pin")
+    if isinstance(raw, Mapping) and "same_as" in raw:
+        ref = fields.child("pin", ("same_as",))
+        assert ref is not None
+        key = ref.req("same_as", _key)
+        path = Path(fields.source).with_name(f"{key}.yaml")
+        try:
+            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError) as exc:
+            raise ref.error("same_as", f"cannot read engine config {key!r}: {exc}") from exc
+        other = data.get("pin") if isinstance(data, Mapping) else None
+        if not isinstance(other, Mapping) or "same_as" in other:
+            raise ref.error("same_as", f"engine config {key!r} has no pin of its own")
+        if data.get("family") != family:
+            raise ref.error("same_as", f"engine config {key!r} is not of family {family!r}")
+        return _parse_pin(_Fields({"pin": other}, "", str(path), ("pin",)), family)
     pin_fields = fields.child("pin", ("repo", "ref", "commit", "image", "image_digest", "source"))
     assert pin_fields is not None
     pin = Pin(
@@ -798,6 +805,23 @@ def _parse_engine(fields: _Fields, stem: str) -> EngineConfig:
         raise pin_fields.error("commit", "commit or image_digest must be set (ADR-002)")
     if (pin.image is None) != (pin.image_digest is None):
         raise pin_fields.error("image_digest", "image and image_digest are set together")
+    return pin
+
+
+def _parse_engine(fields: _Fields, stem: str) -> EngineConfig:
+    key = _header(fields, "engine", stem)
+    warnings: list[str] = []
+    family = fields.req("family", _enum(ENGINE_FAMILIES))
+    variant = fields.req("variant", _key)
+    patched = fields.req("patched", _bool)
+    patches = fields.req("patches", _list(_str, unique=True))
+    if patched != bool(patches):
+        raise fields.error("patches", "must be non-empty exactly when patched is true")
+    # ADR-007: a patched variant is never `stock`. An unpatched one is `stock` or a labelled tuned
+    # variant (a different setting of the same engine, brief §12 rule 3: e.g. `hybrid-rows`).
+    if patched and variant == "stock":
+        raise fields.error("variant", "must not be `stock` when patched is true (ADR-007)")
+    pin = _parse_pin(fields, family)
     drv = fields.child("driver", ("source", "programs"))
     assert drv is not None
     prog = drv.child("programs", CHECKPOINT_CLASSES)

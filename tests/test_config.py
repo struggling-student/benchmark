@@ -326,6 +326,27 @@ def test_engine_rules(tmp_path: Path) -> None:
         c.config_path("engine", key, root).write_text(original, encoding="utf-8")
 
 
+def test_every_tinyllama_config_takes_the_one_pin(tmp_path: Path) -> None:
+    """ADR-047: the commit is written once, in tinyllama.yaml; changing it there moves all four."""
+    root = _copy_configs(tmp_path)
+    keys = [k for k in c.config_keys("engine", root) if k.startswith("tinyllama")]
+    assert len(keys) == 4
+    new = "0123456789abcdef0123456789abcdef01234567"
+    _edit(c.config_path("engine", "tinyllama", root), lambda d: d["pin"].update(commit=new))
+    assert {c.load_engine(k, root).pin.commit for k in keys} == {new}
+    assert c.load_engine("tinyllama-rows", root).describe()["pin"]["commit"] == new
+
+
+def test_pin_same_as_is_refused_when_it_does_not_name_a_pin(tmp_path: Path) -> None:
+    root = _copy_configs(tmp_path)
+    rows = c.config_path("engine", "tinyllama-rows", root)
+    for target in ("tinyllama-snc4", "llamacpp", "nothing"):  # a chain, another family, no file
+        _edit(rows, lambda d, t=target: d.update(pin={"same_as": t}))
+        with pytest.raises(c.ConfigError) as info:
+            c.load_engine("tinyllama-rows", root)
+        assert info.value.path == "pin.same_as", str(info.value)
+
+
 def test_unknown_engine_setting_is_kept_and_warned(tmp_path: Path) -> None:
     root = _copy_configs(tmp_path)
     _edit(

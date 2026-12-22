@@ -1,6 +1,5 @@
-# TinyLlama.c at the SNC4 pin, tuned variant `hybrid-rows` (ADR-046; brief §12 rule 3: labelled, not stock): as
-# tinyllama-rows.yaml (LLAMA_HYBRID_SPLIT=rows, hybrid placements and the Q8 class only), pinned to the same commit as
-# tinyllama-snc4.yaml. Both SNC4 keys must always carry the same pin.
+# TinyLlama.c for the snc4-* placements, tuned variant `hybrid-rows` (ADR-046; brief §12 rule 3: labelled, not stock):
+# as tinyllama-rows.yaml (LLAMA_HYBRID_SPLIT=rows, hybrid placements and the Q8 class only) plus `tp_unit_knobs`.
 schema_version: "1.0"
 kind: engine
 key: tinyllama-snc4-rows
@@ -8,13 +7,7 @@ family: tinyllama
 variant: hybrid-rows
 patched: false
 patches: []
-pin:
-  repo: https://github.com/LucianCrainic/TinyLlama.c
-  ref: feat/snc4-domains
-  commit: 3391d465eeaaf4a6e2e912513365e138cdd0135b
-  image: null
-  image_digest: null
-  source: "ADR-002, ADR-046; SNC4 vs Quadrant campaign, 2026-12-09"
+pin: {same_as: tinyllama}                   # one TinyLlama.c commit for every tinyllama* config (ADR-047)
 driver:
   source: drivers/tinyllama_driver.c         # WP-3.1; FP32 vs Q8 is chosen at link time (ADR-006)
   programs: {fp32: tinyllama_driver_fp32, q8: tinyllama_driver_q8}

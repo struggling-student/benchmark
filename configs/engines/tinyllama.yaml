@@ -6,13 +6,13 @@ family: tinyllama
 variant: stock
 patched: false
 patches: []
-pin:
+pin:                                         # the one TinyLlama.c pin: the other tinyllama* configs take it (same_as)
   repo: https://github.com/LucianCrainic/TinyLlama.c
   ref: develop
-  commit: b227bf5c34aeb40514474bfcffa5f6aa048b1913
+  commit: 8220edb4467c399a2f74ababef9b696211c1a1fd
   image: null
   image_digest: null
-  source: "ADR-002; bumped 2026-12-02 to develop HEAD for the exploratory campaign"
+  source: "ADR-002, ADR-047; develop of 2026-12-22, provisional until the engine freeze"
 driver:
   source: drivers/tinyllama_driver.c         # WP-3.1; FP32 vs Q8 is chosen at link time (ADR-006)
   programs: {fp32: tinyllama_driver_fp32, q8: tinyllama_driver_q8}

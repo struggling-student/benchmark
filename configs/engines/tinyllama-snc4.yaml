@@ -1,8 +1,8 @@
-# TinyLlama.c at the SNC4 pin (ADR-046): the same engine, driver and settings as tinyllama.yaml, pinned to the
-# feat/snc4-domains commit that adds memory-domain ranks (LLAMA_TP_UNIT, LLAMA_DOMAINS_PER_SOCKET). A separate key, so
-# the tinyllama pin and every cell id built on it stay as they are; the build store keeps the two builds apart
-# (<build root>/<engine key>/<commit>). On a placement without a rank unit (every Quadrant key) the command is that of
-# tinyllama apart from the program path, so a Quadrant A/B of the two keys compares the pins alone.
+# TinyLlama.c for the snc4-* placements (ADR-046): the same engine, pin (ADR-047), driver and settings as tinyllama.yaml
+# plus `tp_unit_knobs`, which lets a placement choose the rank unit (LLAMA_TP_UNIT, LLAMA_DOMAINS_PER_SOCKET). A key of
+# its own from the time of two pins; kept so that the cell ids of the SNC4 campaign stay readable. The build store keeps
+# one build per key (<build root>/<engine key>/<commit>). On a placement without a rank unit (every Quadrant key) the
+# command is that of tinyllama apart from the program path.
 schema_version: "1.0"
 kind: engine
 key: tinyllama-snc4
@@ -10,13 +10,7 @@ family: tinyllama
 variant: stock
 patched: false
 patches: []
-pin:
-  repo: https://github.com/LucianCrainic/TinyLlama.c
-  ref: feat/snc4-domains
-  commit: 3391d465eeaaf4a6e2e912513365e138cdd0135b
-  image: null
-  image_digest: null
-  source: "ADR-002, ADR-046; SNC4 vs Quadrant campaign, 2026-12-09"
+pin: {same_as: tinyllama}                   # one TinyLlama.c commit for every tinyllama* config (ADR-047)
 driver:
   source: drivers/tinyllama_driver.c         # WP-3.1; FP32 vs Q8 is chosen at link time (ADR-006)
   programs: {fp32: tinyllama_driver_fp32, q8: tinyllama_driver_q8}

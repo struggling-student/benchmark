@@ -48,13 +48,22 @@ For a placement with a rank unit (`tp_unit`, the `snc4-*` keys; ADR-046) three m
 | `LLAMA_DOMAINS_PER_SOCKET` | the placement's `domains_per_socket` (domain ranks only; `4` is set even on two sockets, where it is the engine's default) | the first N allowed domains of each socket in node order | same |
 | `LLAMA_THREADS` | the CPUs of one rank, equal to `--threads` | the arm's team size on record in `command.env`; the driver accepts an equal value | `drivers/tinyllama_driver.c` `set_knob` |
 
-They are set only with `settings.tp_unit_knobs: true` (`tinyllama-snc4`, `tinyllama-snc4-rows`, pin `3391d46`); another
+They are set only with `settings.tp_unit_knobs: true` (`tinyllama-snc4`, `tinyllama-snc4-rows`); another
 engine config refuses such a placement (`engine:tp_unit_unsupported`). On a placement without a rank unit every engine
 config gets exactly the five variables above, so `tinyllama` and `tinyllama-snc4` on a Quadrant key differ only in the
 program (and the run id); `tests/test_quadrant_reference.py` keeps the Quadrant commands byte-identical.
 
 The config `env` may carry other `LLAMA_*` variables (they pass through and are recorded). It must not set the five
 above, nor `LLAMA_TP_UNIT` or `LLAMA_DOMAINS_PER_SOCKET`: the adapter refuses that, so a value has exactly one source.
+
+**One pin (ADR-047).** The commit is written once, in `configs/engines/tinyllama.yaml` `pin.commit`; the other three
+`tinyllama*` configs say `pin: {same_as: tinyllama}` and `run.yaml` records the resolved value. To change it, edit that
+one line (and `source`), then build each key that will run: `bench build tinyllama`, `bench build tinyllama-snc4`.
+
+**Engine defaults since `6e2a785` (part of the pin).** Two behaviours that would otherwise need a knob are defaults:
+the two-level reduction (`LLAMA_TP_DECODE_REDUCE` and `LLAMA_TP_BATCH_REDUCE` unset, above two ranks with several per
+socket) and 4 KiB pages for regions interleaved over several nodes (`LLAMA_THP` unset = `auto`: socket ranks on SNC4
+only). No config here forces either; keep it so (`TinyLlama.c@8220edb:docs/configuration.md`).
 
 **Deliberately not set:**
 
@@ -110,7 +119,7 @@ blocks (ADR-010); TinyLlama.c's own gs64 export and the W8A8 import (recorded as
 
 ## 6. Quirks and fairness notes
 
-- SNC4: TL-config:138 documents Flat and Quadrant nodes only at `b227bf5`. On a topology with more than one CPU node per
+- SNC4: TL-config:138 documents Flat and Quadrant nodes only at `c5c73e3`. On a topology with more than one CPU node per
   socket the adapter notes "sub-NUMA clustering ... not verified" for `tinyllama` (`placement_notes`, visible in the
   golden files); it does not refuse. `tinyllama-snc4` (ADR-046) runs the `snc4-*` placements, one rank per socket or per
   memory domain; for those `thread_count` also checks the started ranks against `engine/placement_report.json` `ranks`
