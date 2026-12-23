@@ -34,6 +34,10 @@ ADR-046 adds two optional requests, made only by the placements that name them:
 - ``snc_per_socket=N``: the node must have N CPU nodes per socket (``clustering_mismatch``
   otherwise), so an SNC4 placement never resolves on a Quadrant node, or the reverse.
 
+ADR-050: ``hybrid_policy="interleave"`` (``hybrid`` only) is the engine-independent way to use both
+tiers: pages go round-robin over the HBM and DDR nodes of each rank (policy ``interleave``), so an
+engine that cannot plan two tiers (llama.cpp, vLLM) still reads from both.
+
 An impossible treatment raises :class:`PlacementError` with a short machine-readable ``reason``.
 
 The renderers turn a placement into what each engine consumes: ``numactl`` arguments, vLLM's
@@ -52,7 +56,7 @@ from __future__ import annotations
 from typing import Literal
 
 from .topology import Topology, discover, format_cpulist
-from .types import RankPlacement, ResolvedPlacement
+from .types import HYBRID_POLICIES, RankPlacement, ResolvedPlacement
 
 __all__ = [
     "PlacementError",
@@ -77,6 +81,12 @@ TIERS: tuple[str, ...] = ("hbm", "ddr", "hybrid")
 HYBRID_NOTE = (
     "hybrid: mem_nodes are the DDR and HBM nodes of the sockets; the engine plans and binds its "
     "own memory over both tiers (policy engine, no numactl memory policy)"
+)
+
+#: The note of a `hybrid` placement with `hybrid_policy: interleave` (ADR-050).
+INTERLEAVED_NOTE = (
+    "hybrid, interleave: pages go round-robin over the DDR and HBM nodes of each rank, whatever "
+    "they hold; when one tier is full the kernel takes pages from the other"
 )
 
 
@@ -263,6 +273,7 @@ def resolve(
     domains_per_socket: int | None = None,
     snc_per_socket: int | None = None,
     thp: str | None = None,
+    hybrid_policy: str | None = None,
 ) -> ResolvedPlacement:
     """Resolve a treatment on ``topology`` (discovered from ``/`` when ``None``).
 
@@ -279,6 +290,12 @@ def resolve(
 
     if tier not in TIERS:
         raise PlacementError("unknown_tier", f"tier must be one of {list(TIERS)}, got {tier!r}")
+    if hybrid_policy is not None and (tier != "hybrid" or hybrid_policy not in HYBRID_POLICIES):
+        raise PlacementError(
+            "invalid_hybrid_policy",
+            f"hybrid_policy must be one of {list(HYBRID_POLICIES)} and needs tier 'hybrid', got "
+            f"{hybrid_policy!r} with tier {tier!r}",
+        )
     if ranks not in ("per-socket", "single"):
         raise PlacementError(
             "invalid_ranks", f"ranks must be 'per-socket' or 'single', got {ranks!r}"
@@ -351,7 +368,10 @@ def resolve(
     policy: Policy = "interleave" if any(len(r.mem_nodes) > 1 for r in rank_list) else "membind"
     notes: tuple[str, ...] = ()
     if tier == "hybrid":
-        policy, notes = "engine", (HYBRID_NOTE,)
+        if hybrid_policy is None:
+            policy, notes = "engine", (HYBRID_NOTE,)
+        else:  # every rank has at least one node of each tier, so the policy is `interleave`
+            notes = (INTERLEAVED_NOTE,)
     resolved = ResolvedPlacement(
         tier=tier,
         sockets=sockets,

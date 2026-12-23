@@ -1435,3 +1435,23 @@ cell asked for: `kv_dtype_mismatch` and `q8_decode_mismatch` fail `trace_valid`.
 TinyLlama.c becomes the setting's value, ADR-012's decode phase expects AMX when it is `bf16`.
 *Consequences.* The K/V bytes of the decode read model (results-format §8.3) follow `kv_dtype`. With `bf16` TinyLlama.c and
 vLLM use the same K/V type in Q8 cells; llama.cpp stays F16, the same size. Changing the settings needs a pin that has them.
+
+### ADR-050 — llama.cpp and vLLM on Flat nodes: domain ranks and both tiers — **proposed** (flat baselines, 2026-12-22)
+
+*Context.* HBM-only worked on Quadrant for both engines. On SNC4 they ran one rank per socket interleaved over its four
+domains, the only form the adapters accepted, and no placement let them use HBM and DDR together: `hybrid` means a plan
+made by the engine, which only TinyLlama.c has. Lucian asked for both, without large changes to the engines.
+*Decision.* (1) The vLLM adapter accepts `tp_unit: domain` (ADR-046): one tensor-parallel rank per memory domain, bound to
+that domain's HBM node by the existing patch. (2) llama.cpp stays stock and socket-wide; domain ranks are refused. (3) A
+placement field `hybrid_policy: interleave` (`tier: hybrid` only) spreads pages 1:1 over the HBM and DDR nodes of each rank;
+the `mixed-*` keys use it. It needs `numactl --interleave` for llama.cpp and a longer node list for the vLLM patch: no
+engine code changes. (4) `placement_match` then asks for at least 10 % of the engine's bytes on each tier and the usual
+share on the requested nodes. (5) New keys: `mixed-{1s,2s}`, `snc4-mixed-{1s,2s}-{sock,dom}`, each also `-r1d`, and
+`snc4-hbm-{1s,2s}-sock-r1d`.
+*Alternatives.* `numactl --preferred-many` (HBM first, then DDR) fills one HBM node before the next, because the loading
+thread touches the pages: on two sockets or on SNC4 the weights would sit on a few nodes, the cause of the 20x spread of
+the instability investigation. Placing arenas by tier would mean patching the allocators of both engines: not done.
+*Consequences.* A 1:1 split reads half of the bytes from DDR, so DDR limits it; `mixed-*` is for models that do not fit in HBM
+and to show what the engines can do, not a tuned hybrid. The key names differ from `hybrid-*` on purpose: the two are not
+the same treatment. Refusals now see `hybrid_policy` and `tp_unit`, so the planner skips these cells with a reason.
+*Measured (2026-12-23).* Both engines run in all of these forms: `docs/explore/FLAT_BASELINES.md`.

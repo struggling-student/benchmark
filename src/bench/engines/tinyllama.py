@@ -160,9 +160,24 @@ class TinyLlamaEngine(Engine):
     # ---------------------------------------------------------------------------------------------
 
     @classmethod
-    def refusal(cls, config: EngineConfig, tier: str, checkpoint: str) -> tuple[str, str] | None:
+    def refusal(
+        cls,
+        config: EngineConfig,
+        tier: str,
+        checkpoint: str,
+        *,
+        hybrid_policy: str | None = None,
+        tp_unit: str | None = None,
+    ) -> tuple[str, str] | None:
         """`hbm-only` and `hybrid` need strict placement (TL-config:97); `LLAMA_HYBRID_SPLIT=rows`
-        needs `LLAMA_PLACEMENT=hybrid` and a Q8 checkpoint (TL-config:153-165)."""
+        needs `LLAMA_PLACEMENT=hybrid` and a Q8 checkpoint (TL-config:153-165). Page interleave
+        over both tiers (ADR-050) is refused: the engine plans and binds its own memory."""
+        del tp_unit
+        if hybrid_policy is not None:
+            return (
+                "placement:hybrid_is_engine_planned",
+                "TinyLlama.c plans both tiers itself; use the hybrid-* placements",
+            )
         if tier in STRICT_TIERS and not config.settings["placement_strict"]:
             return (
                 "engine:placement_not_strict",

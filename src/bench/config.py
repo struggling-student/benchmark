@@ -39,8 +39,9 @@ ARTIFACT_FAMILIES = ("llamacpp", "vllm", "tinyllama")
 # `fake` is the test engine of `bench.engines.fake`: it has no model artifact and no upstream.
 ENGINE_FAMILIES = (*ARTIFACT_FAMILIES, "fake")
 SHAPE_TAGS = ("prefill-heavy", "decode-heavy", "balanced", "depth", "long-prompt")
-TIERS = ("hbm", "ddr", "hybrid")  # hybrid: HBM + DDR at once, TinyLlama.c only
+TIERS = ("hbm", "ddr", "hybrid")  # hybrid: HBM + DDR at once
 THP_MODES = ("never",)  # ADR-048
+HYBRID_POLICIES = ("interleave",)  # ADR-050; unset = the engine plans both tiers
 TP_UNITS = ("socket", "domain")  # ADR-046: what one engine rank is, when a placement says so
 CAMPAIGN_TIERS = ("pilot", "core", "full")
 PERF_GROUPS = ("mem", "compute", "none")
@@ -469,6 +470,9 @@ class PlacementConfig:
     reserve_cores_per_domain: int = 0
     #: ADR-048: `never` = transparent huge pages disabled for the engine; `None` = as the node.
     thp: str | None = None
+    #: ADR-050, `tier: hybrid` only: `interleave` = pages round-robin over HBM and DDR (llama.cpp,
+    #: vLLM); `None` = the engine plans both tiers (TinyLlama.c).
+    hybrid_policy: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -972,9 +976,13 @@ def _parse_placement(fields: _Fields, stem: str) -> PlacementConfig:
         raise fields.error(
             "domains_per_socket", f"{domains} domains per socket on a node with {snc} (ADR-046)"
         )
+    tier = fields.req("tier", _enum(TIERS))
+    hybrid_policy = fields.opt("hybrid_policy", _enum(HYBRID_POLICIES), None)
+    if hybrid_policy is not None and tier != "hybrid":
+        raise fields.error("hybrid_policy", "only valid with tier: hybrid (ADR-050)")
     return PlacementConfig(
         key=key,
-        tier=fields.req("tier", _enum(TIERS)),
+        tier=tier,
         sockets=sockets,
         socket=socket,
         notes=_notes(fields),
@@ -985,6 +993,7 @@ def _parse_placement(fields: _Fields, stem: str) -> PlacementConfig:
         snc_per_socket=snc,
         reserve_cores_per_domain=reserve,
         thp=fields.opt("thp", _enum(THP_MODES), None),
+        hybrid_policy=hybrid_policy,
     )
 
 
@@ -1085,6 +1094,7 @@ _KIND_FIELDS: dict[str, tuple[tuple[str, ...], Callable[[_Fields, str], Any]]] =
             "tp_unit",
             "domains_per_socket",
             "snc_per_socket",
+            "hybrid_policy",
         ),
         _parse_placement,
     ),

@@ -60,6 +60,10 @@ Stock v0.34.0 binds each worker's memory to the NUMA node of its first core and 
   returns `[]` and `run.yaml` `placement.wrapper` is empty.
 - SNC4 risk (inference from code, not run): with one rank per socket spanning four sub-NUMA nodes, stock vLLM binds
   all of a rank's memory to the single sub-node of its first core.
+- **SNC4, patched variant, measured** ([results](../explore/FLAT_BASELINES.md)): one rank per domain decodes 8B Q8 at 1.2x the
+  Quadrant speed, one rank per socket at 0.76x. With 8 ranks a 2048-token prefill takes about twice as long as with 2.
+- **HBM and DDR together** (`mixed-*`, ADR-050): the patched variant gets both nodes in the rank's list and interleaves
+  its pages over them. No further patch. Stock vLLM cannot do it and is refused (`placement:hybrid_needs_patch`).
 - The patch-free candidate `CPU_VISIBLE_MEMORY_NODES=<hbm node>` at TP=1 (ADR-007, V-VLLM-4) is **not implemented**:
   it becomes a third labelled variant only through a new ADR after its cluster check.
 
@@ -82,8 +86,10 @@ apptainer exec --cleanenv --env NAME=VALUE ... --bind SRC:DST:ro|rw ... <vllm.si
   run the same lookup is tried and the placeholder `<model-artifact>` is kept when no record exists.
 - **Binds** (same path inside and outside): driver directory `ro`, snapshot `ro`, manifest directory `ro`, run directory
   `rw`, control-pipe directory `rw`, and for the patched variant the patch mount.
-- **Ranks.** One tensor-parallel rank per socket (`rank_mode = "per-socket"`): `--tensor-parallel-size` = number of
-  ranks of the resolved placement; a placement whose rank count differs from its socket count is refused.
+- **Ranks.** One tensor-parallel rank per socket (`rank_mode = "per-socket"`), or one per memory domain on a placement
+  with `tp_unit: domain` (`snc4-*-dom`: 4 ranks on one socket, 8 on two; ADR-050). `--tensor-parallel-size` = number of
+  ranks of the resolved placement; any other rank count is refused. One rank per NUMA node is what vLLM's CPU guide
+  recommends, and 8 is the most its shared-memory transport takes (`MAX_SHM_RANK_NUM`, `VL:csrc/cpu/shm.cpp:13`).
   `--threads` is the CPU count of one rank (`thread_policy: all-cores`).
 
 ### Environment (all recorded verbatim in `run.yaml` `command.env`, all re-checked by the driver)

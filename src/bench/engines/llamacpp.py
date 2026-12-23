@@ -90,11 +90,27 @@ class LlamaCppEngine(Engine):
     # ---------------------------------------------------------------------------------------------
 
     @classmethod
-    def refusal(cls, config: EngineConfig, tier: str, checkpoint: str) -> tuple[str, str] | None:
-        """`hybrid` is refused: llama.cpp is placed by one `numactl` memory policy and has no way
-        to put some arenas in HBM and others in DDR (only TinyLlama.c plans both tiers)."""
+    def refusal(
+        cls,
+        config: EngineConfig,
+        tier: str,
+        checkpoint: str,
+        *,
+        hybrid_policy: str | None = None,
+        tp_unit: str | None = None,
+    ) -> tuple[str, str] | None:
+        """An engine-planned `hybrid` is refused: llama.cpp is placed by one `numactl` memory policy
+        and has no way to put some arenas in HBM and others in DDR (only TinyLlama.c plans both
+        tiers). Page interleave over both tiers runs (ADR-050). One rank per memory domain is
+        refused: llama.cpp has no CPU tensor parallelism, it is one process."""
         del config, checkpoint
-        if tier == "hybrid":
+        if tp_unit == "domain":
+            return (
+                "placement:domain_ranks_unsupported",
+                "llama.cpp is one process without CPU tensor parallelism; it cannot run one rank "
+                "per memory domain (use the -sock placement)",
+            )
+        if tier == "hybrid" and hybrid_policy is None:
             return (
                 "placement:hybrid_unsupported",
                 "llama.cpp has no hybrid HBM+DDR placement (one numactl memory policy per "
