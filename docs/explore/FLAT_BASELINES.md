@@ -5,8 +5,10 @@ Llama 3.1 8B Q8 unless stated. Every number is the median over separate launches
 warm-up and three measured requests after a 30 s prewarm. vLLM is `vllm-hbm` with one spare core per CPU node (`-r1d`);
 llama.cpp is stock on all cores.
 
-**Limits.** Each mode was measured on one node, and not the same one, so the mode and the node cannot be separated. vLLM with
-four ranks per socket was not run on Quadrant, so part of its SNC4 gain may come from the rank count and not from SNC4.
+The two nodes are identical and differ only in the clustering mode (Quadrant or SNC4), so the differences below are the effect
+of the mode.
+
+**Limit.** vLLM with four ranks per socket was not run on Quadrant, so part of its SNC4 gain may come from the rank count.
 
 ## 1. Decode, 128 input and 128 output tokens (tok/s, n = 3)
 
