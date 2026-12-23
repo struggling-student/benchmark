@@ -1399,6 +1399,25 @@ them; the process monitor records `AnonHugePages` and `THP_enabled` of the engin
 (4) During a cell the harness pins its own threads and children (samplers, `perf stat`) to the reserved cores, else to
 the socket the placement does not use, else nowhere (`harness_cpus`; recorded in `summary.json` `sched`). (5) The RSS
 sampler no longer lists the node's processes during a request.
+*Measured* (2026-12-23, TinyLlama.c `3f0b606`, 8B Q8 on HBM, one Quadrant and one SNC4 node, 63 runs each, R = 3, all valid; TinyLlama.c
+as one rank per socket on Quadrant and one per memory domain on SNC4, the other two engines as one rank per socket).
+Decode tok/s, medians, all cores / one spare core per CPU node:
+
+| Node | Engine | 2S 128x128 | 1S 128x128 | 2S 8192x128 | 1S 8192x128 |
+|---|---|---|---|---|---|
+| Quadrant | TinyLlama.c | 96.41 / 94.16 | 53.29 / 52.58 | 85.41 / 83.65 | 47.54 / 47.04 |
+| Quadrant | llama.cpp | 20.08 / 19.11 | 40.60 / 39.43 | 17.97 / 17.22 | 27.29 / 29.47 (ranges overlap) |
+| SNC4 | TinyLlama.c | 116.04 / 114.21 | 66.16 / 64.37 | 102.80 / 101.26 | 58.57 / 56.58 |
+| SNC4 | llama.cpp | 19.40 / 18.70 | 30.00 / 29.50 | 17.08 / 16.88 | 22.10 / 21.71 (ranges overlap) |
+
+*Core rule (proposed).* TinyLlama.c and llama.cpp use every core (the plain placement keys); vLLM keeps one spare core per CPU node (the
+`-r1d` keys), on both node modes and for one and two sockets. A spare core costs the first two decode speed in 15 of 16 cells (1.1 to 4.8 %);
+the 16th has overlapping ranges. With every core of both sockets in use, vLLM's scheduler process shares a CPU with a worker: 37.9 against 61.4 tok/s
+on Quadrant and 28.7 against 45.6 on SNC4 (n = 1, the 2026-12-22 smoke runs; not repeated here).
+*Slow tokens.* The harness caused them. With the earlier process listing during a request, TinyLlama.c 2S 128x128 loses 4.4 % (Quadrant) and 4.7 %
+(SNC4) of its decode time to 5 slow tokens per request, and all 45 samples fall on one; without it the median is 0 to 1 slow
+tokens, and decode is 4.7 % faster on both nodes. Earlier two-socket TinyLlama.c results carry that cost.
+*Limits.* The vLLM runs on SNC4 are one rank per socket, slower in decode than one per memory domain (`feat/flat-baselines`): not a baseline.
 *Consequences.* A spare core is part of the placement key, hence of the cell id. The planner scales nothing for it.
 
 ### ADR-049 — TinyLlama.c Q8 settings, checked against the engine's report — **proposed** (engine-pin pilot, 2026-12-22)
