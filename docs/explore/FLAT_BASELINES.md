@@ -1,6 +1,7 @@
 # llama.cpp and vLLM on Flat nodes: Quadrant vs SNC4, HBM only vs HBM and DDR
 
-Status: measured on 2026-12-22 and 2026-12-23 at harness commit `722d735` (ADR-050). Exploratory. 82 runs, all `valid`.
+Status: measured on 2026-12-22 and 2026-12-23 at harness commit `8d67de9` (ADR-050). Exploratory. 82 runs, all `valid`.
+The run records name it `722d735`, its id before a commit message was edited; the files are identical.
 Llama 3.1 8B Q8 unless stated. Every number is the median over separate launches, with [min–max]; each launch is one
 warm-up and three measured requests after a 30 s prewarm. vLLM is `vllm-hbm` with one spare core per CPU node (`-r1d`);
 llama.cpp is stock on all cores.
