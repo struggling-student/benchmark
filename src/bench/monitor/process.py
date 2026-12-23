@@ -17,13 +17,21 @@ sample; the total of a sample is the sum of its rows) and, in `summary`:
   `/proc/<pid>/status` when readable), `first_seen_ns`, `last_seen_ns`; plus
   `peak_rss_sum_of_process_peaks_bytes`, the upper bound that sums those per-process peaks.
 
+* `huge_pages` (ADR-048): read once per driver process at the first `ready` (weights and KV cache
+  are in place, no request is running): `pid`, `name`, `thp_enabled` (`THP_enabled` of
+  `/proc/<pid>/status`; false = `PR_SET_THP_DISABLE` is in force), and from
+  `/proc/<pid>/smaps_rollup` `rss_bytes`, `anonymous_bytes` and `anon_huge_bytes`
+  (`AnonHugePages`). `None` where a file cannot be read.
+
 `rss_by_node_bytes` is NOT produced here: it comes from `/proc/<pid>/numa_maps` in WP-4.3 (the
 placement monitor, `placement.json`); results-format §7.5 takes it from there.
 
-Cost assumption (not verified on the cluster): one sample lists all processes of the machine once
-(psutil's children walk) and reads two small /proc files per tree process. The default period is
-`max(interval_ms, 500)` ms so that a 100 ms perf interval does not make this a 10 Hz /proc scan
-next to the engine; the measured local cost is in docs/refactor/VALIDATION.md.
+Cost (ADR-048). Listing the tree walks every process of the machine (psutil's children walk): 15 to
+20 ms of CPU on a 112-core node, and when every core runs a pinned engine thread that time is taken
+from one of them. Every such sample stalled the token in flight. So the tree is listed at every
+`ready` and by the samples outside a request; during a request a sample reads only the processes
+already known (two small /proc files each). A process that starts and ends inside one request is not
+seen. The default period is `max(interval_ms, 500)` ms.
 """
 
 from __future__ import annotations
@@ -62,6 +70,38 @@ def read_vmhwm(pid: int) -> int | None:
     return int(match.group(1)) * 1024 if match else None
 
 
+def _kb_fields(path: Path, names: dict[str, str]) -> dict[str, int | None]:
+    """`{key: bytes}` for the `Name:  N kB` lines of a /proc file; None for what is missing."""
+    found: dict[str, int | None] = dict.fromkeys(names)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return found
+    for line in text.splitlines():
+        label, _, rest = line.partition(":")
+        for key, name in names.items():
+            if label == name and rest.split()[:1] and rest.split()[0].isdigit():
+                found[key] = int(rest.split()[0]) * 1024
+    return found
+
+
+def read_huge_pages(pid: int, proc: Path = Path("/proc")) -> dict[str, Any]:
+    """The `huge_pages` record of one process, without its name."""
+    enabled = None
+    try:
+        status = (proc / str(pid) / "status").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        status = ""
+    match = re.search(r"^THP_enabled:\s+([01])$", status, re.MULTILINE)
+    if match:
+        enabled = match.group(1) == "1"
+    sizes = _kb_fields(
+        proc / str(pid) / "smaps_rollup",
+        {"rss_bytes": "Rss", "anonymous_bytes": "Anonymous", "anon_huge_bytes": "AnonHugePages"},
+    )
+    return {"pid": pid, "thp_enabled": enabled, **sizes}
+
+
 @dataclass(slots=True)
 class _Seen:
     name: str
@@ -91,6 +131,7 @@ class ProcessSampler:
         self._hwm_reader = hwm_reader
         self._warned: set[str] = set()
         self._tracked: dict[int, Any] = {}
+        self._members: list[Any] = []  # the tree as last listed
         self._psutil: Any = psutil_module
         if self._psutil is None:
             try:
@@ -131,16 +172,19 @@ class ProcessSampler:
             members = [root]
         return members
 
-    def sample_once(self) -> int | None:
-        """One RSS reading of the whole tree. Returns the total in bytes, or None when no process
-        could be read (the sample then records nothing)."""
+    def sample_once(self, *, relist: bool = True) -> int | None:
+        """One RSS reading of the whole tree, listed again unless `relist` is false (then the
+        processes of the last listing). Returns the total in bytes, or None when no process could
+        be read (the sample then records nothing)."""
         if not self.available:
             return None
         ps = self._psutil
         stamp = self._clock_ns()
         total = 0
         readable = 0
-        for proc in self._tree():
+        if relist or not self._members:
+            self._members = self._tree()
+        for proc in self._members:
             pid = proc.pid
             try:
                 rss = int(proc.memory_info().rss)
@@ -230,8 +274,11 @@ class ProcessMonitor:
         self._sampler: ProcessSampler | None = None
         self._interval_ms = MIN_PERIOD_MS
         self._stop = threading.Event()
+        self._sampling = threading.Lock()  # a listing in progress ends before a request starts
+        self._in_request = False
         self._thread: threading.Thread | None = None
         self._early_warnings: list[str] = []
+        self._huge_pages: list[dict[str, Any]] | None = None
 
     def start(self, ctx: MonitorContext) -> None:
         self._ctx = ctx
@@ -256,7 +303,8 @@ class ProcessMonitor:
         deadline = time.monotonic() + period
         while not self._stop.wait(max(deadline - time.monotonic(), 0.0)):
             try:
-                self._sampler.sample_once()
+                with self._sampling:
+                    self._sampler.sample_once(relist=not self._in_request)
             except Exception:  # a monitor must never kill the run
                 log.exception("process sample failed")
             deadline += period
@@ -266,6 +314,24 @@ class ProcessMonitor:
 
     def on_ready(self, request_index: int, group: str | None) -> None:
         del request_index, group
+        with self._sampling:
+            self._in_request = False
+            if self._sampler is not None and self._sampler.available:
+                self._sampler.sample_once()
+        if self._huge_pages is None and self._sampler is not None:
+            self._huge_pages = [
+                {**read_huge_pages(pid), "name": seen.name}
+                for pid, seen in sorted(self._sampler.seen.items())
+            ]
+
+    def on_go(self, request_index: int) -> None:
+        del request_index
+        with self._sampling:
+            self._in_request = True
+
+    def on_done(self, requests_done: int) -> None:
+        del requests_done
+        self._in_request = False
 
     def stop(self) -> MonitorResult:
         self._stop.set()
@@ -283,6 +349,8 @@ class ProcessMonitor:
             )
         warnings = list(sampler.warnings)
         summary = sampler.summary(self._interval_ms)
+        if "process_tree" in summary:
+            summary["process_tree"]["huge_pages"] = self._huge_pages
         if not sampler.totals and sampler.available:
             warnings.append(
                 f"process_unavailable: no RSS could be read for pid {sampler.pid} or its children"

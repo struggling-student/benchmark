@@ -1,0 +1,25 @@
+# TinyLlama.c for the snc4-* placements, tuned variant `hybrid-rows` (ADR-046; brief §12 rule 3: labelled, not stock):
+# as tinyllama-rows.yaml (LLAMA_HYBRID_SPLIT=rows, hybrid placements and the Q8 class only) plus `tp_unit_knobs`.
+schema_version: "1.0"
+kind: engine
+key: tinyllama-snc4-rows
+family: tinyllama
+variant: hybrid-rows
+patched: false
+patches: []
+pin: {same_as: tinyllama}                   # one TinyLlama.c commit for every tinyllama* config (ADR-047)
+driver:
+  source: drivers/tinyllama_driver.c         # WP-3.1; FP32 vs Q8 is chosen at link time (ADR-006)
+  programs: {fp32: tinyllama_driver_fp32, q8: tinyllama_driver_q8}
+settings:
+  kv_dtype: {fp32: f32, q8: f32}             # q8: f32 or bf16 (LLAMA_KV_DTYPE, Q8 cells only); ADR-009, ADR-049
+  prefill_batch: null                        # LLAMA_PREFILL_BATCH; null = engine default, recorded
+  thread_policy: all-cores
+  kernels: auto                              # LLAMA_KERNELS
+  placement_strict: true                     # LLAMA_PLACEMENT_STRICT=1; hybrid requires it
+  tp_unit_knobs: true                        # the pin knows LLAMA_TP_UNIT and LLAMA_DOMAINS_PER_SOCKET (ADR-046)
+env:
+  LLAMA_HYBRID_SPLIT: rows                   # the concurrent-tier row split (needs hybrid + Q8)
+notes: >-
+  Tuned variant of tinyllama-snc4 (variant hybrid-rows). Runs only on hybrid placements with the Q8 class; the adapter
+  derives the other LLAMA_* variables as for tinyllama-snc4.

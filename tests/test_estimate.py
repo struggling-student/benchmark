@@ -200,7 +200,8 @@ def test_adr_009_f32_kv_moves_8b_fp32_llamacpp_and_vllm_hbm_1s_to_97024() -> Non
         assert _cap("llama-3.1-8b", "fp32", engine, "hbm-1s").kv_dtype == "f32"
     assert _cap("llama-3.1-8b", "q8", "llamacpp", "hbm-1s").kv_dtype == "f16"
     assert _cap("llama-3.1-8b", "q8", "vllm", "hbm-1s").kv_dtype == "bf16"
-    assert _cap("llama-3.1-8b", "q8", "tinyllama", "hbm-1s").kv_dtype == "f32"
+    tinyllama = _cap("llama-3.1-8b", "q8", "tinyllama", "hbm-1s")
+    assert tinyllama.kv_dtype == load_engine("tinyllama").kv_dtype("q8")  # ADR-049
 
 
 def test_kv_bytes_per_token_matches_phase0_section_2() -> None:

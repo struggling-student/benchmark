@@ -1296,7 +1296,8 @@ ceiling depends on the working set. (3) `ref_ghz` = 1.9, read on a Flat node of 
 `roofline_fraction` and `ghz_effective` are non-null. Runs already written keep their `null`s (the calibration is recorded
 in `run.yaml`, and `bench` does not rewrite finished runs). The ceiling is a full-socket (56-thread) figure, so a run on
 fewer cores reads below 1 by construction. The kernels are hw-bench's: re-measure if the power limit, firmware or uncore
-policy changes (hw-bench STREAMGAP E6 ties the HBM plateau to a power-limited uncore clock). SNC is out of scope (Lucian,
+policy changes (hw-bench STREAMGAP E6 ties the HBM plateau to a power-limited uncore clock). Amended by ADR-046: the
+roofline factor now requires `snc_per_socket: 1`. SNC is out of scope (Lucian,
 2026-12-02): no node with SNC enabled is available, the ceilings are Quadrant (SNC1) values, and the file has no SNC
 condition; add one and measure SNC4 ceilings if such a node appears. Not yet checked: two-socket runs of engines that span sockets (the
 formula multiplies the per-socket ceiling by the placement's sockets; hw-bench's dual-socket rate was 0.984 to 1.017 times
@@ -1332,3 +1333,125 @@ and the check `thread_count` fails a TinyLlama.c cell whose started team differs
 unknown. (4) The planner and estimator accept the field and scale nothing.
 *Consequences.* A trimmed run is not a full-socket run: the roofline fraction (a full-socket ceiling) reads below 1 by
 construction. Nothing is cluster-validated.
+
+### ADR-046 — SNC4 rank units, the SNC4 pin and clustering-keyed calibration — **proposed** (SNC4 vs Quadrant campaign, 2026-12-09; exploratory)
+
+*Context.* TinyLlama.c `feat/snc4-domains` runs one tensor-parallel rank per memory domain on a Flat/SNC4 node
+(`LLAMA_TP_UNIT=domain`, `LLAMA_DOMAINS_PER_SOCKET`; 4 domains of 14 cores per socket) or keeps the whole-socket rank
+(`LLAMA_TP_UNIT=socket`). The harness resolved one rank per socket only, so `--threads` (= `LLAMA_THREADS`, the team size
+of a rank) was 56 where a domain rank allows 14, and `thread_count` could not tell one rank of 14 from four. The roofline
+ceilings were Quadrant values with no SNC condition (ADR-043), and nothing in `bench` refused an SNC4 cell on a Quadrant
+node or the reverse.
+*Decision.* (1) Engine keys `tinyllama-snc4` and `tinyllama-snc4-rows` (as `tinyllama-rows`) pin
+`feat/snc4-domains` `3391d465eeaaf4a6e2e912513365e138cdd0135b` (the head when the campaign was set up; not on origin then,
+built from a bundle; it differs from `6848ca6`, first chosen, only in `tests/tools/test_tools.py`) with
+`settings.tp_unit_knobs: true`. `tinyllama` and `tinyllama-rows` keep `b227bf5`; the driver builds unchanged at both pins.
+(2) Placement fields `tp_unit` (`socket` | `domain`), `domains_per_socket` (required with `domain`, invalid otherwise) and
+`snc_per_socket` (the CPU node count per socket the node must have, else `clustering_mismatch`); `tp_unit` excludes
+`cores_per_socket` and reserved cores. A domain rank is one CPU node (the first D of the socket in node order, as the
+engine takes them) with its physical cores, that node as DDR and the one HBM node paired with it by NUMA distance; a
+missing, shared or tied pairing is refused (`hbm_pairing_ambiguous`), also for socket ranks of a placement with a rank
+unit. The resolved record (`run.yaml` `placement.resolved`, `placement.json`) carries `tp_unit` and `domains_per_socket`
+only when set. Thirteen `snc4-*` keys: `{hbm,ddr,hybrid}-{1s,2s}-{sock,dom}` (`dom` = 4 domains per socket, set
+explicitly also on two sockets, where it is the engine's default) and the scaling arm `snc4-hbm-1s-dom-d2`. (3) For a
+placement with a rank unit the TinyLlama.c adapter sets `LLAMA_TP_UNIT`, `LLAMA_DOMAINS_PER_SOCKET` (domain) and
+`LLAMA_THREADS` (equal to `--threads`, which the driver accepts), expects `sockets x domains_per_socket` ranks, and refuses
+an engine config without `tp_unit_knobs` (`engine:tp_unit_unsupported`, at command time: the planner's `refusal` does not
+see the placement). Without a rank unit nothing changes: the Quadrant commands are pinned byte for byte by
+`tests/test_quadrant_reference.py`, whose golden file was rendered before this change. (4) For those cells
+`thread_count` also compares the engine's report (`engine/placement_report.json` `ranks`: count, per-rank `threads`,
+`cpus`, `domain`, `bound_nodes` ⊆ the requested memory nodes and non-empty) and the driver's team count with the request,
+and fails on any difference or a missing report; `summary.json` `threads` gains `tp_unit`, `started_ranks`,
+`driver_teams`, `rank_layout`, `layout_problems` for them only. (5) A calibration `requires` may name `snc_per_socket`;
+the Xeon Max `roofline_gbps` requires 1, so SNC4 runs get `null` with `calibration_missing` until SNC4 ceilings are
+measured. (6) Campaigns `2026-12-snc4-quadrant` (46 cells, explore-q8's protocol and shapes) and
+`2026-12-snc4-quadrant-r5` (the seven 8B decode 128x512 cells, q8-threads' protocol): one protocol per campaign file.
+*Consequences.* SNC4 cells have their own cell ids (engine and placement keys) and must run under campaign ids of their
+own (the idle baseline is per campaign id and node). The planner budgets and estimates per socket from the Quadrant node
+profile and knows no per-domain HBM budget (16 GiB nodes): a cell it plans can still be refused by the engine. The harness
+pairs HBM by SLIT, the engine from its own topology discovery; a disagreement fails `thread_count` (bound nodes), it is
+not hidden. The perf uncore counts per socket are unchanged and unverified under the SNC4 BIOS. Nothing is
+cluster-validated.
+
+### ADR-047 — One TinyLlama.c pin — **proposed** (engine-pin pilot, 2026-12-22)
+
+*Context.* The four `tinyllama*` configs carried two pins (`b227bf5`, `3391d46`), and a third (`a5e11a6`) existed on an
+exploration branch, so two keys did not name one engine.
+*Decision.* An engine config may say `pin: {same_as: <engine key>}` and takes that config's pin (same family, no
+chains; refused otherwise). Every `tinyllama*` config refers to `tinyllama.yaml`, which pins
+`3f0b6069a5b124d26c96a4eb46139a992dcf829a` (`feat/q8-packed-decode`; `8220edb` until 2026-12-23) until the engine freeze
+names the final commit. `run.yaml` records the
+resolved pin, never the reference. The keys stay, for the cell ids.
+*Consequences.* Results of earlier campaigns used the earlier pins; their `run.yaml` says so. The build store holds one
+build per key and commit, so a new pin needs a new `bench build` per key.
+
+### ADR-048 — Spare cores, where the harness runs, and huge pages — **proposed** (engine-pin pilot, 2026-12-22)
+
+*Context.* With every core of both sockets running an engine thread, decode had slow tokens in all three engines, and
+the harness was suspected. Separately, TinyLlama.c socket ranks on SNC4 decoded 30-36 % faster with 4 KiB pages on a node
+whose transparent huge pages are `[always]`; the other two engines interleave there as well.
+*Decision.* (1) Placement field `reserve_cores_per_domain: N` leaves the N highest-numbered cores of every CPU node
+free, so ranks stay equal for every engine and rank unit (Quadrant: 55 of 56 per socket; SNC4: 13 of 14 per domain, 52
+per socket). The `-r1d` keys use it. (2) Placement field `thp: never` (the `-nothp` keys) starts the engine under
+`src/bench/nothp.py` (`PR_SET_THP_DISABLE`, inherited over fork and exec), the outermost wrapper and the same one for
+every engine. (3) The `sched` monitor records per request the run delay of the pinned engine threads and what ran beside
+them; the process monitor records `AnonHugePages` and `THP_enabled` of the engine's processes (`huge_pages`).
+(4) During a cell the harness pins its own threads and children (samplers, `perf stat`) to the reserved cores, else to
+the socket the placement does not use, else nowhere (`harness_cpus`; recorded in `summary.json` `sched`). (5) The RSS
+sampler no longer lists the node's processes during a request.
+*Measured* (2026-12-23, TinyLlama.c `3f0b606`, 8B Q8 on HBM, one Quadrant and one SNC4 node, 63 runs each, R = 3, all valid; TinyLlama.c
+as one rank per socket on Quadrant and one per memory domain on SNC4, the other two engines as one rank per socket).
+Decode tok/s, medians, all cores / one spare core per CPU node:
+
+| Node | Engine | 2S 128x128 | 1S 128x128 | 2S 8192x128 | 1S 8192x128 |
+|---|---|---|---|---|---|
+| Quadrant | TinyLlama.c | 96.41 / 94.16 | 53.29 / 52.58 | 85.41 / 83.65 | 47.54 / 47.04 |
+| Quadrant | llama.cpp | 20.08 / 19.11 | 40.60 / 39.43 | 17.97 / 17.22 | 27.29 / 29.47 (ranges overlap) |
+| SNC4 | TinyLlama.c | 116.04 / 114.21 | 66.16 / 64.37 | 102.80 / 101.26 | 58.57 / 56.58 |
+| SNC4 | llama.cpp | 19.40 / 18.70 | 30.00 / 29.50 | 17.08 / 16.88 | 22.10 / 21.71 (ranges overlap) |
+
+*Core rule (proposed).* TinyLlama.c and llama.cpp use every core (the plain placement keys); vLLM keeps one spare core per CPU node (the
+`-r1d` keys), on both node modes and for one and two sockets. A spare core costs the first two decode speed in 15 of 16 cells (1.1 to 4.8 %);
+the 16th has overlapping ranges. With every core of both sockets in use, vLLM's scheduler process shares a CPU with a worker: 37.9 against 61.4 tok/s
+on Quadrant and 28.7 against 45.6 on SNC4 (n = 1, the 2026-12-22 smoke runs; not repeated here).
+*Slow tokens.* The harness caused them. With the earlier process listing during a request, TinyLlama.c 2S 128x128 loses 4.4 % (Quadrant) and 4.7 %
+(SNC4) of its decode time to 5 slow tokens per request, and all 45 samples fall on one; without it the median is 0 to 1 slow
+tokens, and decode is 4.7 % faster on both nodes. Earlier two-socket TinyLlama.c results carry that cost.
+*Limits.* The vLLM runs on SNC4 are one rank per socket, slower in decode than one per memory domain (`feat/flat-baselines`): not a baseline.
+*Consequences.* A spare core is part of the placement key, hence of the cell id. The planner scales nothing for it.
+
+### ADR-049 — TinyLlama.c Q8 settings, checked against the engine's report — **proposed** (engine-pin pilot, 2026-12-22)
+
+*Context.* The engine is gaining a BF16-only K/V cache (`LLAMA_KV_DTYPE=bf16`) and a decode kernel on the packed weights
+(`LLAMA_Q8_DECODE=packed`). Both concern W8A8 only: an FP32 engine refuses the first. The packed decode falls back to the
+row-major weights with a log line, and the driver wrote `kv_dtype: f32` as a constant, so a run could be labelled with
+settings it did not use.
+*Decision.* (1) Typed settings instead of `env`: `kv_dtype.q8` accepts `bf16`; `q8_decode`, `hybrid_packed` and
+`hybrid_weights_hbm_layers` are optional; the `-rows` keys leave them out. The adapter sets the variables for Q8 cells only,
+the hybrid ones on the `hybrid` tier only. (2) The driver reports the K/V type and the decode weights the engine names
+after load. CMake looks for the two functions in the engine's `kernels.h`, so the driver still builds from older pins;
+there it reports `f32` (or null when the variable is set) and a null `q8_decode`. (3) `collect` compares them with what the
+cell asked for: `kv_dtype_mismatch` and `q8_decode_mismatch` fail `trace_valid`. (4) ADR-009's "native" Q8 KV type of
+TinyLlama.c becomes the setting's value, ADR-012's decode phase expects AMX when it is `bf16`.
+*Consequences.* The K/V bytes of the decode read model (results-format §8.3) follow `kv_dtype`. With `bf16` TinyLlama.c and
+vLLM use the same K/V type in Q8 cells; llama.cpp stays F16, the same size. Changing the settings needs a pin that has them.
+
+### ADR-050 — llama.cpp and vLLM on Flat nodes: domain ranks and both tiers — **proposed** (flat baselines, 2026-12-22)
+
+*Context.* HBM-only worked on Quadrant for both engines. On SNC4 they ran one rank per socket interleaved over its four
+domains, the only form the adapters accepted, and no placement let them use HBM and DDR together: `hybrid` means a plan
+made by the engine, which only TinyLlama.c has. Lucian asked for both, without large changes to the engines.
+*Decision.* (1) The vLLM adapter accepts `tp_unit: domain` (ADR-046): one tensor-parallel rank per memory domain, bound to
+that domain's HBM node by the existing patch. (2) llama.cpp stays stock and socket-wide; domain ranks are refused. (3) A
+placement field `hybrid_policy: interleave` (`tier: hybrid` only) spreads pages 1:1 over the HBM and DDR nodes of each rank;
+the `mixed-*` keys use it. It needs `numactl --interleave` for llama.cpp and a longer node list for the vLLM patch: no
+engine code changes. (4) `placement_match` then asks for at least 10 % of the engine's bytes on each tier and the usual
+share on the requested nodes. (5) New keys: `mixed-{1s,2s}`, `snc4-mixed-{1s,2s}-{sock,dom}`, each also `-r1d`, and
+`snc4-hbm-{1s,2s}-sock-r1d`.
+*Alternatives.* `numactl --preferred-many` (HBM first, then DDR) fills one HBM node before the next, because the loading
+thread touches the pages: on two sockets or on SNC4 the weights would sit on a few nodes, the cause of the 20x spread of
+the instability investigation. Placing arenas by tier would mean patching the allocators of both engines: not done.
+*Consequences.* A 1:1 split reads half of the bytes from DDR, so DDR limits it; `mixed-*` is for models that do not fit in HBM
+and to show what the engines can do, not a tuned hybrid. The key names differ from `hybrid-*` on purpose: the two are not
+the same treatment. Refusals now see `hybrid_policy` and `tp_unit`, so the planner skips these cells with a reason.
+*Measured (2026-12-23).* Both engines run in all of these forms: `docs/explore/FLAT_BASELINES.md`.

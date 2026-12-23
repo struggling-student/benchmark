@@ -6,7 +6,8 @@ build key, ADR-026). The adapter builds, for one cell:
     apptainer exec --cleanenv --env ... --bind ... <vllm.sif> python3 <driver> <common options>
         --tensor-parallel-size N --dtype D --vllm-mode M --expect-env NAME=VALUE ...
 
-- **Ranks.** One tensor-parallel rank per socket (`placement.ranks`, `rank_mode = "per-socket"`).
+- **Ranks.** One tensor-parallel rank per socket (`placement.ranks`, `rank_mode = "per-socket"`), or
+  one per memory domain on a placement with `tp_unit: domain` (SNC4, ADR-046/050).
   No `numactl` wrapper: vLLM binds threads itself (`VLLM_CPU_OMP_THREADS_BIND`, one list per rank
   from `placement.vllm_threads_bind`) and rebinds its own memory (`init_cpu_memory_env`), which
   overrides any wrapper (docs/refactor/phase0/engine-facts.md section 11). `placement_wrapper`
@@ -42,7 +43,7 @@ from typing import Any
 
 from ..artifacts import ArtifactError, ArtifactMissing, load_build, load_model_artifact
 from ..config import REPO_ROOT, EngineConfig
-from ..launch import Bind, LaunchError, apptainer_command
+from ..launch import Bind, LaunchError, apptainer_command, thp_prefix
 from ..placement import memory_nodes_per_rank, vllm_threads_bind
 from ..trace import Problem
 from ..types import ResolvedPlacement
@@ -240,11 +241,28 @@ class VllmEngine(Engine):
     # -------------------------------------------------------------------------------------------
 
     @classmethod
-    def refusal(cls, config: EngineConfig, tier: str, checkpoint: str) -> tuple[str, str] | None:
-        """`hybrid` is refused for both variants: stock vLLM does not apply the placement's memory
-        nodes at all, the patched one binds each rank to one tier's nodes (ADR-007); neither
-        splits a model over HBM and DDR (only TinyLlama.c runs the hybrid tier)."""
-        del checkpoint
+    def refusal(
+        cls,
+        config: EngineConfig,
+        tier: str,
+        checkpoint: str,
+        *,
+        hybrid_policy: str | None = None,
+        tp_unit: str | None = None,
+    ) -> tuple[str, str] | None:
+        """An engine-planned `hybrid` is refused for both variants: vLLM cannot put some arenas in
+        HBM and others in DDR (only TinyLlama.c plans both tiers). Page interleave over both tiers
+        (ADR-050) runs on the patched variant, whose rank takes a node list; stock vLLM binds to
+        the node of its first core whatever the placement asks (ADR-007), so it is refused."""
+        del checkpoint, tp_unit
+        if tier == "hybrid" and hybrid_policy is not None:
+            if config.patched:
+                return None
+            return (
+                "placement:hybrid_needs_patch",
+                f"stock vLLM ({config.key}) binds each rank to the DDR node of its first core and "
+                "cannot interleave over HBM and DDR; use the patched variant",
+            )
         if tier == "hybrid":
             return (
                 "placement:hybrid_unsupported",
@@ -257,10 +275,13 @@ class VllmEngine(Engine):
         """Validate the cell for this engine; return the tensor-parallel size."""
         self.refuse_cell(plan, placement)
         ranks = len(placement.ranks)
-        if ranks != placement.sockets:
+        per_socket = placement.domains_per_socket or 1  # ADR-046/050: one rank per memory domain
+        if ranks != placement.sockets * per_socket:
             raise EngineError(
-                f"{plan.run_id}: vLLM runs one rank per socket; the placement has {ranks} rank(s) "
-                f"for {placement.sockets} socket(s) (resolve it with ranks='per-socket')"
+                f"{plan.run_id}: vLLM runs one rank per "
+                f"{'memory domain' if placement.tp_unit == 'domain' else 'socket'}; the placement "
+                f"has {ranks} rank(s) for {placement.sockets * per_socket} (resolve it with "
+                "ranks='per-socket')"
             )
         dtype = self.config.settings["dtype"][plan.cell.checkpoint]
         implied = _DTYPE_KV.get(dtype)
@@ -418,7 +439,7 @@ class VllmEngine(Engine):
                 )
             except LaunchError as exc:
                 raise EngineError(f"{plan.run_id}: {exc}") from exc
-        return Command(argv=argv, env=env, cwd=REPO_ROOT)
+        return Command(argv=[*thp_prefix(placement), *argv], env=env, cwd=REPO_ROOT)
 
     @staticmethod
     def _binds(driver: Path, model_path: Path, paths: RunPaths) -> list[Bind]:

@@ -1,0 +1,10 @@
+# snc4-mixed-2s-sock: mixed-2s on an SNC4 node, one rank per socket interleaved over the DDR and HBM nodes of its
+# four domains (ADR-046, ADR-050).
+schema_version: "1.0"
+kind: placement
+key: snc4-mixed-2s-sock
+tier: hybrid
+sockets: 2
+hybrid_policy: interleave     # pages over both tiers by the kernel; the engine plans nothing
+tp_unit: socket
+snc_per_socket: 4             # refused on a node that is not SNC4 (clustering_mismatch)

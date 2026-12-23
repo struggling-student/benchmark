@@ -1,0 +1,34 @@
+# SNC4 vs Quadrant, the q8-threads part (ADR-046): the 8B decode 128x512 cells of 2026-12-snc4-quadrant, with the
+# q8-threads protocol (W = 1, R = 5, perf groups mem and compute, prewarm 30 s), so they compare with the q8-threads
+# cells of the same shape: hbm-1s, hbm-2s and ddr-1s against the `-sock` and `-dom` arms, and hbm-1s-c28 (28 cores of
+# one socket) against the scaling arm snc4-hbm-1s-dom-d2 (two memory domains of 14 cores). One protocol per campaign
+# file, hence the second file. Same rules as 2026-12-snc4-quadrant (SNC4 nodes only, campaign ids of their own).
+# `bench plan 2026-12-snc4-quadrant-r5` gives the cells and the estimate.
+schema_version: "1.0"
+kind: campaign
+key: 2026-12-snc4-quadrant-r5
+tier: pilot
+protocol:                    # q8-threads' protocol, unchanged
+  warmup_requests: 1         # W
+  measured_requests: 5       # R
+  prewarm_seconds: 30
+  perf_interval_ms: 200
+  perf_cycle: [mem, compute]
+  cv_threshold: 0.05
+  placement_threshold: 0.70   # ADR-042
+matrix:
+  # 8B decode, HBM one and two sockets, DDR one socket: both arms
+  - engines: [tinyllama-snc4]
+    models: [llama-3.1-8b]
+    checkpoints: [q8]
+    placements:
+      [snc4-hbm-1s-sock, snc4-hbm-1s-dom, snc4-hbm-2s-sock, snc4-hbm-2s-dom, snc4-ddr-1s-sock, snc4-ddr-1s-dom]
+    suites:
+      - {suite: decode, shapes: [128x512]}
+  # 8B decode, the scaling arm: two memory domains of socket 0 (2 ranks x 14)
+  - engines: [tinyllama-snc4]
+    models: [llama-3.1-8b]
+    checkpoints: [q8]
+    placements: [snc4-hbm-1s-dom-d2]
+    suites:
+      - {suite: decode, shapes: [128x512]}

@@ -330,6 +330,32 @@ def test_build_script_refuses_a_tree_that_is_not_tinyllama(tmp_path: Path) -> No
 # --------------------------------------------------------------------------------------------------
 
 
+def _declares(build: Build, function: str) -> bool:
+    return f"{function}(" in (build.tree / "src" / "kernels" / "kernels.h").read_text()
+
+
+@pytest.mark.parametrize("checkpoint", ["fp32", "q8"])
+def test_the_decode_weights_are_the_ones_in_use_after_a_fallback(
+    tl_build: Build, tmp_path: Path, checkpoint: str
+) -> None:
+    """ADR-049: without AMX there is no packed copy, so the engine decodes from the rows. An engine
+    from before the setting, and an FP32 engine, report null."""
+    run = _driver(tl_build, tmp_path, checkpoint, env=_engine_env(LLAMA_Q8_DECODE="packed"))
+    assert run.code == 0, run.stderr
+    known = checkpoint == "q8" and _declares(tl_build, "k_q8_decode_name")
+    assert run.driver["resolved"]["q8_decode"] == ("rows" if known else None)
+    assert run.driver["resolved"]["llama_env"]["LLAMA_Q8_DECODE"] == "packed"
+
+
+def test_a_bf16_cache_is_never_reported_as_f32(tl_build: Build, tmp_path: Path) -> None:
+    run = _driver(tl_build, tmp_path, "q8", env=_engine_env(LLAMA_KV_DTYPE="bf16"))
+    if _declares(tl_build, "kernels_kv_dtype_name"):
+        assert run.code == 4 and "LLAMA_KV_DTYPE" in run.stderr  # it needs AMX and a placement
+    else:
+        assert run.code == 0, run.stderr
+        assert run.driver["resolved"]["kv_dtype"] is None  # ignored by the engine: not claimed
+
+
 @pytest.mark.parametrize("checkpoint", ["fp32", "q8"])
 def test_driver_output_validates_through_the_control_pipe(
     tl_build: Build, tmp_path: Path, checkpoint: str

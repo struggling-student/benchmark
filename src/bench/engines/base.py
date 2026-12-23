@@ -187,17 +187,36 @@ class Engine(ABC):
     # ---------------------------------------------------------------------------------------------
 
     @classmethod
-    def refusal(cls, config: EngineConfig, tier: str, checkpoint: str) -> tuple[str, str] | None:
-        """Why `config` cannot run a cell of this placement tier and checkpoint class, as
+    def refusal(
+        cls,
+        config: EngineConfig,
+        tier: str,
+        checkpoint: str,
+        *,
+        hybrid_policy: str | None = None,
+        tp_unit: str | None = None,
+    ) -> tuple[str, str] | None:
+        """Why `config` cannot run a cell of this placement (tier, `hybrid_policy` of ADR-050,
+        `tp_unit` of ADR-046) and checkpoint class, as
         `(skip code, message)`, e.g. `("placement:hybrid_unsupported", "...")`; `None` when it can.
         The planner turns a refusal into a skipped cell (`bench.estimate`), `refuse_cell` into an
         `EngineError` at command time. Default: every tier and class."""
-        del config, tier, checkpoint
+        del config, tier, checkpoint, hybrid_policy, tp_unit
         return None
 
     def refuse_cell(self, cell: CellPlan, placement: ResolvedPlacement) -> None:
         """Raise `EngineError` when `refusal` refuses this cell."""
-        refused = self.refusal(self.config, placement.tier, cell.cell.checkpoint)
+        refused = self.refusal(
+            self.config,
+            placement.tier,
+            cell.cell.checkpoint,
+            hybrid_policy=(
+                "interleave"
+                if placement.tier == "hybrid" and placement.policy == "interleave"
+                else None
+            ),
+            tp_unit=placement.tp_unit,
+        )
         if refused is not None:
             raise EngineError(f"{cell.run_id}: {refused[0]}: {refused[1]}")
 

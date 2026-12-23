@@ -212,6 +212,31 @@ def test_monitor_thread_round_trip_and_csv(tmp_path: Path) -> None:
     assert stamps == sorted(stamps)
 
 
+def test_the_tree_is_not_listed_during_a_request(tmp_path: Path) -> None:
+    """Listing walks every process of the node; ADR-048 keeps it out of the request."""
+    world = FakePsutil()
+    world.spawn(10, 100, "driver")
+    listings: list[int] = []
+    listed = world.procs[10].children
+    world.procs[10].children = lambda recursive=False: (listings.append(1), listed(recursive))[1]
+    monitor = ProcessMonitor(
+        interval_ms=5, psutil_module=world, clock_ns=Clock(), hwm_reader=lambda pid: None
+    )
+    monitor.start(_ctx(tmp_path))
+    monitor.on_process(10)
+    world.spawn(11, 500, "worker")
+    monitor.on_ready(0, None)  # lists: the worker is known from here on
+    monitor.on_go(0)
+    before, samples = len(listings), len(monitor._sampler.totals)
+    time.sleep(0.1)
+    assert len(listings) == before and len(monitor._sampler.totals) > samples + 2
+    assert monitor._sampler.totals[-1][1] == 600
+    monitor.on_done(1)
+    time.sleep(0.05)
+    assert len(listings) > before
+    monitor.stop()
+
+
 def test_monitor_without_on_process_reports_none(tmp_path: Path) -> None:
     monitor = ProcessMonitor()
     monitor.start(_ctx(tmp_path))

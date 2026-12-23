@@ -31,6 +31,7 @@ from typing import Any
 import yaml
 
 from bench.engines.vllm_patch import VARIANT_UNDETERMINED, detect_variant
+from bench.topology import format_cpulist
 from bench.trace import Problem, read_json, read_jsonl, validate_trace
 
 logger = logging.getLogger(__name__)
@@ -99,8 +100,16 @@ CLOCK_FILE = "clock.json"
 SUMMARY_FILE = "summary.json"
 PLACEMENT_FILE = "placement.json"
 DRIVER_FILE = "engine/driver.json"
+#: TinyLlama.c's own report (schema 2): its `ranks` records are read for a placement that names its
+#: rank unit (ADR-046), never otherwise.
+ENGINE_REPORT_FILE = "engine/placement_report.json"
 CV_METRICS = ("ttft_s", "decode_tps")
 AMX_PHASES = ("prefill", "decode")
+
+
+#: The least share of the engine's bytes that each tier must hold on an interleaved `hybrid`
+#: placement (ADR-050).
+MIN_INTERLEAVED_TIER_SHARE = 0.10
 
 
 class ChecksError(RuntimeError):
@@ -575,6 +584,65 @@ def _check_variant(
     return verdict.variant, detail
 
 
+def _hybrid_interleaved(ctx: _Ctx) -> bool:
+    """A `hybrid` placement whose pages the kernel interleaves (ADR-050), not an engine plan."""
+    policies = (
+        _get(ctx.run, "placement", "resolved", "policy"),
+        _get(ctx.inputs.placement, "requested", "policy"),
+        _get(ctx.inputs.placement, "requested", "resolved", "policy"),
+    )
+    return "interleave" in policies
+
+
+def _check_interleaved(
+    ctx: _Ctx, moments: Mapping[str, Mapping[str, Any]], threshold: float | None
+) -> dict[str, Any]:
+    """Both tiers were really used (ADR-050): in every moment the scored processes have at least
+    `MIN_INTERLEAVED_TIER_SHARE` of their bytes on HBM and on DDR, and at least `threshold` of them
+    on their rank's nodes. The floor is low on purpose: the split is 1:1 only while both tiers have
+    free pages. It catches an engine that ended on one tier."""
+    name = "placement_match"
+    shares: dict[str, dict[str, float]] = {}
+    for when, block in moments.items():
+        tiers = {"hbm": 0, "ddr": 0}
+        total = 0
+        for process in block.get("per_process") or ():
+            if not isinstance(process, Mapping) or process.get("scored") is False:
+                continue
+            total += sum((process.get("bytes_by_node") or {}).values())
+            for tier in tiers:
+                tiers[tier] += (process.get("bytes_by_tier") or {}).get(tier) or 0
+        on_nodes = block.get("share_on_requested_nodes")
+        if total and _is_number(on_nodes):
+            shares[when] = {
+                "hbm": tiers["hbm"] / total,
+                "ddr": tiers["ddr"] / total,
+                "requested_nodes": on_nodes,
+            }
+    if not shares:
+        return ctx.skip(
+            name,
+            "placement_report_unavailable",
+            "placement.json has no measured bytes by tier (no evidence)",
+        )
+    problems = [
+        f"{when}: only {share[tier]:.3f} of the bytes on {tier.upper()}"
+        for when, share in shares.items()
+        for tier in ("hbm", "ddr")
+        if share[tier] < MIN_INTERLEAVED_TIER_SHARE
+    ]
+    if threshold is not None:
+        problems += [
+            f"{when}: {share['requested_nodes']:.3f} of the bytes on the requested nodes, below "
+            f"{threshold}"
+            for when, share in shares.items()
+            if share["requested_nodes"] < threshold
+        ]
+    if problems:
+        return _check(FAIL, "interleave over HBM and DDR: " + "; ".join(problems), shares)
+    return _check(PASS, "bytes on both tiers and on the requested nodes", shares)
+
+
 def _check_placement(
     ctx: _Ctx, threshold: float | None
 ) -> tuple[dict[str, Any], str | None, dict[str, Any] | None]:
@@ -596,6 +664,8 @@ def _check_placement(
         or _get(placement, "requested", "tier")
         or _get(placement, "requested", "resolved", "tier")
     )
+    if tier == "hybrid" and _hybrid_interleaved(ctx):
+        return _check_interleaved(ctx, moments, threshold), None, None
     if tier == "hybrid":
         # No single requested tier: the per-tier bytes stay in placement.json; the guard is the
         # engine's own strict page verification (LLAMA_PLACEMENT_STRICT=1, a wrong page fails it).
@@ -667,12 +737,104 @@ def _thread_facts(ctx: _Ctx) -> dict[str, Any] | None:
     if not isinstance(started, int) or isinstance(started, bool) or started < 1:
         started = None
     count = len(ranks) if ranks else None
-    return {
+    facts: dict[str, Any] = {
         "requested_per_rank": requested,
         "started_per_rank": started,
         "ranks": count,
         "requested_total": requested * count if requested and count else None,
         "started_total": started * count if started and count else None,
+    }
+    unit = _requested_unit(ctx)
+    if unit is not None:  # ADR-046: only placements that name their rank unit
+        facts.update(_layout_facts(ctx, ranks or [], unit))
+    return facts
+
+
+def _requested_unit(ctx: _Ctx) -> str | None:
+    """The `tp_unit` the placement asked for (placement.json first, then run.yaml), or None."""
+    for resolved in (
+        _get(ctx.inputs.placement, "requested", "resolved"),
+        _get(ctx.run, "placement", "resolved"),
+    ):
+        if isinstance(resolved, Mapping) and isinstance(resolved.get("tp_unit"), str):
+            return resolved["tp_unit"]
+    return None
+
+
+def _int_list(value: Any) -> list[int] | None:
+    if not isinstance(value, list) or not all(
+        isinstance(v, int) and not isinstance(v, bool) for v in value
+    ):
+        return None
+    return value
+
+
+def _layout_facts(ctx: _Ctx, requested: Sequence[Mapping[str, Any]], unit: str) -> dict[str, Any]:
+    """The started rank layout against the requested one (ADR-046), from the engine's own report
+    (`engine/placement_report.json` `ranks`: `threads`, `cpus`, `domain`, `bound_nodes`) and
+    the driver's team count (`engine/driver.json` `resolved.teams`). Rank i of the report is
+    compared with requested rank i (both socket-major, domains in node order). Every mismatch
+    is one line of `layout_problems`; `thread_count` fails on any."""
+    problems: list[str] = []
+    report: Any = None
+    try:
+        report = read_json(ctx.run_dir / ENGINE_REPORT_FILE)
+    except FileNotFoundError:
+        problems.append(f"{ENGINE_REPORT_FILE} does not exist")
+    except (OSError, ValueError) as exc:
+        problems.append(f"{ENGINE_REPORT_FILE} is unreadable: {exc}")
+    started = report.get("ranks") if isinstance(report, Mapping) else None
+    if report is not None and not (
+        isinstance(started, list) and all(isinstance(r, Mapping) for r in started)
+    ):
+        problems.append(f"{ENGINE_REPORT_FILE} has no ranks records")
+        started = None
+    teams = _get(ctx.inputs.driver, "resolved", "teams")
+    team_count = len(teams) if isinstance(teams, list) else None
+    if started is not None and len(started) != len(requested):
+        problems.append(f"the engine started {len(started)} rank(s), {len(requested)} requested")
+    if team_count is not None and team_count != len(requested):
+        problems.append(
+            f"the driver reports {team_count} team(s), {len(requested)} ranks requested"
+        )
+    layout = []
+    for index, (want, got) in enumerate(zip(requested, started or [], strict=False)):
+        cpus, bound = _int_list(got.get("cpus")), _int_list(got.get("bound_nodes"))
+        want_cpus = set(want.get("cpus") or ())
+        want_nodes = set(want.get("mem_nodes") or ())
+        threads = got.get("threads")
+        layout.append(
+            {
+                "rank": index,
+                "domain": got.get("domain"),
+                "threads": threads,
+                "cpus": format_cpulist(cpus) if cpus is not None else None,
+                "bound_nodes": bound,
+            }
+        )
+        if threads != len(want_cpus):
+            problems.append(f"rank {index}: {threads} threads started, {len(want_cpus)} requested")
+        if cpus is None or set(cpus) != want_cpus:
+            problems.append(
+                f"rank {index}: CPUs {layout[-1]['cpus']} started, "
+                f"{format_cpulist(sorted(want_cpus))} requested"
+            )
+        if (got.get("domain") is None) != (unit == "socket"):
+            problems.append(
+                f"rank {index}: domain {got.get('domain')!r} for a {unit!r} rank "
+                "(a domain rank has a domain index, a socket rank none)"
+            )
+        if not bound or not set(bound) <= want_nodes:
+            problems.append(
+                f"rank {index}: bound nodes {bound} not a non-empty subset of the requested "
+                f"memory nodes {sorted(want_nodes)}"
+            )
+    return {
+        "tp_unit": unit,
+        "started_ranks": len(started) if started is not None else None,
+        "driver_teams": team_count,
+        "rank_layout": layout,
+        "layout_problems": problems,
     }
 
 
@@ -699,6 +861,20 @@ def _check_thread_count(ctx: _Ctx, facts: dict[str, Any] | None) -> dict[str, An
         return _check(
             FAIL,
             f"the engine started {started} threads per rank, the placement requested {requested}",
+            facts,
+        )
+    if "layout_problems" in facts:  # a placement with a rank unit (ADR-046)
+        if facts["layout_problems"]:
+            return _check(
+                FAIL,
+                "the started rank layout differs from the requested one: "
+                + "; ".join(facts["layout_problems"]),
+                facts,
+            )
+        return _check(
+            PASS,
+            f"{started} threads per rank and {facts['ranks']} {facts['tp_unit']} rank(s) with "
+            "the requested CPUs and bound nodes, as requested",
             facts,
         )
     return _check(PASS, f"{started} threads per rank, as requested", facts)

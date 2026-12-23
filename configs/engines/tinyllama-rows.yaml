@@ -13,18 +13,12 @@ family: tinyllama
 variant: hybrid-rows
 patched: false
 patches: []
-pin:
-  repo: https://github.com/LucianCrainic/TinyLlama.c
-  ref: develop
-  commit: b227bf5c34aeb40514474bfcffa5f6aa048b1913
-  image: null
-  image_digest: null
-  source: "ADR-002; bumped 2026-12-02 to develop HEAD for the exploratory campaign"
+pin: {same_as: tinyllama}                   # one TinyLlama.c commit for every tinyllama* config (ADR-047)
 driver:
   source: drivers/tinyllama_driver.c         # WP-3.1; FP32 vs Q8 is chosen at link time (ADR-006)
   programs: {fp32: tinyllama_driver_fp32, q8: tinyllama_driver_q8}
 settings:
-  kv_dtype: {fp32: f32, q8: f32}             # the engine has only an F32 KV cache (ADR-009)
+  kv_dtype: {fp32: f32, q8: f32}             # q8: f32 or bf16 (LLAMA_KV_DTYPE, Q8 cells only); ADR-009, ADR-049
   prefill_batch: null                        # LLAMA_PREFILL_BATCH; null = engine default, recorded
   thread_policy: all-cores
   kernels: auto                              # LLAMA_KERNELS

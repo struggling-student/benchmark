@@ -145,7 +145,7 @@ The harness redirects the driver's stdout and stderr to `engine/stdout.log` and 
 | `driver` | object | `name`, `version` (string), `source` (path in this repository), `contract` (the version of this contract the driver implements, `"1.2"`) |
 | `engine` | object or null | what the engine reports about itself: version or commit, build info, ISA flags; `null` + a note if nothing |
 | `argv` | list of strings | the full command line as received, `argv[0]` (the program) included |
-| `resolved` | object | every setting with the value actually used, including defaults the engine chose: `threads`, `prefill_batch`, `context_cap`, `kv_dtype`, and engine-specific ones (`flash_attention`, `prefill_ubatch`, `load_mode`, `max_num_batched_tokens`, `tensor_parallel_size`, …) |
+| `resolved` | object | every setting with the value actually used, including defaults the engine chose: `threads`, `prefill_batch`, `context_cap`, `kv_dtype`, and engine-specific ones (`flash_attention`, `prefill_ubatch`, `load_mode`, `max_num_batched_tokens`, `tensor_parallel_size`, TinyLlama.c `q8_decode`: `rows`, `packed` or `null`, …) |
 | `notes` | list of strings | anything the reader must know (for example "flash attention auto resolved to on") |
 
 ## 5. Exit codes

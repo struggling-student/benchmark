@@ -296,6 +296,9 @@ AMX use is proved, not assumed (brief §2.3, ADR-012).
 - `roofline_gbps` applies only in Flat mode (`requires: hbm_mode: flat`). In Cache mode there is no HBM tier, and its
   ceilings (517 GB/s read at 16 GiB, 175 GB/s Triad at 96 GiB in hw-bench) depend on the working set, so the roofline stays
   `null` there with `calibration_missing`. A node of another CPU type gets neither factor.
+- `roofline_gbps` also requires Quadrant clustering (`requires: snc_per_socket: 1`, ADR-046): the ceilings were measured
+  with one CPU node per socket, and no SNC4 ceiling is measured yet, so an SNC4 run has `roofline_fraction: null` with
+  `calibration_missing` (its `ref_ghz` stays).
 - **How to read `roofline_fraction`** (memory bandwidth utilization, MBU). It is a fraction of the *full-socket* ceiling, so a
   run on fewer cores is below 1 by construction (HBM reads 387 GB/s at 28 cores against 542 at 56, `flat-bandwidth2`).
   Decode of a dense model reads every weight once per token, so a value near 1 means the engine streams at the hardware

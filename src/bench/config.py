@@ -39,7 +39,10 @@ ARTIFACT_FAMILIES = ("llamacpp", "vllm", "tinyllama")
 # `fake` is the test engine of `bench.engines.fake`: it has no model artifact and no upstream.
 ENGINE_FAMILIES = (*ARTIFACT_FAMILIES, "fake")
 SHAPE_TAGS = ("prefill-heavy", "decode-heavy", "balanced", "depth", "long-prompt")
-TIERS = ("hbm", "ddr", "hybrid")  # hybrid: HBM + DDR at once, TinyLlama.c only
+TIERS = ("hbm", "ddr", "hybrid")  # hybrid: HBM + DDR at once
+THP_MODES = ("never",)  # ADR-048
+HYBRID_POLICIES = ("interleave",)  # ADR-050; unset = the engine plans both tiers
+TP_UNITS = ("socket", "domain")  # ADR-046: what one engine rank is, when a placement says so
 CAMPAIGN_TIERS = ("pilot", "core", "full")
 PERF_GROUPS = ("mem", "compute", "none")
 KV_DTYPES = ("f32", "f16", "bf16")
@@ -456,6 +459,20 @@ class PlacementConfig:
     source_path: Path
     #: Physical cores kept per socket (the first N in ascending CPU id); `None` = all of them.
     cores_per_socket: int | None = None
+    #: ADR-046: the rank unit (`socket` or `domain`) and, for `domain`, the memory domains used per
+    #: socket; `None` = not set, the placement resolves as before.
+    tp_unit: str | None = None
+    domains_per_socket: int | None = None
+    #: ADR-046: the CPU node count per socket the node must have (Quadrant: one, SNC4: four);
+    #: `None` = any.
+    snc_per_socket: int | None = None
+    #: ADR-048: cores of every CPU node (a socket on Quadrant, a memory domain on SNC4) left free.
+    reserve_cores_per_domain: int = 0
+    #: ADR-048: `never` = transparent huge pages disabled for the engine; `None` = as the node.
+    thp: str | None = None
+    #: ADR-050, `tier: hybrid` only: `interleave` = pages round-robin over HBM and DDR (llama.cpp,
+    #: vLLM); `None` = the engine plans both tiers (TinyLlama.c).
+    hybrid_policy: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -664,14 +681,14 @@ def _kv_policy(family: str) -> Check[dict[str, str]]:
     def check(value: Any, source: str, path: str) -> dict[str, str]:
         fields = _Fields(value, path, source, CHECKPOINT_CLASSES)
         policy = {name: fields.req(name, _enum(KV_DTYPES)) for name in CHECKPOINT_CLASSES}
-        # ADR-009: FP32 cells use F32 KV in every engine; TinyLlama.c has only an F32 KV cache.
+        # ADR-009: FP32 cells use F32 KV in every engine; TinyLlama.c has F32 and BF16 (ADR-049).
         if policy["fp32"] != "f32":
             raise ConfigError(
                 source, _join(path, "fp32"), "must be f32 (ADR-009: matched F32 KV in FP32 cells)"
             )
-        if family == "tinyllama" and policy["q8"] != "f32":
+        if family == "tinyllama" and policy["q8"] not in ("f32", "bf16"):
             raise ConfigError(
-                source, _join(path, "q8"), "must be f32 (TinyLlama.c has only an F32 KV cache)"
+                source, _join(path, "q8"), "must be f32 or bf16 (TinyLlama.c's KV caches, ADR-049)"
             )
         return policy
 
@@ -723,6 +740,12 @@ _FAMILY_SETTINGS: dict[str, dict[str, tuple[bool, Check[Any]]]] = {
     "tinyllama": {
         "kernels": (True, _enum(("auto", "scalar", "avx512", "amx"))),
         "placement_strict": (True, _bool),
+        # ADR-046: the pin knows LLAMA_TP_UNIT and LLAMA_DOMAINS_PER_SOCKET; absent = it does not
+        "tp_unit_knobs": (False, _bool),
+        # ADR-049, Q8 cells only; absent or null = the engine's default, nothing set or checked
+        "q8_decode": (False, _nullable(_enum(("rows", "packed")))),
+        "hybrid_packed": (False, _nullable(_enum(("hbm", "ddr")))),
+        "hybrid_weights_hbm_layers": (False, _nullable(_int(0))),
     },
     "fake": {},
 }
@@ -757,19 +780,26 @@ def _settings(
     return result
 
 
-def _parse_engine(fields: _Fields, stem: str) -> EngineConfig:
-    key = _header(fields, "engine", stem)
-    warnings: list[str] = []
-    family = fields.req("family", _enum(ENGINE_FAMILIES))
-    variant = fields.req("variant", _key)
-    patched = fields.req("patched", _bool)
-    patches = fields.req("patches", _list(_str, unique=True))
-    if patched != bool(patches):
-        raise fields.error("patches", "must be non-empty exactly when patched is true")
-    # ADR-007: a patched variant is never `stock`. An unpatched one is `stock` or a labelled tuned
-    # variant (a different setting of the same engine, brief §12 rule 3: e.g. `hybrid-rows`).
-    if patched and variant == "stock":
-        raise fields.error("variant", "must not be `stock` when patched is true (ADR-007)")
+def _parse_pin(fields: _Fields, family: str) -> Pin:
+    """The `pin` block: its own fields, or `{same_as: <engine key>}`, which takes the pin of that
+    config (same directory, same family), so engines built from one upstream commit name it once.
+    `run.yaml` records the resolved pin either way. A chain of references is refused."""
+    raw = fields.data.get("pin")
+    if isinstance(raw, Mapping) and "same_as" in raw:
+        ref = fields.child("pin", ("same_as",))
+        assert ref is not None
+        key = ref.req("same_as", _key)
+        path = Path(fields.source).with_name(f"{key}.yaml")
+        try:
+            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError) as exc:
+            raise ref.error("same_as", f"cannot read engine config {key!r}: {exc}") from exc
+        other = data.get("pin") if isinstance(data, Mapping) else None
+        if not isinstance(other, Mapping) or "same_as" in other:
+            raise ref.error("same_as", f"engine config {key!r} has no pin of its own")
+        if data.get("family") != family:
+            raise ref.error("same_as", f"engine config {key!r} is not of family {family!r}")
+        return _parse_pin(_Fields({"pin": other}, "", str(path), ("pin",)), family)
     pin_fields = fields.child("pin", ("repo", "ref", "commit", "image", "image_digest", "source"))
     assert pin_fields is not None
     pin = Pin(
@@ -788,6 +818,23 @@ def _parse_engine(fields: _Fields, stem: str) -> EngineConfig:
         raise pin_fields.error("commit", "commit or image_digest must be set (ADR-002)")
     if (pin.image is None) != (pin.image_digest is None):
         raise pin_fields.error("image_digest", "image and image_digest are set together")
+    return pin
+
+
+def _parse_engine(fields: _Fields, stem: str) -> EngineConfig:
+    key = _header(fields, "engine", stem)
+    warnings: list[str] = []
+    family = fields.req("family", _enum(ENGINE_FAMILIES))
+    variant = fields.req("variant", _key)
+    patched = fields.req("patched", _bool)
+    patches = fields.req("patches", _list(_str, unique=True))
+    if patched != bool(patches):
+        raise fields.error("patches", "must be non-empty exactly when patched is true")
+    # ADR-007: a patched variant is never `stock`. An unpatched one is `stock` or a labelled tuned
+    # variant (a different setting of the same engine, brief §12 rule 3: e.g. `hybrid-rows`).
+    if patched and variant == "stock":
+        raise fields.error("variant", "must not be `stock` when patched is true (ADR-007)")
+    pin = _parse_pin(fields, family)
     drv = fields.child("driver", ("source", "programs"))
     assert drv is not None
     prog = drv.child("programs", CHECKPOINT_CLASSES)
@@ -913,14 +960,40 @@ def _parse_placement(fields: _Fields, stem: str) -> PlacementConfig:
     if sockets == 1 and socket is None:
         socket = 0
     cores = fields.opt("cores_per_socket", _int(1), None)
+    tp_unit = fields.opt("tp_unit", _enum(TP_UNITS), None)
+    domains = fields.opt("domains_per_socket", _int(1), None)
+    snc = fields.opt("snc_per_socket", _int(1), None)
+    if tp_unit == "domain" and domains is None:
+        raise fields.error("domains_per_socket", "required with tp_unit: domain (ADR-046)")
+    if domains is not None and tp_unit != "domain":
+        raise fields.error("domains_per_socket", "only valid with tp_unit: domain (ADR-046)")
+    if tp_unit is not None and cores is not None:
+        raise fields.error("cores_per_socket", "not valid together with tp_unit (ADR-046)")
+    reserve = fields.opt("reserve_cores_per_domain", _int(1), 0)
+    if reserve and cores is not None:
+        raise fields.error("reserve_cores_per_domain", "not valid with cores_per_socket (ADR-048)")
+    if domains is not None and snc is not None and domains > snc:
+        raise fields.error(
+            "domains_per_socket", f"{domains} domains per socket on a node with {snc} (ADR-046)"
+        )
+    tier = fields.req("tier", _enum(TIERS))
+    hybrid_policy = fields.opt("hybrid_policy", _enum(HYBRID_POLICIES), None)
+    if hybrid_policy is not None and tier != "hybrid":
+        raise fields.error("hybrid_policy", "only valid with tier: hybrid (ADR-050)")
     return PlacementConfig(
         key=key,
-        tier=fields.req("tier", _enum(TIERS)),
+        tier=tier,
         sockets=sockets,
         socket=socket,
         notes=_notes(fields),
         source_path=Path(fields.source),
         cores_per_socket=cores,
+        tp_unit=tp_unit,
+        domains_per_socket=domains,
+        snc_per_socket=snc,
+        reserve_cores_per_domain=reserve,
+        thp=fields.opt("thp", _enum(THP_MODES), None),
+        hybrid_policy=hybrid_policy,
     )
 
 
@@ -1009,7 +1082,22 @@ _KIND_FIELDS: dict[str, tuple[tuple[str, ...], Callable[[_Fields, str], Any]]] =
         _parse_engine,
     ),
     "workload": (_HEADER + ("description", "manifest", "shapes"), _parse_workload),
-    "placement": (_HEADER + ("tier", "sockets", "socket", "cores_per_socket"), _parse_placement),
+    "placement": (
+        _HEADER
+        + (
+            "tier",
+            "sockets",
+            "socket",
+            "cores_per_socket",
+            "reserve_cores_per_domain",
+            "thp",
+            "tp_unit",
+            "domains_per_socket",
+            "snc_per_socket",
+            "hybrid_policy",
+        ),
+        _parse_placement,
+    ),
     "campaign": (_HEADER + ("tier", "matrix", "protocol"), _parse_campaign),
 }
 

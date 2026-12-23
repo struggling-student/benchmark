@@ -46,6 +46,8 @@ def test_shipped_keys_are_the_brief_tree() -> None:
         "llamacpp",
         "tinyllama",
         "tinyllama-rows",
+        "tinyllama-snc4",
+        "tinyllama-snc4-rows",
         "vllm",
         "vllm-hbm",
     ]
@@ -67,15 +69,57 @@ def test_shipped_keys_are_the_brief_tree() -> None:
         "hbm-1s-c14",
         "hbm-1s-c28",
         "hbm-1s-c42",
+        "hbm-1s-c55",
+        "hbm-1s-nothp",
+        "hbm-1s-r1d",
+        "hbm-1s-r1d-nothp",
         "hbm-2s",
         "hbm-2s-c28",
         "hbm-2s-c42",
         "hbm-2s-c55",
+        "hbm-2s-nothp",
+        "hbm-2s-r1d",
+        "hbm-2s-r1d-nothp",
         "hybrid-1s",
         "hybrid-2s",
         "hybrid-2s-c28",
+        "mixed-1s",
+        "mixed-1s-r1d",
+        "mixed-2s",
+        "mixed-2s-r1d",
+        "snc4-ddr-1s-dom",
+        "snc4-ddr-1s-sock",
+        "snc4-ddr-2s-dom",
+        "snc4-ddr-2s-sock",
+        "snc4-hbm-1s-dom",
+        "snc4-hbm-1s-dom-d2",
+        "snc4-hbm-1s-dom-nothp",
+        "snc4-hbm-1s-dom-r1d",
+        "snc4-hbm-1s-dom-r1d-nothp",
+        "snc4-hbm-1s-sock",
+        "snc4-hbm-1s-sock-r1d",
+        "snc4-hbm-2s-dom",
+        "snc4-hbm-2s-dom-nothp",
+        "snc4-hbm-2s-dom-r1d",
+        "snc4-hbm-2s-dom-r1d-nothp",
+        "snc4-hbm-2s-sock",
+        "snc4-hbm-2s-sock-r1d",
+        "snc4-hybrid-1s-dom",
+        "snc4-hybrid-1s-sock",
+        "snc4-hybrid-2s-dom",
+        "snc4-hybrid-2s-sock",
+        "snc4-mixed-1s-dom",
+        "snc4-mixed-1s-dom-r1d",
+        "snc4-mixed-1s-sock",
+        "snc4-mixed-1s-sock-r1d",
+        "snc4-mixed-2s-dom",
+        "snc4-mixed-2s-dom-r1d",
+        "snc4-mixed-2s-sock",
+        "snc4-mixed-2s-sock-r1d",
     ]
     assert c.config_keys("campaign") == [
+        "2026-12-snc4-quadrant",
+        "2026-12-snc4-quadrant-r5",
         "core",
         "explore-fp32",
         "explore-q8",
@@ -281,7 +325,8 @@ def test_engine_rules(tmp_path: Path) -> None:
     assert (stock.variant, stock.patched) == ("stock", False)
     assert stock.kv_dtype("fp32") == "f32" and stock.kv_dtype("q8") == "bf16"
     assert c.load_engine("llamacpp").kv_dtype("q8") == "f16"
-    assert c.load_engine("tinyllama").kv_dtype("q8") == "f32"
+    assert c.load_engine("tinyllama").kv_dtype("fp32") == "f32"
+    assert c.load_engine("tinyllama").kv_dtype("q8") in ("f32", "bf16")  # ADR-049
     assert c.load_engine("llamacpp").settings["flash_attention"] == "on"
 
     root = _copy_configs(tmp_path)
@@ -309,6 +354,27 @@ def test_engine_rules(tmp_path: Path) -> None:
         c.config_path("engine", key, root).write_text(original, encoding="utf-8")
 
 
+def test_every_tinyllama_config_takes_the_one_pin(tmp_path: Path) -> None:
+    """ADR-047: the commit is written once, in tinyllama.yaml; changing it there moves all four."""
+    root = _copy_configs(tmp_path)
+    keys = [k for k in c.config_keys("engine", root) if k.startswith("tinyllama")]
+    assert len(keys) == 4
+    new = "0123456789abcdef0123456789abcdef01234567"
+    _edit(c.config_path("engine", "tinyllama", root), lambda d: d["pin"].update(commit=new))
+    assert {c.load_engine(k, root).pin.commit for k in keys} == {new}
+    assert c.load_engine("tinyllama-rows", root).describe()["pin"]["commit"] == new
+
+
+def test_pin_same_as_is_refused_when_it_does_not_name_a_pin(tmp_path: Path) -> None:
+    root = _copy_configs(tmp_path)
+    rows = c.config_path("engine", "tinyllama-rows", root)
+    for target in ("tinyllama-snc4", "llamacpp", "nothing"):  # a chain, another family, no file
+        _edit(rows, lambda d, t=target: d.update(pin={"same_as": t}))
+        with pytest.raises(c.ConfigError) as info:
+            c.load_engine("tinyllama-rows", root)
+        assert info.value.path == "pin.same_as", str(info.value)
+
+
 def test_unknown_engine_setting_is_kept_and_warned(tmp_path: Path) -> None:
     root = _copy_configs(tmp_path)
     _edit(
@@ -323,7 +389,13 @@ def test_unknown_engine_setting_is_kept_and_warned(tmp_path: Path) -> None:
 def test_placements_have_no_node_ids() -> None:
     for key in c.config_keys("placement"):
         placement = c.load_placement(key)
-        tier, sockets = key.split("-")[:2]  # `<tier>-<n>s[-cN]`
+        # `<tier>-<n>s[-cN]`, or `snc4-<tier>-<n>s-<arm>[-dN]` (ADR-046)
+        tier, sockets = key.removeprefix("snc4-").split("-")[:2]
+        if tier == "mixed":  # HBM and DDR by page interleave (ADR-050)
+            assert placement.hybrid_policy == "interleave"
+            tier = "hybrid"
+        else:
+            assert placement.hybrid_policy is None
         assert (placement.tier, f"{placement.sockets}s") == (tier, sockets)
         assert placement.socket == (0 if placement.sockets == 1 else None)
     text = "".join(p.read_text() for p in (ROOT / "configs/placements").glob("*.yaml"))

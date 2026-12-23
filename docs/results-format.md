@@ -80,6 +80,7 @@ Local and test runs use the same layout under `results/_local/` (git-ignored).
 Files and directories the store writes that the tree above does not show (added 2026-12-01; pending Lucian's review, Q-10):
 
 - `<run id>/process.csv.gz`: RSS samples of the engine process tree (§7.10).
+- `<run id>/sched.csv.gz`: what every thread ran and waited during each request (§7.11).
 - `<run id>/perf/windows.json`: per-window values derived from the perf series (§7.6).
 - `<run id>/perf/<group>-<request_index>.raw.txt.gz` and `<run id>/perf/<group>-load.raw.txt.gz`: raw perf output
   per request, and of the session that covers the load window (for example `perf/mem-load.raw.txt.gz`) (§7.6).
@@ -116,6 +117,7 @@ writes; the list is not claimed to be complete.
 | Code | Where | Meaning |
 | --- | --- | --- |
 | `process_unavailable` | `process.csv.gz`, `summary.process_tree`, `peak_rss_bytes` | the process tree could not be listed or read (no `psutil`, access denied, the driver pid was never reported); RSS values are missing or partial |
+| `sched_unavailable` | `sched.csv.gz`, `summary.sched` | no `/proc/<pid>/schedstat` (not Linux) |
 | `process_vanished` | placement | a process exited before its `numa_maps` could be read |
 | `numa_maps_unavailable`, `numa_maps_permission_denied`, `numa_maps_partial` | placement | `/proc/<pid>/numa_maps` missing (not Linux), not readable, or readable for only some processes |
 | `numastat_unavailable`, `numastat_partial` | placement | `numastat -p` gave no table, or a table for only some processes |
@@ -219,6 +221,7 @@ is a `PlacementError.reason` of `src/bench/placement.py`: `no_sockets`, `invalid
 `invalid_ranks`, `invalid_reserve`, `reserve_exhausts_cores`, `cpus_not_allowed`, `mems_not_allowed`,
 `multi_rank_numactl`, `engine_memory_policy`. An engine adapter that cannot run a tier or checkpoint class refuses the cell
 in the planner (`Engine.refusal`): `placement:hybrid_unsupported` (llama.cpp, vLLM on a `hybrid-*` placement),
+`engine:rows_ignored_by_packed_decode` and `engine:rows_refuses_weight_layers` (ADR-049),
 `placement:rows_needs_hybrid` and `engine:rows_needs_q8` (the `tinyllama-rows` variant off a hybrid placement or in an
 FP32 cell), `engine:placement_not_strict` (TinyLlama.c `hbm`/`hybrid` without `placement_strict`). The full text of a
 skip is only printed by `bench campaign`; no column holds it.
@@ -394,6 +397,11 @@ Keys of `run.yaml` that the tables above do not list (added 2026-12-01; pending 
 - `workload.manifest.synthetic` (bool).
 - `placement.resolved` also has `treatment` (the placement key) and `notes` (list[string]); each `ranks[]` entry also
   has `socket` (int).
+- `placement.resolved` of a placement with `thp: never` (ADR-048, added 2026-12-22) also has `thp`.
+- `placement.resolved` of a placement with a rank unit (ADR-046, added 2026-12-09) also has `tp_unit` (`socket` or
+  `domain`) and `domains_per_socket` (int?; `null` for `socket`), with one `ranks[]` entry per rank (per memory domain
+  for `domain`); the keys are absent for every other placement. The same holds for `placement.json`
+  `requested.resolved`.
 - TinyLlama.c 2-socket cells have one `ranks[]` entry per socket since R-1 (2026-12-01): the driver's `--threads`
   is one socket's CPU count (the team size per socket), while the process still runs on both sockets' CPUs. Runs
   before R-1 had one combined rank and twice the thread count; they are not comparable (review F1).
@@ -509,9 +517,10 @@ Keys of `summary.json` that the table above does not list (added 2026-12-01; pen
 | `variant_detected` | string? | vLLM only: the variant the placement evidence shows (`stock`, `hbm-patched` or `undetermined`); `null` when not decided |
 | `variant_check` | object? | detail of that decision: `variant`, `reasons` (list[string]), `min_share` (float?), `ranks` (list of objects, one per rank), `moment` (which placement snapshot was used), `labelled` (the variant the run was labelled with); `null` when not decided |
 | `driver_signal` | string? | present with `driver_exit_code: null` when a signal ended the driver |
-| `process_tree` | object | `interval_ms` (int), `samples` (int), `processes` (list of `{pid, name, peak_rss_bytes, first_seen_ns, last_seen_ns}`), `peak_rss_sum_of_process_peaks_bytes` (int: the upper bound that sums the per-process peaks; `peak_rss_bytes` is the peak of the summed samples). Source: the process monitor, which also writes `process.csv.gz` (§7.10). Absent or partial with a `process_unavailable` warning |
+| `process_tree` | object | `interval_ms` (int), `samples` (int), `huge_pages` (list? of `{pid, name, thp_enabled, rss_bytes, anonymous_bytes, anon_huge_bytes}`, read once at the first `ready`; added 2026-12-22, ADR-048), `processes` (list of `{pid, name, peak_rss_bytes, first_seen_ns, last_seen_ns}`), `peak_rss_sum_of_process_peaks_bytes` (int: the upper bound that sums the per-process peaks; `peak_rss_bytes` is the peak of the summed samples). Source: the process monitor, which also writes `process.csv.gz` (§7.10). Absent or partial with a `process_unavailable` warning |
+| `sched` | object | added 2026-12-22 (ADR-048): `harness_cpus` (list[int]) and `harness_cpus_source` (`reserved`, `unused_socket`, `shared`: where the harness's own threads and children ran; empty for `shared`, not pinned); `requests` (list? of per-request objects: `request_index`, `pinned_threads`, `pinned_wait_ms`, `pinned_wait_max_ms`, `pinned_involuntary`, `floating_engine_ms`, `harness_ms`, `other_ms`, `on_engine_cpus_ms`; meaning in `bench.monitor.sched`; `null` without `/proc/<pid>/schedstat`) |
 | `monitors` | list[object] | one per monitor of the run: `name`, `output_dir` (string?, relative to the run directory), `files` (list[string], relative), `errors` (list[string]); `[]` when no monitor ran |
-| `threads` | object? | TinyLlama.c runs only (`null` for other engines; added 2026-12-03; pending Lucian's review, Q-10): `requested_per_rank` (int?: the CPUs of one rank in the placement, that is `--threads`), `started_per_rank` (int?: the team size the engine started, `engine/driver.json` `resolved.threads`; `null` when the file lacks it or the teams differ in size), `ranks` (int?), `requested_total` and `started_total` (int?: per rank times `ranks`) |
+| `threads` | object? | TinyLlama.c runs only (`null` for other engines; added 2026-12-03; pending Lucian's review, Q-10): `requested_per_rank` (int?: the CPUs of one rank in the placement, that is `--threads`), `started_per_rank` (int?: the team size the engine started, `engine/driver.json` `resolved.threads`; `null` when the file lacks it or the teams differ in size), `ranks` (int?), `requested_total` and `started_total` (int?: per rank times `ranks`); for a placement with a rank unit (ADR-046, added 2026-12-09) also `tp_unit` (string), `started_ranks` (int?: records in `engine/placement_report.json` `ranks`), `driver_teams` (int?: `engine/driver.json` `resolved.teams`), `rank_layout` (list of `{rank, domain, threads, cpus, bound_nodes}` as the engine reported them) and `layout_problems` (list[string]: every difference from the requested ranks; empty when none) |
 | `perf.reason` | string? | why perf is unavailable (`null` when available) |
 | `perf.command_prefix` | list[string]? | the prefix put before `perf` (for example `sudo`), `null` when unavailable |
 | `perf.events` | object | group → event name → the probe's description of the event (as resolved on this node; `{}` when unavailable) |
@@ -643,8 +652,27 @@ process monitor. Gzip CSV with a header row. Summary values are in `summary.json
 | `pid` | int | process id |
 | `rss_bytes` | int | resident set size of that process at `t_ns` |
 
+Since 2026-12-22 (ADR-048) the process tree is listed at every `ready` and between requests only; the samples inside a
+request read the processes already known. Earlier runs listed it at every sample, which took 15 to 20 ms of a core each
+time and stalled the token in flight when every core had an engine thread.
+
 The file is written even when it holds only a few rows; an unreadable process is missing from the rows and has a
 `process_unavailable` warning.
+
+### 7.11 `sched.csv.gz` (added 2026-12-22, ADR-048)
+
+One row per thread that ran or waited between the start and the end of a request (never during it: two snapshots of
+`/proc`). Gzip CSV with a header row; written by the `sched` monitor.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `request_index` | int | the request (warm-ups included) |
+| `role` | string | `engine` (the driver's process tree), `harness` (the `bench` process and its other descendants) or `other` (any other process, main thread only) |
+| `pid`, `tid`, `comm` | int, int, string | the thread |
+| `cpu` | int | the CPU it last ran on |
+| `pinned` | 0 or 1 | its allowed set is exactly one CPU |
+| `run_ns`, `wait_ns` | int | time on a CPU, and time runnable but waiting for one, during the request |
+| `voluntary`, `involuntary` | int | context switches during the request |
 
 ## 8. Metrics (definitions; computed in Phase 5)
 
@@ -724,7 +752,7 @@ A `fail` makes the run `invalid` with a Reason; `warn` adds a warning only.
 | `manifest_hash` | `manifest_sha256` differs from `workload.manifest.prompt_sha256` | brief §4.6 |
 | `request_count` | not exactly W warm-ups and R measured requests | brief §4.2 |
 | `placement_match` | the measured share on the requested tier is below the documented threshold (set in WP-5.2) | brief §4.6 |
-| `thread_count` | TinyLlama.c only: the team size the engine started differs from the requested one, or either cannot be determined (`skipped`, `not_applicable`, for other engines); added 2026-12-03, pending Lucian's review, Q-10 | `summary.json` `threads` |
+| `thread_count` | TinyLlama.c only: the team size the engine started differs from the requested one, or either cannot be determined (`skipped`, `not_applicable`, for other engines); added 2026-12-03, pending Lucian's review, Q-10; for a placement with a rank unit (ADR-046) also when the started rank count, a rank's threads, CPUs or domain, or its bound nodes (non-empty, within the requested memory nodes) differ from the request, or the engine report is missing | `summary.json` `threads` |
 | `amx_prefill` | `amx_expected.prefill` is true and `amx_busy_cycles` in prefill is 0 (skipped, with a warning, when perf is unavailable) | ADR-012 |
 | `amx_unexpected` | never fails: `warn` when AMX busy > 0 where not expected | ADR-012 |
 | `no_multiplexing` | any perf event has `running_pct < 100` | brief §4.5 |

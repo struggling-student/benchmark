@@ -168,7 +168,7 @@ def test_summary_has_null_monitored_fields_and_computed_metrics(tmp_path: Path) 
     missing = {
         name for w in summary["warnings"] if w["code"] == "monitor_missing" for name in w["fields"]
     }
-    assert missing == {"perf", "power", "peak_rss_bytes", "rss_by_node_bytes"}
+    assert missing == {"perf", "power", "peak_rss_bytes", "rss_by_node_bytes", "sched"}
     assert summary["checks"]["driver_exit"]["result"] == "pass"
     assert summary["checks"]["trace_valid"]["result"] == "pass"
     assert summary["checks"]["amx_prefill"]["result"] == "pass"  # fp32: AMX not expected

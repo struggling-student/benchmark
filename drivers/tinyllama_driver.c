@@ -64,6 +64,25 @@ static const char *program_name(void) {
   return engine_q8 ? "tinyllama_driver_q8" : "tinyllama_driver_fp32";
 }
 
+/* The K/V cache type the engine runs, in this contract's names; NULL when it was asked for one and cannot say. */
+static const char *kv_dtype_used(void) {
+#ifdef BENCH_HAS_KERNELS_KV_DTYPE_NAME
+  const char *name = kernels_kv_dtype_name();
+  return name && !strcmp(name, "fp32") ? "f32" : name;
+#else /* a tree from before LLAMA_KV_DTYPE has only the FP32 cache */
+  return getenv("LLAMA_KV_DTYPE") ? NULL : "f32";
+#endif
+}
+
+/* The weights W8A8 decode reads, after any fallback at load ("rows" or "packed"); NULL when the engine cannot say. */
+static const char *q8_decode_used(void) {
+#ifdef BENCH_HAS_K_Q8_DECODE_NAME
+  return engine_q8 ? k_q8_decode_name() : NULL;
+#else
+  return NULL;
+#endif
+}
+
 /* Sets `name` from a driver option, refusing an environment value that says otherwise. */
 static int set_knob(Tl *tl, const char *name, const char *option, long value, char *error, size_t size) {
   const char *current = getenv(name);
@@ -145,7 +164,7 @@ static int tl_load(void *context, const BenchOptions *o, BenchModelInfo *info, c
   info->vocab_size = model.config.vocab_size;
   info->max_batch = engine_max_batch(&model);
   info->context = model.config.seq_len;
-  info->kv_dtype = "f32"; /* the engine has only an FP32 KV cache (ADR-009) */
+  info->kv_dtype = kv_dtype_used();
   info->threads = -1;
   for (int t = 0; t < pool_summary_count(); t++) {
     int threads = pool_summary(t)->threads;
@@ -296,6 +315,8 @@ static void tl_describe_resolved(void *context, BenchJson *json) {
   bench_json_string(json, kernels_name());
   bench_json_key(json, "attention");
   bench_json_string(json, kernels_name() ? kernels_attention_name() : NULL);
+  bench_json_key(json, "q8_decode");
+  bench_json_string(json, tl->loaded ? q8_decode_used() : NULL);
   bench_json_key(json, "prefill_gemm");
   if (tl->loaded)
     bench_json_bool(json, model.prefill_gemm);

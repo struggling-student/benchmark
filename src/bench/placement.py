@@ -19,6 +19,25 @@ A treatment is ``tier`` in ``{"hbm", "ddr", "hybrid"}`` and ``sockets`` in ``{1,
 - ``policy`` = ``membind`` when a rank has one memory node, ``interleave`` when it has several
   (SNC4, unions); ``engine`` for ``hybrid``.
 
+ADR-046 adds two optional requests, made only by the placements that name them:
+
+- ``tp_unit="domain"`` with ``domains_per_socket=D``: D ranks per socket, one per memory domain
+  (the first D CPU nodes of the socket in node order). A domain rank has the physical cores of its
+  CPU node, that node as its DDR and the one HBM node paired with it by NUMA distance; a missing,
+  shared or tied pairing is refused (``hbm_pairing_ambiguous``), never guessed.
+  ``tp_unit="socket"`` keeps the socket ranks above. Both are recorded in the resolved placement.
+- ``reserve_cores_per_domain=N`` (ADR-048) leaves the N highest-numbered cores of every CPU node
+  of a used socket free, so the ranks stay equal whatever their unit: on SNC4 a domain rank of 14
+  cores becomes 13 and a socket rank 52; on Quadrant (one CPU node per socket) it is the same as
+  ``reserve_cores_per_socket=N``.
+- ``thp="never"`` (ADR-048) is recorded for the launcher; it changes no CPU and no memory node.
+- ``snc_per_socket=N``: the node must have N CPU nodes per socket (``clustering_mismatch``
+  otherwise), so an SNC4 placement never resolves on a Quadrant node, or the reverse.
+
+ADR-050: ``hybrid_policy="interleave"`` (``hybrid`` only) is the engine-independent way to use both
+tiers: pages go round-robin over the HBM and DDR nodes of each rank (policy ``interleave``), so an
+engine that cannot plan two tiers (llama.cpp, vLLM) still reads from both.
+
 An impossible treatment raises :class:`PlacementError` with a short machine-readable ``reason``.
 
 The renderers turn a placement into what each engine consumes: ``numactl`` arguments, vLLM's
@@ -37,12 +56,13 @@ from __future__ import annotations
 from typing import Literal
 
 from .topology import Topology, discover, format_cpulist
-from .types import RankPlacement, ResolvedPlacement
+from .types import HYBRID_POLICIES, RankPlacement, ResolvedPlacement
 
 __all__ = [
     "PlacementError",
     "RankPlacement",
     "ResolvedPlacement",
+    "harness_cpus",
     "helper_cpu",
     "memory_nodes_per_rank",
     "numactl_args",
@@ -61,6 +81,12 @@ TIERS: tuple[str, ...] = ("hbm", "ddr", "hybrid")
 HYBRID_NOTE = (
     "hybrid: mem_nodes are the DDR and HBM nodes of the sockets; the engine plans and binds its "
     "own memory over both tiers (policy engine, no numactl memory policy)"
+)
+
+#: The note of a `hybrid` placement with `hybrid_policy: interleave` (ADR-050).
+INTERLEAVED_NOTE = (
+    "hybrid, interleave: pages go round-robin over the DDR and HBM nodes of each rank, whatever "
+    "they hold; when one tier is full the kernel takes pages from the other"
 )
 
 
@@ -102,8 +128,25 @@ def _pick_sockets(topology: Topology, sockets: int, socket: int) -> list[int]:
     return available
 
 
+def _without_domain_reserve(topology: Topology, node: int, reserve: int) -> list[int]:
+    """The physical cores of a CPU node minus its ``reserve`` highest-numbered ones."""
+    cores = list(topology.physical_cores_of_node(node))
+    if reserve and reserve >= len(cores):
+        raise PlacementError(
+            "reserve_exhausts_cores",
+            f"reserving {reserve} cores per domain leaves none of the {len(cores)} cores of CPU "
+            f"node {node}",
+        )
+    return cores[: len(cores) - reserve]
+
+
 def _socket_rank(
-    topology: Topology, tier: str, socket: int, reserve: int, keep: int | None = None
+    topology: Topology,
+    tier: str,
+    socket: int,
+    reserve: int,
+    keep: int | None = None,
+    domain_reserve: int = 0,
 ) -> RankPlacement:
     cpu_nodes = list(topology.cpu_nodes_of_socket(socket))
     if not cpu_nodes:
@@ -135,6 +178,9 @@ def _socket_rank(
             f"reserving {reserve} cores leaves none of the {len(cores)} cores of socket {socket}",
         )
     cpus = cores[: len(cores) - reserve]
+    if domain_reserve:
+        kept = {c for n in cpu_nodes for c in _without_domain_reserve(topology, n, domain_reserve)}
+        cpus = [c for c in cpus if c in kept]
     if keep is not None:
         if keep > len(cpus):
             raise PlacementError(
@@ -143,6 +189,52 @@ def _socket_rank(
             )
         cpus = cpus[:keep]  # the first `keep` physical cores in ascending CPU id
     return RankPlacement(socket=socket, cpus=cpus, cpu_nodes=cpu_nodes, mem_nodes=mem_nodes)
+
+
+def _domain_ranks(
+    topology: Topology, tier: str, socket: int, domains: int, reserve: int = 0
+) -> list[RankPlacement]:
+    """One rank per memory domain: the first ``domains`` CPU nodes of ``socket`` in node order
+    (TinyLlama.c's "first N allowed domains in node order"). Each rank's HBM node is the one
+    memory-only node paired with its CPU node; anything else is refused."""
+    cpu_nodes = sorted(topology.cpu_nodes_of_socket(socket))
+    if len(cpu_nodes) < domains:
+        raise PlacementError(
+            "not_enough_domains",
+            f"{domains} memory domains per socket requested, socket {socket} has "
+            f"{len(cpu_nodes)} CPU node(s) {cpu_nodes}",
+        )
+    ranks = []
+    for node in cpu_nodes[:domains]:
+        mem_nodes: list[int] = [node]
+        if tier != "ddr":
+            hbm = [p for p in topology.pairings if p.cpu_node == node]
+            if len(hbm) != 1 or hbm[0].tied_with:
+                found = [(p.memory_node, list(p.tied_with)) for p in hbm]
+                raise PlacementError(
+                    "hbm_pairing_ambiguous",
+                    f"CPU node {node} needs exactly one memory-only (HBM) node paired with it by "
+                    f"NUMA distance and no tie; found (node, tied CPU nodes) {found}",
+                )
+            mem_nodes = [hbm[0].memory_node] if tier == "hbm" else [node, hbm[0].memory_node]
+        cpus = _without_domain_reserve(topology, node, reserve)
+        if not cpus:
+            raise PlacementError("no_cpu_nodes", f"CPU node {node} has no physical core")
+        ranks.append(RankPlacement(socket=socket, cpus=cpus, cpu_nodes=[node], mem_nodes=mem_nodes))
+    return ranks
+
+
+def _check_pairings_untied(topology: Topology, ranks: list[RankPlacement]) -> None:
+    """A placement that names its rank unit uses no memory-only node whose pairing was a tie."""
+    used = {n for r in ranks for n in r.mem_nodes}
+    tied = [p for p in topology.pairings if p.memory_node in used and p.tied_with]
+    if tied:
+        raise PlacementError(
+            "hbm_pairing_ambiguous",
+            "memory-only node(s) "
+            + ", ".join(f"{p.memory_node} (CPU nodes {[p.cpu_node, *p.tied_with]})" for p in tied)
+            + " are equally near several CPU nodes",
+        )
 
 
 def _check_allowed(topology: Topology, ranks: list[RankPlacement]) -> None:
@@ -174,8 +266,14 @@ def resolve(
     *,
     topology: Topology | None = None,
     reserve_cores_per_socket: int = 0,
+    reserve_cores_per_domain: int = 0,
     cores_per_socket: int | None = None,
     ranks: RankMode = "per-socket",
+    tp_unit: str | None = None,
+    domains_per_socket: int | None = None,
+    snc_per_socket: int | None = None,
+    thp: str | None = None,
+    hybrid_policy: str | None = None,
 ) -> ResolvedPlacement:
     """Resolve a treatment on ``topology`` (discovered from ``/`` when ``None``).
 
@@ -185,35 +283,104 @@ def resolve(
 
     ``socket`` selects the socket of a 1-socket treatment and is ignored otherwise.
     ``ranks="single"`` returns the union directly (single-process engines).
+
+    ``tp_unit``, ``domains_per_socket`` and ``snc_per_socket`` are the ADR-046 requests (module
+    docstring); all three ``None`` resolve exactly as before.
     """
 
     if tier not in TIERS:
         raise PlacementError("unknown_tier", f"tier must be one of {list(TIERS)}, got {tier!r}")
+    if hybrid_policy is not None and (tier != "hybrid" or hybrid_policy not in HYBRID_POLICIES):
+        raise PlacementError(
+            "invalid_hybrid_policy",
+            f"hybrid_policy must be one of {list(HYBRID_POLICIES)} and needs tier 'hybrid', got "
+            f"{hybrid_policy!r} with tier {tier!r}",
+        )
     if ranks not in ("per-socket", "single"):
         raise PlacementError(
             "invalid_ranks", f"ranks must be 'per-socket' or 'single', got {ranks!r}"
         )
-    if reserve_cores_per_socket < 0:
+    for name, reserve in (
+        ("reserve_cores_per_socket", reserve_cores_per_socket),
+        ("reserve_cores_per_domain", reserve_cores_per_domain),
+    ):
+        if reserve < 0:
+            raise PlacementError("invalid_reserve", f"{name} must be >= 0, got {reserve}")
+    if reserve_cores_per_domain and (reserve_cores_per_socket or cores_per_socket is not None):
         raise PlacementError(
             "invalid_reserve",
-            f"reserve_cores_per_socket must be >= 0, got {reserve_cores_per_socket}",
+            "reserve_cores_per_domain excludes reserve_cores_per_socket and cores_per_socket",
         )
     if cores_per_socket is not None and cores_per_socket < 1:
         raise PlacementError(
             "invalid_cores_per_socket", f"cores_per_socket must be >= 1, got {cores_per_socket}"
         )
+    if tp_unit not in (None, "socket", "domain"):
+        raise PlacementError(
+            "invalid_tp_unit", f"tp_unit must be 'socket', 'domain' or None, got {tp_unit!r}"
+        )
+    if (tp_unit == "domain") != (domains_per_socket is not None):
+        raise PlacementError(
+            "invalid_domains_per_socket",
+            "domains_per_socket is required with tp_unit 'domain' and valid only with it",
+        )
+    if domains_per_socket is not None and domains_per_socket < 1:
+        raise PlacementError(
+            "invalid_domains_per_socket",
+            f"domains_per_socket must be >= 1, got {domains_per_socket}",
+        )
+    if tp_unit is not None and (cores_per_socket is not None or reserve_cores_per_socket):
+        raise PlacementError(
+            "tp_unit_with_core_subset",
+            "a placement with a rank unit keeps its ranks equal: reserve cores with "
+            "reserve_cores_per_domain (no cores_per_socket, no reserve_cores_per_socket)",
+        )
     topo = topology if topology is not None else discover()
+    if snc_per_socket is not None and topo.snc_per_socket != snc_per_socket:
+        raise PlacementError(
+            "clustering_mismatch",
+            f"the placement needs {snc_per_socket} CPU node(s) per socket, this node has "
+            f"{topo.snc_per_socket} ({topo.cpu_nodes_per_socket}; hbm_mode {topo.hbm_mode})",
+        )
     chosen = _pick_sockets(topo, sockets, socket)
-    rank_list = [
-        _socket_rank(topo, tier, s, reserve_cores_per_socket, cores_per_socket) for s in chosen
-    ]
+    if tp_unit == "domain":
+        assert domains_per_socket is not None
+        rank_list = [
+            r
+            for s in chosen
+            for r in _domain_ranks(topo, tier, s, domains_per_socket, reserve_cores_per_domain)
+        ]
+    else:
+        rank_list = [
+            _socket_rank(
+                topo,
+                tier,
+                s,
+                reserve_cores_per_socket,
+                cores_per_socket,
+                reserve_cores_per_domain,
+            )
+            for s in chosen
+        ]
+    if tp_unit is not None:
+        _check_pairings_untied(topo, rank_list)
     _check_allowed(topo, rank_list)
     policy: Policy = "interleave" if any(len(r.mem_nodes) > 1 for r in rank_list) else "membind"
     notes: tuple[str, ...] = ()
     if tier == "hybrid":
-        policy, notes = "engine", (HYBRID_NOTE,)
+        if hybrid_policy is None:
+            policy, notes = "engine", (HYBRID_NOTE,)
+        else:  # every rank has at least one node of each tier, so the policy is `interleave`
+            notes = (INTERLEAVED_NOTE,)
     resolved = ResolvedPlacement(
-        tier=tier, sockets=sockets, policy=policy, ranks=rank_list, notes=notes
+        tier=tier,
+        sockets=sockets,
+        policy=policy,
+        ranks=rank_list,
+        notes=notes,
+        tp_unit=tp_unit,
+        domains_per_socket=domains_per_socket,
+        thp=thp,
     )
     return resolved.union() if ranks == "single" else resolved
 
@@ -249,6 +416,34 @@ def helper_cpu(topology: Topology, resolved: ResolvedPlacement) -> int | None:
     first_socket = min(_union_sockets(topology, resolved) or {r.socket for r in resolved.ranks})
     on_first = [c for c in spare if topology.cpu(c).socket == first_socket]
     return (on_first or spare)[0]
+
+
+def harness_cpus(topology: Topology, resolved: ResolvedPlacement) -> tuple[list[int], str]:
+    """Where the harness's own threads and children run during a cell (ADR-048), and why:
+
+    - ``reserved``: the cores of the used sockets that no rank uses;
+    - ``unused_socket``: the physical cores of the sockets the placement does not use;
+    - ``shared``: ``[]``, every core of the node belongs to a rank and the harness is not pinned.
+
+    Only CPUs this process may use count (``allowed_cpus``)."""
+    allowed = None if topology.allowed_cpus is None else set(topology.allowed_cpus)
+
+    def usable(cpus: list[int]) -> list[int]:
+        return [c for c in cpus if allowed is None or c in allowed]
+
+    spare = usable(reserved_cpus(topology, resolved))
+    if spare:
+        return spare, "reserved"
+    used = {c for r in resolved.ranks for c in r.cpus}
+    other = usable(
+        [
+            c
+            for s in topology.sockets
+            if not used & set(topology.physical_cores_of_socket(s))
+            for c in topology.physical_cores_of_socket(s)
+        ]
+    )
+    return (other, "unused_socket") if other else ([], "shared")
 
 
 # --------------------------------------------------------------------------------------------------

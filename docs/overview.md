@@ -59,7 +59,7 @@ vLLM's Q8 cell is not Q8_0 and is never labelled so. The fields `weight_format`,
 `activation_format`, `kv_dtype` and `lm_head_format` are recorded per run (results-format §7.1).
 
 The KV-cache dtype follows ADR-009 and `settings.kv_dtype` of each engine config: F32 in FP32 cells for all three
-engines; in Q8 cells the native dtype (TinyLlama.c F32, llama.cpp F16, vLLM BF16). It is recorded in every run and in
+engines; in Q8 cells the native dtype (TinyLlama.c F32, or BF16 when set, ADR-049; llama.cpp F16; vLLM BF16). It is recorded in every run and in
 `index.csv`.
 
 ### Placements

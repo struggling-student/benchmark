@@ -1,0 +1,30 @@
+# TinyLlama.c for the snc4-* placements (ADR-046): the same engine, pin (ADR-047), driver and settings as tinyllama.yaml
+# plus `tp_unit_knobs`, which lets a placement choose the rank unit (LLAMA_TP_UNIT, LLAMA_DOMAINS_PER_SOCKET). A key of
+# its own from the time of two pins; kept so that the cell ids of the SNC4 campaign stay readable. The build store keeps
+# one build per key (<build root>/<engine key>/<commit>). On a placement without a rank unit (every Quadrant key) the
+# command is that of tinyllama apart from the program path.
+schema_version: "1.0"
+kind: engine
+key: tinyllama-snc4
+family: tinyllama
+variant: stock
+patched: false
+patches: []
+pin: {same_as: tinyllama}                   # one TinyLlama.c commit for every tinyllama* config (ADR-047)
+driver:
+  source: drivers/tinyllama_driver.c         # WP-3.1; FP32 vs Q8 is chosen at link time (ADR-006)
+  programs: {fp32: tinyllama_driver_fp32, q8: tinyllama_driver_q8}
+settings:
+  kv_dtype: {fp32: f32, q8: bf16}            # q8: f32 or bf16 (LLAMA_KV_DTYPE, Q8 cells only); ADR-009, ADR-049
+  q8_decode: packed                          # rows | packed (LLAMA_Q8_DECODE, Q8 cells only); null = engine default
+  hybrid_packed: hbm                         # hbm | ddr (LLAMA_HYBRID_PACKED, Q8 cells on hybrid-* only)
+  hybrid_weights_hbm_layers: 0               # count (LLAMA_HYBRID_WEIGHTS_HBM_LAYERS, Q8 cells on hybrid-* only)
+  prefill_batch: null                        # LLAMA_PREFILL_BATCH; null = engine default, recorded
+  thread_policy: all-cores
+  kernels: auto                              # LLAMA_KERNELS
+  placement_strict: true                     # LLAMA_PLACEMENT_STRICT=1, as in the 70B prior art
+  tp_unit_knobs: true                        # the pin knows LLAMA_TP_UNIT and LLAMA_DOMAINS_PER_SOCKET (ADR-046)
+env: {}                                      # other LLAMA_* variables may be added here; the derived ones are refused
+notes: >-
+  As tinyllama. On a placement with a rank unit (the snc4-* keys) the adapter also sets LLAMA_TP_UNIT,
+  LLAMA_DOMAINS_PER_SOCKET (domain ranks) and LLAMA_THREADS (the CPUs of one rank, as --threads) from the placement.

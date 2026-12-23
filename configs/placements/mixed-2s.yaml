@@ -1,0 +1,8 @@
+# mixed-2s: HBM and DDR of both sockets at once, pages interleaved 1:1 (ADR-050). For engines that cannot plan two
+# tiers: llama.cpp and vllm-hbm. TinyLlama.c uses hybrid-2s.
+schema_version: "1.0"
+kind: placement
+key: mixed-2s
+tier: hybrid
+sockets: 2
+hybrid_policy: interleave     # pages over both tiers by the kernel; the engine plans nothing

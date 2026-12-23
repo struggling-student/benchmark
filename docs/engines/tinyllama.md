@@ -40,8 +40,30 @@ of the recorded command (`run.yaml` `command.env`), so every value used is recor
 | `LLAMA_KERNELS` | `auto` (setting `kernels`) | `auto` takes AVX-512, and AMX for batched prefill where it can run | TL-config:57 |
 | `LLAMA_PREFILL_BATCH` | the `prefill_batch` setting, only when not `null` | prompt tokens per forward pass; unset it is the engine's default, which depends on the kernel (128 FP32 one socket, 64 two, 1024 W8A8 on AMX-INT8) and is recorded by the engine | TL-config:73; TL-arch:66 |
 
+For a placement with a rank unit (`tp_unit`, the `snc4-*` keys; ADR-046) three more:
+
+| Variable | Value | Why | Source |
+| --- | --- | --- | --- |
+| `LLAMA_TP_UNIT` | the placement's `tp_unit`: `socket` or `domain` | a rank is a whole socket or one memory domain (14 cores and its own DDR and HBM node on SNC4) | `TinyLlama.c@3391d46:docs/configuration.md` "Ranks and memory domains" |
+| `LLAMA_DOMAINS_PER_SOCKET` | the placement's `domains_per_socket` (domain ranks only; `4` is set even on two sockets, where it is the engine's default) | the first N allowed domains of each socket in node order | same |
+| `LLAMA_THREADS` | the CPUs of one rank, equal to `--threads` | the arm's team size on record in `command.env`; the driver accepts an equal value | `drivers/tinyllama_driver.c` `set_knob` |
+
+They are set only with `settings.tp_unit_knobs: true` (`tinyllama-snc4`, `tinyllama-snc4-rows`); another
+engine config refuses such a placement (`engine:tp_unit_unsupported`). On a placement without a rank unit every engine
+config gets exactly the five variables above, so `tinyllama` and `tinyllama-snc4` on a Quadrant key differ only in the
+program (and the run id); `tests/test_quadrant_reference.py` keeps the Quadrant commands byte-identical.
+
 The config `env` may carry other `LLAMA_*` variables (they pass through and are recorded). It must not set the five
-above: the adapter refuses that, so a value has exactly one source.
+above, nor `LLAMA_TP_UNIT` or `LLAMA_DOMAINS_PER_SOCKET`: the adapter refuses that, so a value has exactly one source.
+
+**One pin (ADR-047).** The commit is written once, in `configs/engines/tinyllama.yaml` `pin.commit`; the other three
+`tinyllama*` configs say `pin: {same_as: tinyllama}` and `run.yaml` records the resolved value. To change it, edit that
+one line (and `source`), then build each key that will run: `bench build tinyllama`, `bench build tinyllama-snc4`.
+
+**Engine defaults since `6e2a785` (part of the pin).** Two behaviours that would otherwise need a knob are defaults:
+the two-level reduction (`LLAMA_TP_DECODE_REDUCE` and `LLAMA_TP_BATCH_REDUCE` unset, above two ranks with several per
+socket) and 4 KiB pages for regions interleaved over several nodes (`LLAMA_THP` unset = `auto`: socket ranks on SNC4
+only). No config here forces either; keep it so (`TinyLlama.c@3f0b606:docs/configuration.md`).
 
 **Deliberately not set:**
 
@@ -89,17 +111,37 @@ verified on the node**). Decode runs AVX-512 and FP32 never gets AMX unless `LLA
 
 ## 5. KV dtype, Q8 treatment
 
-The engine has only an F32 KV cache; both classes record `kv_dtype: f32` (ADR-009; `config.py` refuses another value).
+FP32 cells run and record `kv_dtype: f32` (ADR-009). Q8 cells run `f32` or `bf16` (`settings.kv_dtype.q8`, ADR-049).
 With `LLAMA_ATTN=amx` (the W8A8 default on AMX hosts) the engine also keeps a persistent BF16 copy of K and V, which costs
 half the FP32 cache again (TL-config:65, 176); this is engine behaviour, recorded in the engine's report, and enters the
 capacity estimate only if `bench.estimate` models it (not checked here). Q8 is the gs32 repack of the llama.cpp Q8_0
 blocks (ADR-010); TinyLlama.c's own gs64 export and the W8A8 import (recorded as failed, C17) are not used.
 
+**Q8 settings (ADR-049).** They reach Q8 cells only; an FP32 cell keeps the engine's defaults. `tinyllama` and
+`tinyllama-snc4` set all four (BF16 K/V, packed decode, both hybrid settings); the `-rows` keys set none. `env` may not set these variables (it would reach FP32 cells too).
+
+| Setting | Variable | Set for | Checked against `engine/driver.json` |
+| --- | --- | --- | --- |
+| `kv_dtype.q8: bf16` | `LLAMA_KV_DTYPE=bf16` (`f32` sets nothing) | every Q8 cell | `resolved.kv_dtype`, else `kv_dtype_mismatch` |
+| `q8_decode: rows` or `packed` | `LLAMA_Q8_DECODE` | every Q8 cell | `resolved.q8_decode`, else `q8_decode_mismatch` |
+| `hybrid_packed: hbm` or `ddr` | `LLAMA_HYBRID_PACKED` | Q8 on `hybrid` | through `q8_decode`: the engine falls back to `rows` when the copies are in DDR and weights in HBM |
+| `hybrid_weights_hbm_layers: N` | `LLAMA_HYBRID_WEIGHTS_HBM_LAYERS` | Q8 on `hybrid` | not checked; `resolved.llama_env` records it |
+
+The reported values are what the engine runs, after its fallbacks at load (`kernels_kv_dtype_name()`,
+`k_q8_decode_name()`). A mismatch fails `trace_valid`, so the run is not `valid`. Packed decode under `hybrid` needs
+`hybrid_packed: hbm`, and `hybrid_weights_hbm_layers: 0` when both copies of the weights do not fit (70B). The
+`tinyllama*-rows` variants refuse `q8_decode: packed` (decode would ignore the row split) and
+`hybrid_weights_hbm_layers`. To switch a setting on, edit it in `tinyllama.yaml` and `tinyllama-snc4.yaml` (a test keeps
+them equal) and regenerate the command dumps: `BENCH_UPDATE_GOLDEN=1 .venv/bin/python -m pytest
+tests/test_native_engines.py tests/test_quadrant_reference.py`. With BF16 KV, `amx_expected.decode` is true: decode attention uses AMX-BF16.
+
 ## 6. Quirks and fairness notes
 
-- SNC4: TL-config:138 documents Flat and Quadrant nodes only. On a topology with more than one CPU node per socket the
-  adapter notes "sub-NUMA clustering ... not verified" (`placement_notes`, visible in the golden files); it does not
-  refuse.
+- SNC4: TL-config:138 documents Flat and Quadrant nodes only at `c5c73e3`. On a topology with more than one CPU node per
+  socket the adapter notes "sub-NUMA clustering ... not verified" for `tinyllama` (`placement_notes`, visible in the
+  golden files); it does not refuse. `tinyllama-snc4` (ADR-046) runs the `snc4-*` placements, one rank per socket or per
+  memory domain; for those `thread_count` also checks the started ranks against `engine/placement_report.json` `ranks`
+  (count, per-rank threads, CPUs, domain, bound nodes) and the driver's team count.
 - The old cross-engine numbers (6647545) are not stall-controlled (C11); this benchmark prewarms for 30 s (ADR-013).
 - The prior art compared engines on one node, same ids, 128 greedy tokens, EOS ignored; the driver contract keeps that.
 - The engine's own default prefill batch differs from the other engines'; it is left at the engine default and recorded
@@ -113,6 +155,8 @@ blocks (ADR-010); TinyLlama.c's own gs64 export and the W8A8 import (recorded as
 | `hbm-only` with strict placement works on a Flat-Quadrant node under `numactl --physcpubind` and lands on the socket's own HBM | not verified (V-TL-3) |
 | `LLAMA_SOCKETS=1` with `--physcpubind` on socket 1 runs on socket 1's HBM | not verified (V-TL-3) |
 | SNC4 behaviour of `LLAMA_PLACEMENT` | not verified |
+| `snc4-*` commands with `tinyllama-snc4`: wrapper, `--threads` and `LLAMA_TP_UNIT`/`LLAMA_DOMAINS_PER_SOCKET`/`LLAMA_THREADS` per arm (`tests/test_snc4.py`, full-size synthetic SNC4 node) | local test |
+| Domain ranks start with the requested CPUs and bind to the HBM node the harness pairs by distance | not verified (compare `placement_report.json` `ranks` with `run.yaml` on the first SNC4 cell) |
 | The driver honours `--threads` and `--prefill-batch` alongside the environment above | local test (`tests/drivers`, V-TL-4); not cluster-validated |
 | A 2-socket cell's `--threads` (one socket's CPUs) starts one team of that size per socket | local test with `LLAMA_TOPOLOGY=virtual:2x2` and the adapter's own `--threads` (`tests/drivers/test_tinyllama_driver.py`); not cluster-validated (R-07) |
 | AMX-INT8 prefill is used for the gs32 repack of the 1B and 8B models | not verified (V-AMX-1) |
@@ -163,7 +207,7 @@ goes to DDR (TL-config:143-168). llama.cpp and vLLM refuse the tier: their cells
   stored per engine key).
 - **What the rows variant refuses.** The engine accepts `rows` only with `LLAMA_PLACEMENT=hybrid` and a Q8 checkpoint, so
   the planner skips its other cells: `placement:rows_needs_hybrid` on `hbm-*`/`ddr-*`, `engine:rows_needs_q8` in FP32.
-- **Other knobs.** An engine config may set any other `LLAMA_HYBRID_*`, `LLAMA_HBM_BUDGET_GIB` or `LLAMA_DDR_BUDGET_GIB`
+- **Other knobs.** An engine config may set any other `LLAMA_HYBRID_*` (not the two of ADR-049, §5), `LLAMA_HBM_BUDGET_GIB` or `LLAMA_DDR_BUDGET_GIB`
   in `env`; the adapter passes them through and records them (only the five variables of section 2 are refused).
 - **Capacity and time (`bench plan`).** The budget of a hybrid cell is HBM + DDR per socket, so the 70B cells are planned.
   No hybrid rate has been measured here: the time estimate uses the DDR rates of the same engine family and socket

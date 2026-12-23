@@ -70,6 +70,17 @@ if(TINYLLAMA_SOURCE)
   string(APPEND _tl_sources_json ", \"app\": [\"src/app/report.c\"]}")
   file(WRITE "${CMAKE_BINARY_DIR}/tinyllama-sources.json" "${_tl_sources_json}\n")
 
+  # Settings the engine can name at run time (ADR-049). A tree from before a setting has no function for it: the driver
+  # then reports the only behaviour that tree has.
+  set(_tl_reports "")
+  foreach(_name kernels_kv_dtype_name k_q8_decode_name)
+    file(STRINGS "${TINYLLAMA_SOURCE}/src/kernels/kernels.h" _declared REGEX "[ *]${_name}\\(")
+    if(_declared)
+      string(TOUPPER "BENCH_HAS_${_name}" _macro)
+      list(APPEND _tl_reports ${_macro})
+    endif()
+  endforeach()
+
   # tinyllama_driver_<precision>: <format part> + engine + common, in the order of TinyLlama.c's tl_binary(run …).
   foreach(_variant "fp32;fp32" "q8;int8")
     list(GET _variant 0 _precision)
@@ -79,7 +90,7 @@ if(TINYLLAMA_SOURCE)
     target_sources(${_target} PRIVATE $<TARGET_OBJECTS:tl_${_format}_native> $<TARGET_OBJECTS:tl_engine_native>
                                       $<TARGET_OBJECTS:tl_common_native>)
     target_link_libraries(${_target} PRIVATE tl_set_native bench_common)
-    target_compile_definitions(${_target} PRIVATE ${_tl_app_definitions}
+    target_compile_definitions(${_target} PRIVATE ${_tl_app_definitions} ${_tl_reports}
                                                   BENCH_TINYLLAMA_COMMIT="${TINYLLAMA_COMMIT}")
     set_target_properties(${_target} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF
                                                 RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")

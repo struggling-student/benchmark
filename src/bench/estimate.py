@@ -809,16 +809,24 @@ def reject_fake_engine(campaign: CampaignConfig, root: Path | None = None) -> No
                 )
 
 
-def engine_refusal(engine: EngineConfig, tier: str, checkpoint: str) -> tuple[str, str] | None:
-    """The adapter's refusal of this tier and checkpoint class (`Engine.refusal`), `None` when it
-    runs them or when the family has no adapter (nothing to refuse with)."""
+def engine_refusal(
+    engine: EngineConfig, placement: PlacementConfig, checkpoint: str
+) -> tuple[str, str] | None:
+    """The adapter's refusal of this placement and checkpoint class (`Engine.refusal`), `None` when
+    it runs them or when the family has no adapter (nothing to refuse with)."""
     try:
         module = importlib.import_module(f"bench.engines.{engine.family}")
     except ModuleNotFoundError as exc:
         if exc.name != f"bench.engines.{engine.family}":
             raise
         return None
-    refused: tuple[str, str] | None = module.ENGINE.refusal(engine, tier, checkpoint)
+    refused: tuple[str, str] | None = module.ENGINE.refusal(
+        engine,
+        placement.tier,
+        checkpoint,
+        hybrid_policy=placement.hybrid_policy,
+        tp_unit=placement.tp_unit,
+    )
     return refused
 
 
@@ -851,7 +859,7 @@ def plan_cells(
         cap = capacity(
             model, engine, cell.checkpoint, placement, cell.context_cap, budget, kv_policy=kv_policy
         )
-        refused = engine_refusal(engine, placement.tier, cell.checkpoint)
+        refused = engine_refusal(engine, placement, cell.checkpoint)
         if cap.fits is None and cap.reason and refused is None:
             warnings.append(f"{cell.cell_id}: {cap.reason}")
         time = None
