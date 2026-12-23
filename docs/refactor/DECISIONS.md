@@ -1434,3 +1434,4 @@ the instability investigation. Placing arenas by tier would mean patching the al
 *Consequences.* A 1:1 split reads half of the bytes from DDR, so DDR limits it; `mixed-*` is for models that do not fit in HBM
 and to show what the engines can do, not a tuned hybrid. The key names differ from `hybrid-*` on purpose: the two are not
 the same treatment. Refusals now see `hybrid_policy` and `tp_unit`, so the planner skips these cells with a reason.
+*Measured (2026-12-23).* Both engines run in all of these forms: `docs/explore/FLAT_BASELINES.md`.

@@ -71,6 +71,7 @@ are in `tests/fixtures/engines/llamacpp/`; regenerate them after an intended cha
 - **SNC4.** llama.cpp is one process without CPU tensor parallelism, so it runs the `snc4-*-sock` placements
   (interleave over all domains of its sockets) and refuses `snc4-*-dom` (`placement:domain_ranks_unsupported`). Most of
   its reads therefore leave the core's own domain. Nothing is patched: this is what the stock engine can do (ADR-050).
+  Measured on 8B Q8, one socket: decode is 26 % slower than on Quadrant ([results](../explore/FLAT_BASELINES.md)).
 - **HBM and DDR together** (`mixed-*`, ADR-050): `numactl --interleave` over the nodes of both tiers, stock.
 - **`--physcpubind`, not `--cpunodebind`** (ADR-011 amendment): the explicit list is the one-thread-per-physical-core set
   (SMT siblings excluded, reserved cores left free), the same set vLLM and the driver's strict cpumask receive.

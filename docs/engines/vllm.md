@@ -60,6 +60,8 @@ Stock v0.34.0 binds each worker's memory to the NUMA node of its first core and 
   returns `[]` and `run.yaml` `placement.wrapper` is empty.
 - SNC4 risk (inference from code, not run): with one rank per socket spanning four sub-NUMA nodes, stock vLLM binds
   all of a rank's memory to the single sub-node of its first core.
+- **SNC4, patched variant, measured** ([results](../explore/FLAT_BASELINES.md)): one rank per domain decodes 8B Q8 at 1.2x the
+  Quadrant speed, one rank per socket at 0.76x. With 8 ranks a 2048-token prefill takes about twice as long as with 2.
 - **HBM and DDR together** (`mixed-*`, ADR-050): the patched variant gets both nodes in the rank's list and interleaves
   its pages over them. No further patch. Stock vLLM cannot do it and is refused (`placement:hybrid_needs_patch`).
 - The patch-free candidate `CPU_VISIBLE_MEMORY_NODES=<hbm node>` at TP=1 (ADR-007, V-VLLM-4) is **not implemented**:
