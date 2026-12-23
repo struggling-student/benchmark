@@ -378,6 +378,17 @@ def test_tinyllama_q8_settings_set_nothing_when_off_and_are_shared_by_both_node_
         tinyllama.ENGINE(raw)
 
 
+def test_shipped_tinyllama_q8_settings_reach_the_cells_they_were_measured_for() -> None:
+    both = {"LLAMA_KV_DTYPE": "bf16", "LLAMA_Q8_DECODE": "packed"}
+    copies = {"LLAMA_HYBRID_PACKED": "hbm", "LLAMA_HYBRID_WEIGHTS_HBM_LAYERS": "0"}
+    for key in ("tinyllama", "tinyllama-snc4"):
+        for tier in ("hbm", "ddr"):  # every 8B cell of these keys: no hybrid variable
+            assert tinyllama.ENGINE.q8_environment(c.load_engine(key), tier) == both
+        assert tinyllama.ENGINE.q8_environment(c.load_engine(key), "hybrid") == {**both, **copies}
+    for key in ("tinyllama-rows", "tinyllama-snc4-rows"):  # rows decode, the engine's default
+        assert tinyllama.ENGINE.q8_environment(c.load_engine(key), "hybrid") == {}
+
+
 def test_tinyllama_row_split_refuses_the_settings_that_undo_it() -> None:
     rows = c.load_engine("tinyllama-rows")
     for settings, code in (

@@ -63,7 +63,7 @@ one line (and `source`), then build each key that will run: `bench build tinylla
 **Engine defaults since `6e2a785` (part of the pin).** Two behaviours that would otherwise need a knob are defaults:
 the two-level reduction (`LLAMA_TP_DECODE_REDUCE` and `LLAMA_TP_BATCH_REDUCE` unset, above two ranks with several per
 socket) and 4 KiB pages for regions interleaved over several nodes (`LLAMA_THP` unset = `auto`: socket ranks on SNC4
-only). No config here forces either; keep it so (`TinyLlama.c@8220edb:docs/configuration.md`).
+only). No config here forces either; keep it so (`TinyLlama.c@3f0b606:docs/configuration.md`).
 
 **Deliberately not set:**
 
@@ -117,8 +117,8 @@ half the FP32 cache again (TL-config:65, 176); this is engine behaviour, recorde
 capacity estimate only if `bench.estimate` models it (not checked here). Q8 is the gs32 repack of the llama.cpp Q8_0
 blocks (ADR-010); TinyLlama.c's own gs64 export and the W8A8 import (recorded as failed, C17) are not used.
 
-**Q8 settings (ADR-049).** They reach Q8 cells only; an FP32 cell keeps the engine's defaults. All are off in the shipped
-configs until the pin has them, and `env` may not set these variables (it would reach FP32 cells too).
+**Q8 settings (ADR-049).** They reach Q8 cells only; an FP32 cell keeps the engine's defaults. `tinyllama` and
+`tinyllama-snc4` set all four (BF16 K/V, packed decode, both hybrid settings); the `-rows` keys set none. `env` may not set these variables (it would reach FP32 cells too).
 
 | Setting | Variable | Set for | Checked against `engine/driver.json` |
 | --- | --- | --- | --- |

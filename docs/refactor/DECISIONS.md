@@ -1379,7 +1379,8 @@ cluster-validated.
 exploration branch, so two keys did not name one engine.
 *Decision.* An engine config may say `pin: {same_as: <engine key>}` and takes that config's pin (same family, no
 chains; refused otherwise). Every `tinyllama*` config refers to `tinyllama.yaml`, which pins
-`8220edb4467c399a2f74ababef9b696211c1a1fd` until the engine freeze names the final commit. `run.yaml` records the
+`3f0b6069a5b124d26c96a4eb46139a992dcf829a` (`feat/q8-packed-decode`; `8220edb` until 2026-12-23) until the engine freeze
+names the final commit. `run.yaml` records the
 resolved pin, never the reference. The keys stay, for the cell ids.
 *Consequences.* Results of earlier campaigns used the earlier pins; their `run.yaml` says so. The build store holds one
 build per key and commit, so a new pin needs a new `bench build` per key.
@@ -1407,7 +1408,7 @@ sampler no longer lists the node's processes during a request.
 row-major weights with a log line, and the driver wrote `kv_dtype: f32` as a constant, so a run could be labelled with
 settings it did not use.
 *Decision.* (1) Typed settings instead of `env`: `kv_dtype.q8` accepts `bf16`; `q8_decode`, `hybrid_packed` and
-`hybrid_weights_hbm_layers` are optional, null in every shipped config. The adapter sets the variables for Q8 cells only,
+`hybrid_weights_hbm_layers` are optional; the `-rows` keys leave them out. The adapter sets the variables for Q8 cells only,
 the hybrid ones on the `hybrid` tier only. (2) The driver reports the K/V type and the decode weights the engine names
 after load. CMake looks for the two functions in the engine's `kernels.h`, so the driver still builds from older pins;
 there it reports `f32` (or null when the variable is set) and a null `q8_decode`. (3) `collect` compares them with what the
