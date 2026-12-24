@@ -306,13 +306,17 @@ placement, against the usable memory of the tier (ADR-017):
 - resident weights depend on the engine: llama.cpp Q8_0 is 1.118 times the file (its AMX repack buffer); TinyLlama.c Q8
   keeps a packed copy next to the file bytes (about 1.06 times the layer weights); FP32 and vLLM follow their formats;
 - KV is `2 × layers × kv_heads × head_dim × bytes(kv_dtype)` per token at the cap, with the engine's KV dtype (ADR-009);
-- workspace is `max(2 GiB, 8% of the weights)`, an assumption calibrated on the 70B RSS of the prior art.
+- workspace is `max(2 GiB, 8% of the weights)`, an assumption calibrated on the 70B RSS of the prior art;
+- on `hybrid-*` the budget is HBM plus DDR, and TinyLlama.c Q8 must also fit in HBM what it cannot move to DDR (ADR-051): with
+  `hybrid_packed: hbm` the whole packed copy, with `split` a tenth of it plus the KV cache and the classifier. The HBM budget is
+  then at most the engine's own, 56 GiB per socket. The engine's work buffers (about 1 GiB) are not counted, so a cell within
+  1 GiB of the limit can still be refused by the engine.
 
 A cell that does not fit is `skip: capacity` with the numbers, in the plan and as a `skipped` row in `index.csv`. It is never
 attempted. Unknown inputs (a model architecture fact that is `null`) give "capacity not verified", never a guess. Examples
 from the shipped configs: no 70B cell fits `hbm-1s`; TinyLlama.c Q8 70B does not fit `hbm-2s` (the packed copy); the
 weights, not the KV cache, are the limit, since 32K of context adds only 10 to 20 GiB (correction C15). The campaigns are
-written so that few cells skip: `bench plan full` lists 9 skips, all TinyLlama.c 70B Q8 on `hbm-2s`.
+written so that few cells skip: `bench plan full` and `bench plan full-snc4` list 9 skips each, all TinyLlama.c 70B Q8 on two sockets of HBM.
 
 **Cost.** A cell's wall clock is `load + prewarm + (W + R) × (prefill + decode)`, one process per cell (ADR-021). Rates
 come from the prior art at 8B Q8 (decode as a fraction of the roofline per engine, tier and socket count; TTFT at 2048 and
@@ -334,8 +338,9 @@ What `bench plan` printed on a laptop at the commit of this page (node profile, 
 | Campaign | Cells | Run | Skipped (capacity) | Estimate |
 | --- | --- | --- | --- | --- |
 | `pilot` | 24 | 24 | 0 | 2206 s = 0.6 node-hours |
-| `core` | 288 | 288 | 0 | 160221 s = 44.5 node-hours |
-| `full` | 1404 | 1395 | 9 | 747539 s = 207.6 node-hours |
+| `core` | 288 | 288 | 0 | 160043 s = 44.5 node-hours |
+| `full` | 1440 | 1431 | 9 | 780320 s = 216.8 node-hours |
+| `full-snc4` | 1440 | 1431 | 9 | 780320 s = 216.8 node-hours (Quadrant rates) |
 | `smoke` | 120 | 118 | 2 | 20000 s = 5.6 node-hours |
 
 The estimate assumes one node and cells in sequence. A real campaign runs cells on several nodes at once, within the QOS

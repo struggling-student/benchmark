@@ -1,0 +1,129 @@
+# Full campaign on an SNC4 node (ADR-051): the cells of full.yaml, one for one, with the rank form of each engine that
+# the SNC4 runs recommend (docs/explore/FLAT_BASELINES.md §5):
+#   TinyLlama.c  tinyllama-snc4, one rank per memory domain (`-dom`)
+#   llama.cpp    one process per run, interleaved over the domains (`-sock`; it has no domain ranks)
+#   vLLM         one rank per memory domain; on HBM with one spare core per domain (`-dom-r1d`, ADR-048). Stock vLLM on DDR
+#                uses `-dom` with every core, as full.yaml does on DDR. That form has not been run on a node yet.
+# A file of its own because a plain key (hbm-1s) does not refuse an SNC4 node, while the snc4-* keys refuse any other
+# node (clustering_mismatch). Run it under a campaign id of its own: the idle baseline is per campaign id and node.
+# The planner budgets and estimates from the Quadrant node profile (ADR-046). Estimate: 1440 cells listed, 9 skip:
+# capacity, 1431 to run, about 216.8 h of node time with R=6 (±35%).
+schema_version: "1.0"
+kind: campaign
+key: full-snc4
+tier: full
+protocol:                    # full.yaml's protocol, unchanged
+  warmup_requests: 1         # W
+  measured_requests: 6       # R: 2 mem, 2 compute, 2 without perf
+  prewarm_seconds: 30
+  perf_interval_ms: 200
+  perf_cycle: [mem, compute, none]
+  cv_threshold: 0.05
+  placement_threshold: 0.70   # ADR-042
+matrix:
+  # 1B and 8B on HBM, every non-optional shape of every suite
+  - engines: [tinyllama-snc4]
+    models: [llama-3.2-1b, llama-3.1-8b]
+    checkpoints: [fp32, q8]
+    placements: [snc4-hbm-1s-dom, snc4-hbm-2s-dom]
+    suites: &all
+      - {suite: smoke}
+      - {suite: prefill-sweep}
+      - {suite: decode}
+      - {suite: depth}
+      - {suite: shapes}
+      - {suite: long-prompt}
+  - engines: [llamacpp]
+    models: [llama-3.2-1b, llama-3.1-8b]
+    checkpoints: [fp32, q8]
+    placements: [snc4-hbm-1s-sock, snc4-hbm-2s-sock]
+    suites: *all
+  - engines: [vllm-hbm]
+    models: [llama-3.2-1b, llama-3.1-8b]
+    checkpoints: [fp32, q8]
+    placements: [snc4-hbm-1s-dom-r1d, snc4-hbm-2s-dom-r1d]
+    suites: *all
+  # 1B and 8B on DDR
+  - engines: [tinyllama-snc4]
+    models: [llama-3.2-1b, llama-3.1-8b]
+    checkpoints: [fp32, q8]
+    placements: [snc4-ddr-1s-dom, snc4-ddr-2s-dom]
+    suites: *all
+  - engines: [llamacpp]
+    models: [llama-3.2-1b, llama-3.1-8b]
+    checkpoints: [fp32, q8]
+    placements: [snc4-ddr-1s-sock, snc4-ddr-2s-sock]
+    suites: *all
+  - engines: [vllm]
+    models: [llama-3.2-1b, llama-3.1-8b]
+    checkpoints: [fp32, q8]
+    placements: [snc4-ddr-1s-dom, snc4-ddr-2s-dom]
+    suites: *all
+  # 70B reduced set (Q-08): FP32 on two sockets of DDR only
+  - engines: [tinyllama-snc4]
+    models: [llama-3.1-70b]
+    checkpoints: [fp32]
+    placements: [snc4-ddr-2s-dom]
+    suites: &seventy
+      - {suite: decode, shapes: [128x128, 128x512]}
+      - {suite: prefill-sweep, shapes: [128x1, 512x1, 2048x1, 8192x1]}
+      - {suite: depth, shapes: [2048x128, 8192x128]}
+      - {suite: shapes, shapes: [1024x1024]}
+  - engines: [llamacpp]
+    models: [llama-3.1-70b]
+    checkpoints: [fp32]
+    placements: [snc4-ddr-2s-sock]
+    suites: *seventy
+  - engines: [vllm]
+    models: [llama-3.1-70b]
+    checkpoints: [fp32]
+    placements: [snc4-ddr-2s-dom]
+    suites: *seventy
+  # 70B Q8 class on DDR
+  - engines: [tinyllama-snc4]
+    models: [llama-3.1-70b]
+    checkpoints: [q8]
+    placements: [snc4-ddr-1s-dom, snc4-ddr-2s-dom]
+    suites: *seventy
+  - engines: [llamacpp]
+    models: [llama-3.1-70b]
+    checkpoints: [q8]
+    placements: [snc4-ddr-1s-sock, snc4-ddr-2s-sock]
+    suites: *seventy
+  - engines: [vllm]
+    models: [llama-3.1-70b]
+    checkpoints: [q8]
+    placements: [snc4-ddr-1s-dom, snc4-ddr-2s-dom]
+    suites: *seventy
+  # 70B Q8 class on two sockets of HBM; TinyLlama.c does not fit and is listed on purpose (skip: capacity)
+  - engines: [tinyllama-snc4]
+    models: [llama-3.1-70b]
+    checkpoints: [q8]
+    placements: [snc4-hbm-2s-dom]
+    suites: *seventy
+  - engines: [llamacpp]
+    models: [llama-3.1-70b]
+    checkpoints: [q8]
+    placements: [snc4-hbm-2s-sock]
+    suites: *seventy
+  - engines: [vllm-hbm]
+    models: [llama-3.1-70b]
+    checkpoints: [q8]
+    placements: [snc4-hbm-2s-dom-r1d]
+    suites: *seventy
+  # 70B Q8 class on HBM and DDR together (as in full.yaml)
+  - engines: [tinyllama-snc4]
+    models: [llama-3.1-70b]
+    checkpoints: [q8]
+    placements: [snc4-hybrid-1s-dom, snc4-hybrid-2s-dom]
+    suites: *seventy
+  - engines: [llamacpp]
+    models: [llama-3.1-70b]
+    checkpoints: [q8]
+    placements: [snc4-mixed-1s-sock]
+    suites: *seventy
+  - engines: [vllm-hbm]
+    models: [llama-3.1-70b]
+    checkpoints: [q8]
+    placements: [snc4-mixed-1s-dom-r1d]
+    suites: *seventy

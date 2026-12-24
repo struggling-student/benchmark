@@ -486,9 +486,14 @@ def test_shipped_full_campaign_follows_the_reduced_70b_set_of_q08() -> None:
     }
     assert len(by_model["llama-3.2-1b"]) == 648 and len(by_model["llama-3.1-8b"]) == 648
     seventy = by_model["llama-3.1-70b"]
-    assert (
-        len(seventy) == 108
-    )  # 9 shapes x 3 engines x (FP32 ddr-2s + Q8 on ddr-1s, ddr-2s, hbm-2s)
+    # 9 shapes x (3 engines x (FP32 ddr-2s + Q8 on ddr-1s, ddr-2s, hbm-2s) + 4 with both tiers)
+    assert len(seventy) == 144
+    assert {(p.cell.engine, p.cell.placement) for p in seventy if p.capacity.tier == "hybrid"} == {
+        ("tinyllama", "hybrid-1s"),
+        ("tinyllama", "hybrid-2s"),
+        ("llamacpp", "mixed-1s"),
+        ("vllm-hbm", "mixed-1s-r1d"),
+    }
     assert {
         (p.cell.checkpoint, p.cell.placement) for p in seventy if p.cell.checkpoint == "fp32"
     } == {("fp32", "ddr-2s")}
@@ -497,14 +502,13 @@ def test_shipped_full_campaign_follows_the_reduced_70b_set_of_q08() -> None:
     assert {(p.cell.engine, p.cell.checkpoint, p.cell.placement) for p in plan.skipped} == {
         ("tinyllama", "q8", "hbm-2s")
     }
-    assert len(plan.skipped) == 9 and len(plan.to_run) == 1395
+    assert len(plan.skipped) == 9 and len(plan.to_run) == 1431
     assert all("capacity" in (p.skip_reason or "") for p in plan.skipped)
     # Phase 0 §5 (R = 6): 1B 33.94 h + 8B 134.40 h + the reduced 70B set. Reference for that set at
-    # R = 6 (99 cells): 38.54 h, from workloads_calc.py with FP32 on ddr-2s only. 1% as above.
-    assert plan.estimated_node_hours == pytest.approx(33.94 + 134.40 + 38.54, rel=0.01)
-    assert (
-        plan.estimated_node_hours < 234.5
-    )  # the Phase 0 126-cell set, which also ran FP32 on ddr-1s
+    # R = 6 (99 cells): 38.54 h, from workloads_calc.py with FP32 on ddr-2s only. 1% as above. The
+    # cells on both tiers (ADR-051) came later and are not in that reference.
+    hours = sum(p.time.total_s for p in plan.to_run if p.time and p.capacity.tier != "hybrid")
+    assert hours / 3600 == pytest.approx(33.94 + 134.40 + 38.54, rel=0.01)
 
 
 def test_the_plan_totals_are_labelled_as_an_estimate() -> None:
@@ -559,6 +563,43 @@ def test_hybrid_budget_is_hbm_plus_ddr_so_70b_is_planned(ckpt: str, placement: s
     assert cap.fits is True  # HBM alone refuses both (P0 §4: 0 tokens on hbm-*)
     hbm_only = placement.replace("hybrid", "hbm")
     assert _cap("llama-3.1-70b", ckpt, "tinyllama", hbm_only).fits is False
+
+
+@pytest.mark.parametrize("engine", ["tinyllama", "tinyllama-snc4"])
+@pytest.mark.parametrize(
+    ("packed", "sockets", "fits"),
+    [("hbm", 1, False), ("hbm", 2, True), ("split", 1, True), ("split", 2, True)],
+)
+def test_70b_packed_copies_must_fit_hbm_as_the_engine_decides(
+    engine: str, packed: str, sockets: int, fits: bool
+) -> None:
+    """The verdicts of the engine at the pin (`--plan-only`, 70B gs32, BF16 K/V, packed decode, on
+    its Quadrant and SNC4 fixtures): the same at every context from 256 to 131072 (ADR-051)."""
+    config = load_engine(engine)
+    config = dataclasses.replace(config, settings={**config.settings, "hybrid_packed": packed})
+    key = f"hybrid-{sockets}s" if engine == "tinyllama" else f"snc4-hybrid-{sockets}s-dom"
+    for context in (256, 32896, 131072):
+        cap = capacity(
+            load_model("llama-3.1-70b"), config, "q8", load_placement(key), context, BUDGET
+        )
+        assert cap.fits is fits, (key, context, cap.reason)
+        if not fits:  # the engine: 71.82 GiB on Quadrant and 72.01 on SNC4 at context 256
+            assert cap.max_context == 0
+            assert "needs 71.8 GiB of HBM per socket for the packed weights" in cap.reason
+
+
+def test_the_packed_split_keeps_the_kv_cache_in_hbm() -> None:
+    """A smaller HBM budget shows the KV term: all of it stays in HBM with `split`, while `hbm` may
+    move KV layers to DDR, and FP32 cells and the row split have no packed copies in HBM."""
+    small = dataclasses.replace(BUDGET, hbm_gib_per_socket=20.0)
+    args = ("llama-3.1-70b", "q8", "tinyllama", "hybrid-1s")
+    limit = _cap(*args, budget=small).max_context
+    assert 0 < limit < 131072
+    assert _cap(*args, limit, budget=small).fits is True
+    over = _cap(*args, limit + 128, budget=small)
+    assert over.fits is False and "and the KV cache (hybrid_packed: split)" in over.reason
+    for engine, ckpt in (("tinyllama", "fp32"), ("tinyllama-rows", "q8")):
+        assert _cap("llama-3.1-70b", ckpt, engine, "hybrid-1s", budget=small).fits is True
 
 
 def test_hybrid_budget_is_unknown_without_hbm() -> None:

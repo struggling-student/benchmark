@@ -380,13 +380,25 @@ def test_tinyllama_q8_settings_set_nothing_when_off_and_are_shared_by_both_node_
 
 def test_shipped_tinyllama_q8_settings_reach_the_cells_they_were_measured_for() -> None:
     both = {"LLAMA_KV_DTYPE": "bf16", "LLAMA_Q8_DECODE": "packed"}
-    copies = {"LLAMA_HYBRID_PACKED": "hbm", "LLAMA_HYBRID_WEIGHTS_HBM_LAYERS": "0"}
+    copies = {"LLAMA_HYBRID_PACKED": "split", "LLAMA_HYBRID_WEIGHTS_HBM_LAYERS": "0"}
     for key in ("tinyllama", "tinyllama-snc4"):
         for tier in ("hbm", "ddr"):  # every 8B cell of these keys: no hybrid variable
             assert tinyllama.ENGINE.q8_environment(c.load_engine(key), tier) == both
         assert tinyllama.ENGINE.q8_environment(c.load_engine(key), "hybrid") == {**both, **copies}
     for key in ("tinyllama-rows", "tinyllama-snc4-rows"):  # rows decode, the engine's default
         assert tinyllama.ENGINE.q8_environment(c.load_engine(key), "hybrid") == {}
+
+
+def test_tinyllama_packed_split_needs_packed_decode() -> None:
+    config = c.load_engine("tinyllama")
+    assert config.settings["hybrid_packed"] == "split"
+    assert tinyllama.ENGINE.refusal(config, "hybrid", "q8") is None
+    for decode in ("rows", None):  # the engine refuses it too: only packed decode reads the copies
+        loose = _with_settings(config, q8_decode=decode)
+        refused = tinyllama.ENGINE.refusal(loose, "hybrid", "q8")
+        assert refused is not None and refused[0] == "engine:split_needs_packed_decode"
+        for tier, checkpoint in (("hybrid", "fp32"), ("hbm", "q8"), ("ddr", "q8")):
+            assert tinyllama.ENGINE.refusal(loose, tier, checkpoint) is None  # variable not set
 
 
 def test_tinyllama_row_split_refuses_the_settings_that_undo_it() -> None:

@@ -60,6 +60,13 @@ WORKSPACE_FRACTION = 0.08
 #: TinyLlama.c Q8 keeps a packed (AMX) copy of the layer weights next to the file bytes:
 #: about 1.06 x layer weights (X70:143: 83.0 GB per socket strict HBM vs 43.25 GB without the copy).
 TL_Q8_PACKED_COPY_FACTOR = 1.06
+#: TinyLlama.c plans each tier by itself (ADR-051). Its HBM budget per socket is 56 GiB in both node
+#: modes: the Quadrant default, and four times 7/8 of a 16 GiB node on SNC4
+#: (`TinyLlama.c@4339eb0:docs/configuration.md`, LLAMA_HBM_BUDGET_GIB).
+TL_HBM_BUDGET_GIB = 56.0
+#: The part of the packed copies that must be in HBM, by `hybrid_packed`: all of it, or what is left
+#: at the largest DDR share (`TinyLlama.c@4339eb0:src/model/tp.c`, MAX_DDR_PPM).
+TL_PACKED_HBM_SHARE = {"hbm": 1.0, "split": 0.1}
 #: llama.cpp Q8_0 resident = file x 8.91/7.97 = x1.118 (AMX repack buffer 8.91 GB for 7.97 GB of
 #: streamed weights; X8:233, interpretation).
 LLAMACPP_Q8_RESIDENT_FACTOR = 8.91 / 7.97
@@ -444,6 +451,28 @@ def _unknown(tier: str, sockets: int, cap: int, kv: str, why: str) -> Capacity:
     return Capacity(None, tier, sockets, cap, kv, None, None, None, None, None, None, None, why)
 
 
+def _packed_hbm_need(
+    a: Arch, engine: EngineConfig, checkpoint: str, placement: PlacementConfig, artifact: Artifact
+) -> tuple[float, bool] | None:
+    """What TinyLlama.c must hold in HBM when it plans both tiers with packed copies (ADR-051):
+    (bytes over all sockets without the KV cache, whether every layer's KV must be there too).
+    `None` when nothing is forced into HBM. `hbm` moves KV layers and the classifier to DDR before
+    it refuses; `split` keeps both in HBM. The engine's work buffers (about 1 GiB) are left out, so
+    this is a lower bound: it never skips a cell that the engine would run."""
+    if engine.family != "tinyllama" or checkpoint != "q8" or artifact.weight_format != "q8_0":
+        return None
+    if placement.tier != "hybrid" or placement.hybrid_policy is not None:
+        return None
+    mode = engine.settings.get("hybrid_packed")
+    if mode not in TL_PACKED_HBM_SHARE:
+        return None
+    packed = TL_Q8_PACKED_COPY_FACTOR * _FORMAT_BYTES["q8_0"] * layer_param_count(a)
+    need = TL_PACKED_HBM_SHARE[mode] * packed
+    if mode == "split" and not a.tied:
+        need += a.vocab * a.hidden * _FORMAT_BYTES.get(artifact.lm_head_format or "", 0.0)
+    return need, mode == "split"
+
+
 def capacity(
     model: ModelConfig,
     engine: EngineConfig,
@@ -456,6 +485,7 @@ def capacity(
 ) -> Capacity:
     """Resident weights + KV at `context_cap` + workspace against the usable memory of the
     tier (per socket x sockets; TP and interleave both split evenly, P0 §4). Per socket for `*-2s`.
+    A `hybrid` cell of TinyLlama.c must also fit its packed copies in HBM (`_packed_hbm_need`).
     Unknown inputs give `fits=None` with the reason, never a guess."""
     warnings: list[str] = []
     kv_dtype = kv_dtype_for(engine, checkpoint, kv_policy)
@@ -508,6 +538,26 @@ def capacity(
             f"socket{'s' if sockets > 1 else ''}), {placement.tier.upper()} budget "
             f"{per_socket:.1f} GiB per socket"
         )
+    packed = _packed_hbm_need(
+        arch, engine, checkpoint, placement, model.artifact(checkpoint, engine.family)
+    )
+    if packed is not None and budget.hbm_gib_per_socket is not None:
+        fixed, kv_in_hbm = packed
+        hbm = min(budget.hbm_gib_per_socket, TL_HBM_BUDGET_GIB)
+        hbm_free = hbm * GIB * sockets - fixed
+        if hbm_free < 0:
+            max_ctx = 0
+        elif kv_in_hbm:
+            max_ctx = min(max_ctx, int(hbm_free // kv_per_token) // 128 * 128)
+        hbm_need = fixed + (kv if kv_in_hbm else 0)
+        if fits and hbm_need > hbm * GIB * sockets:
+            fits = False
+            reason = (
+                f"capacity: TinyLlama.c needs {hbm_need / GIB / sockets:.1f} GiB of HBM per socket "
+                f"for the packed weights{' and the KV cache' if kv_in_hbm else ''} "
+                f"(hybrid_packed: {engine.settings['hybrid_packed']}), "
+                f"HBM budget {hbm:.1f} GiB per socket"
+            )
     return Capacity(
         fits=fits,
         tier=placement.tier,

@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from test_checks import Run, evaluate, result_of
 
+from bench import campaign
 from bench import config as c
 from bench.cli import main
 from bench.config import ConfigError, load_placement
@@ -268,7 +269,7 @@ def _plan(engine: c.EngineConfig, placement_key: str, checkpoint: str = "q8") ->
 def _command(engine_key: str, placement_key: str, topology: Topology):
     config = c.load_engine(engine_key)
     # the Q8 settings of ADR-049 off, whatever the shipped config sets
-    off = {"kv_dtype": {"fp32": "f32", "q8": "f32"}, "q8_decode": None}
+    off = {"kv_dtype": {"fp32": "f32", "q8": "f32"}, "q8_decode": None, "hybrid_packed": None}
     config = dataclasses.replace(config, settings={**config.settings, **off})
     engine = tinyllama.ENGINE(config)
     placement = dataclasses.replace(
@@ -627,3 +628,54 @@ def test_dry_run_on_snc4_renders_both_arms(
     assert "LLAMA_THREADS=56" in sock and "--physcpubind=0-55" in sock
     d2 = next(b for k, b in blocks.items() if "_snc4-hbm-1s-dom-d2_" in k)
     assert "LLAMA_DOMAINS_PER_SOCKET=2" in d2 and "--physcpubind=0-27" in d2
+
+
+# --- the full campaign on an SNC4 node (ADR-051) --------------------------------------------------
+
+
+def _full_counterpart(cell: c.Cell) -> tuple[str, ...]:
+    """The cell of `full` that a cell of `full-snc4` stands for, spare core included."""
+    placement = cell.placement.removeprefix("snc4-").replace("-sock", "").replace("-dom", "")
+    engine = cell.engine.replace("tinyllama-snc4", "tinyllama")
+    return (engine, cell.model, cell.checkpoint, placement, cell.suite, cell.shape_id)
+
+
+def test_full_snc4_has_the_cells_and_the_protocol_of_full() -> None:
+    full, snc4 = c.load_campaign("full"), c.load_campaign("full-snc4")
+    assert snc4.protocol == full.protocol and snc4.tier == full.tier
+    wanted = [
+        (x.engine, x.model, x.checkpoint, x.placement, x.suite, x.shape_id)
+        for x in c.expand_campaign(full)
+    ]
+    got = [_full_counterpart(x) for x in c.expand_campaign(snc4)]
+    assert sorted(got) == sorted(wanted) and len(set(got)) == len(got)
+
+
+def test_full_snc4_runs_on_snc4_only_and_every_command_builds(
+    snc4_root: Path, quadrant_root: Path
+) -> None:
+    config = c.load_campaign("full-snc4")
+    plan = campaign.build_plan(config, None)
+    snc4, quadrant = discover(snc4_root), discover(quadrant_root)
+    entries = campaign.classify(plan, snc4)
+    assert {e.skip_reason for e in entries if e.skipped} == {"capacity"}
+    refused = {e.skip_reason for e in campaign.classify(plan, quadrant)}
+    assert refused == {"capacity", "placement:clustering_mismatch"}
+    seen = set()
+    for entry in entries:
+        cell = entry.cell
+        form = (cell.engine, cell.model, cell.checkpoint, cell.placement)
+        if entry.skipped or form in seen:
+            continue
+        seen.add(form)
+        prepared = campaign.prepare_cell(cell, config.protocol, snc4)
+        command = prepared.engine.dry_run(
+            prepared.plan(cell.run_id(datetime(2026, 12, 24, tzinfo=timezone.utc))),
+            prepared.placement,
+        )
+        assert command.argv
+        if cell.engine == "tinyllama-snc4":
+            assert command.env["LLAMA_DOMAINS_PER_SOCKET"] == "4"
+            hybrid = cell.placement.startswith("snc4-hybrid")
+            assert command.env.get("LLAMA_HYBRID_PACKED") == ("split" if hybrid else None)
+    assert len(seen) == 48 + 15  # 1B and 8B, 70B

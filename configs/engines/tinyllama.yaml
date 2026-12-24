@@ -8,18 +8,18 @@ patched: false
 patches: []
 pin:                                         # the one TinyLlama.c pin: the other tinyllama* configs take it (same_as)
   repo: https://github.com/LucianCrainic/TinyLlama.c
-  ref: feat/q8-packed-decode
-  commit: 3f0b6069a5b124d26c96a4eb46139a992dcf829a
+  ref: develop
+  commit: 4339eb0830af60ae7ca084a001534ba0aa900588
   image: null
   image_digest: null
-  source: "ADR-002, ADR-047; feat/q8-packed-decode of 2026-12-23, local only, provisional until the engine freeze"
+  source: "ADR-002, ADR-047, ADR-051; develop of 2026-12-24 (3f0b606 plus the packed split), pushed, not tagged"
 driver:
   source: drivers/tinyllama_driver.c         # WP-3.1; FP32 vs Q8 is chosen at link time (ADR-006)
   programs: {fp32: tinyllama_driver_fp32, q8: tinyllama_driver_q8}
 settings:
   kv_dtype: {fp32: f32, q8: bf16}            # q8: f32 or bf16 (LLAMA_KV_DTYPE, Q8 cells only); ADR-009, ADR-049
   q8_decode: packed                          # rows | packed (LLAMA_Q8_DECODE, Q8 cells only); null = engine default
-  hybrid_packed: hbm                         # hbm | ddr (LLAMA_HYBRID_PACKED, Q8 cells on hybrid-* only)
+  hybrid_packed: split                       # hbm | ddr | split (LLAMA_HYBRID_PACKED, Q8 cells on hybrid-* only); ADR-051
   hybrid_weights_hbm_layers: 0               # count (LLAMA_HYBRID_WEIGHTS_HBM_LAYERS, Q8 cells on hybrid-* only)
   prefill_batch: null                        # LLAMA_PREFILL_BATCH; null = engine default, recorded
   thread_policy: all-cores

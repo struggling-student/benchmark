@@ -124,6 +124,7 @@ def test_shipped_keys_are_the_brief_tree() -> None:
         "explore-fp32",
         "explore-q8",
         "full",
+        "full-snc4",
         "pilot",
         "q8-threads",
         "q8-threads-drift",
