@@ -1379,7 +1379,7 @@ cluster-validated.
 exploration branch, so two keys did not name one engine.
 *Decision.* An engine config may say `pin: {same_as: <engine key>}` and takes that config's pin (same family, no
 chains; refused otherwise). Every `tinyllama*` config refers to `tinyllama.yaml`, which pins
-`3f0b6069a5b124d26c96a4eb46139a992dcf829a` (`feat/q8-packed-decode`; `8220edb` until 2026-12-23) until the engine freeze
+`4339eb0830af60ae7ca084a001534ba0aa900588` (`develop`; `3f0b606` until 2026-12-24, `8220edb` until 2026-12-23) until the engine freeze
 names the final commit. `run.yaml` records the
 resolved pin, never the reference. The keys stay, for the cell ids.
 *Consequences.* Results of earlier campaigns used the earlier pins; their `run.yaml` says so. The build store holds one
@@ -1455,3 +1455,23 @@ the instability investigation. Placing arenas by tier would mean patching the al
 and to show what the engines can do, not a tuned hybrid. The key names differ from `hybrid-*` on purpose: the two are not
 the same treatment. Refusals now see `hybrid_policy` and `tp_unit`, so the planner skips these cells with a reason.
 *Measured (2026-12-23).* Both engines run in all of these forms: `docs/explore/FLAT_BASELINES.md`.
+
+### ADR-051 — 70B on one socket: packed weights split over HBM and DDR, and an SNC4 full campaign — **proposed** (2026-12-24)
+
+*Context.* With the settings of ADR-049 TinyLlama.c refused 70B Q8 on one socket in both node modes: `hybrid_packed: hbm` needs the
+whole packed copy (71.8 GiB) in 56 GiB of HBM. The planner added HBM and DDR together and planned the cell to run. The engine
+gained `LLAMA_HYBRID_PACKED=split` (`TinyLlama.c@4339eb0:docs/results/packed-split.md`). `full` had no cell on both tiers and no SNC4 cell.
+*Decision.* (1) Pin `4339eb0`; `hybrid_packed: split` in `tinyllama` and `tinyllama-snc4`. One setting serves both socket
+counts: when everything fits, the engine puts nothing in DDR and the plan is that of `hbm`. `split` without packed decode is refused
+(`engine:split_needs_packed_decode`), as the engine does. (2) The capacity rule of ADR-017 also asks that what TinyLlama.c must
+keep in HBM fits there (docs/workloads.md). It is a lower bound, so it never skips a cell the engine would run. (3) `full` gets the
+70B Q8 cells on both tiers: TinyLlama.c on `hybrid-1s` and `hybrid-2s`, llama.cpp on `mixed-1s`, vLLM on `mixed-1s-r1d` (on two sockets
+these two fit HBM). (4) `full-snc4` holds the same cells for an SNC4 node, in the forms of `docs/explore/FLAT_BASELINES.md` §5.
+*Alternatives.* SNC4 cells inside `full`: a plain key does not refuse an SNC4 node, so a job there would run Quadrant cells under
+Quadrant names. The row split (`tinyllama-rows`) for one socket: slower than the packed split in five of six cases measured, and its
+core count must be set by hand.
+*Checked.* The rule gives the engine's verdict on 168 plans (`--plan-only` at the pin: 1B, 8B, 70B; Quadrant and SNC4; one and two sockets;
+`hbm` and `split`; seven contexts from 256 to 131072). Every form of `full-snc4` builds its command on a synthetic SNC4 node.
+*Limits.* The engine picks the DDR core count of `split` by a rule fitted to 70B gs32 on one socket. No cell of `full-snc4` has run from this
+harness; stock vLLM with domain ranks on DDR has not run at all. In `full` the vLLM HBM cells use every core, while `full-snc4` keeps one
+spare core per domain (ADR-048): until `full` follows, vLLM on HBM is not comparable between the two files.

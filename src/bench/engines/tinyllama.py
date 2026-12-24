@@ -171,7 +171,8 @@ class TinyLlamaEngine(Engine):
     ) -> tuple[str, str] | None:
         """`hbm-only` and `hybrid` need strict placement (TL-config:97); `LLAMA_HYBRID_SPLIT=rows`
         needs `LLAMA_PLACEMENT=hybrid` and a Q8 checkpoint (TL-config:153-165). Page interleave
-        over both tiers (ADR-050) is refused: the engine plans and binds its own memory."""
+        over both tiers (ADR-050) is refused: the engine plans and binds its own memory.
+        `LLAMA_HYBRID_PACKED=split` needs packed decode (ADR-051)."""
         del tp_unit
         if hybrid_policy is not None:
             return (
@@ -183,6 +184,16 @@ class TinyLlamaEngine(Engine):
                 "engine:placement_not_strict",
                 f"LLAMA_PLACEMENT={PLACEMENT_BY_TIER[tier]} requires placement_strict "
                 "(TL-config:97)",
+            )
+        if (
+            tier == "hybrid"
+            and checkpoint == "q8"
+            and config.settings.get("hybrid_packed") == "split"
+            and config.settings.get("q8_decode") != "packed"
+        ):
+            return (
+                "engine:split_needs_packed_decode",
+                f"{config.key}: LLAMA_HYBRID_PACKED=split needs LLAMA_Q8_DECODE=packed (ADR-051)",
             )
         if config.env.get("LLAMA_HYBRID_SPLIT") == "rows":
             if tier != "hybrid":

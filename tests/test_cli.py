@@ -134,7 +134,9 @@ def test_plan_pilot_prints_24_cells(capsys: pytest.CaptureFixture[str]) -> None:
     assert "estimate (±35%)" in text and "node-hours" in text
 
 
-@pytest.mark.parametrize(("campaign", "cells", "skipped"), [("core", 288, 0), ("full", 1404, 9)])
+@pytest.mark.parametrize(
+    ("campaign", "cells", "skipped"), [("core", 288, 0), ("full", 1440, 9), ("full-snc4", 1440, 9)]
+)
 def test_plan_core_and_full_print_cells_skips_and_totals(
     campaign: str, cells: int, skipped: int, capsys: pytest.CaptureFixture[str]
 ) -> None:

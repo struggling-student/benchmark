@@ -124,12 +124,15 @@ blocks (ADR-010); TinyLlama.c's own gs64 export and the W8A8 import (recorded as
 | --- | --- | --- | --- |
 | `kv_dtype.q8: bf16` | `LLAMA_KV_DTYPE=bf16` (`f32` sets nothing) | every Q8 cell | `resolved.kv_dtype`, else `kv_dtype_mismatch` |
 | `q8_decode: rows` or `packed` | `LLAMA_Q8_DECODE` | every Q8 cell | `resolved.q8_decode`, else `q8_decode_mismatch` |
-| `hybrid_packed: hbm` or `ddr` | `LLAMA_HYBRID_PACKED` | Q8 on `hybrid` | through `q8_decode`: the engine falls back to `rows` when the copies are in DDR and weights in HBM |
+| `hybrid_packed: split`, `hbm` or `ddr` | `LLAMA_HYBRID_PACKED` | Q8 on `hybrid` | through `q8_decode`: the engine falls back to `rows` when the copies are in DDR and weights in HBM. The share and the DDR cores of `split` are in `engine/placement_report.json` |
 | `hybrid_weights_hbm_layers: N` | `LLAMA_HYBRID_WEIGHTS_HBM_LAYERS` | Q8 on `hybrid` | not checked; `resolved.llama_env` records it |
 
 The reported values are what the engine runs, after its fallbacks at load (`kernels_kv_dtype_name()`,
 `k_q8_decode_name()`). A mismatch fails `trace_valid`, so the run is not `valid`. Packed decode under `hybrid` needs
-`hybrid_packed: hbm`, and `hybrid_weights_hbm_layers: 0` when both copies of the weights do not fit (70B). The
+`hybrid_packed: hbm` or `split`, and `hybrid_weights_hbm_layers: 0` when both copies of the weights do not fit (70B). The configs
+set `split` (ADR-051): with `hbm` the engine refuses 70B on one socket, because the packed copy alone needs 71.8 GiB of the 56 GiB
+HBM budget. `split` puts the smallest share of rows that makes the rest fit in DDR, none when everything fits (70B on two sockets,
+8B), and picks the DDR core count from that share. `LLAMA_HYBRID_DDR_FRACTION` and `LLAMA_HYBRID_DDR_CORES` stay unset. The
 `tinyllama*-rows` variants refuse `q8_decode: packed` (decode would ignore the row split) and
 `hybrid_weights_hbm_layers`. To switch a setting on, edit it in `tinyllama.yaml` and `tinyllama-snc4.yaml` (a test keeps
 them equal) and regenerate the command dumps: `BENCH_UPDATE_GOLDEN=1 .venv/bin/python -m pytest

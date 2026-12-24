@@ -744,7 +744,8 @@ _FAMILY_SETTINGS: dict[str, dict[str, tuple[bool, Check[Any]]]] = {
         "tp_unit_knobs": (False, _bool),
         # ADR-049, Q8 cells only; absent or null = the engine's default, nothing set or checked
         "q8_decode": (False, _nullable(_enum(("rows", "packed")))),
-        "hybrid_packed": (False, _nullable(_enum(("hbm", "ddr")))),
+        # ADR-051: `split` needs q8_decode packed (`TinyLlamaEngine.refusal`)
+        "hybrid_packed": (False, _nullable(_enum(("hbm", "ddr", "split")))),
         "hybrid_weights_hbm_layers": (False, _nullable(_int(0))),
     },
     "fake": {},

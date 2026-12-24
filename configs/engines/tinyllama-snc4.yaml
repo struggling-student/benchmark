@@ -17,7 +17,7 @@ driver:
 settings:
   kv_dtype: {fp32: f32, q8: bf16}            # q8: f32 or bf16 (LLAMA_KV_DTYPE, Q8 cells only); ADR-009, ADR-049
   q8_decode: packed                          # rows | packed (LLAMA_Q8_DECODE, Q8 cells only); null = engine default
-  hybrid_packed: hbm                         # hbm | ddr (LLAMA_HYBRID_PACKED, Q8 cells on hybrid-* only)
+  hybrid_packed: split                       # hbm | ddr | split (LLAMA_HYBRID_PACKED, Q8 cells on hybrid-* only); ADR-051
   hybrid_weights_hbm_layers: 0               # count (LLAMA_HYBRID_WEIGHTS_HBM_LAYERS, Q8 cells on hybrid-* only)
   prefill_batch: null                        # LLAMA_PREFILL_BATCH; null = engine default, recorded
   thread_policy: all-cores
