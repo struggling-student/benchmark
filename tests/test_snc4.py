@@ -634,11 +634,8 @@ def test_dry_run_on_snc4_renders_both_arms(
 
 
 def _full_counterpart(cell: c.Cell) -> tuple[str, ...]:
-    """The cell of `full` that a cell of `full-snc4` stands for. One spare core per domain is part
-    of vLLM's form on HBM; `full` has it only on `mixed-1s-r1d`."""
+    """The cell of `full` that a cell of `full-snc4` stands for, spare core included."""
     placement = cell.placement.removeprefix("snc4-").replace("-sock", "").replace("-dom", "")
-    if not placement.startswith("mixed"):
-        placement = placement.removesuffix("-r1d")
     engine = cell.engine.replace("tinyllama-snc4", "tinyllama")
     return (engine, cell.model, cell.checkpoint, placement, cell.suite, cell.shape_id)
 

@@ -1467,11 +1467,12 @@ counts: when everything fits, the engine puts nothing in DDR and the plan is tha
 keep in HBM fits there (docs/workloads.md). It is a lower bound, so it never skips a cell the engine would run. (3) `full` gets the
 70B Q8 cells on both tiers: TinyLlama.c on `hybrid-1s` and `hybrid-2s`, llama.cpp on `mixed-1s`, vLLM on `mixed-1s-r1d` (on two sockets
 these two fit HBM). (4) `full-snc4` holds the same cells for an SNC4 node, in the forms of `docs/explore/FLAT_BASELINES.md` §5.
+(5) In both files `vllm-hbm` keeps one spare core per CPU node (the core rule of ADR-048; `hbm-1s-r1d`, `hbm-2s-r1d` in `full`), so the
+two node modes compare the same form. Stock vLLM on DDR uses every core in both: no DDR key with a spare core exists.
 *Alternatives.* SNC4 cells inside `full`: a plain key does not refuse an SNC4 node, so a job there would run Quadrant cells under
 Quadrant names. The row split (`tinyllama-rows`) for one socket: slower than the packed split in five of six cases measured, and its
 core count must be set by hand.
 *Checked.* The rule gives the engine's verdict on 168 plans (`--plan-only` at the pin: 1B, 8B, 70B; Quadrant and SNC4; one and two sockets;
 `hbm` and `split`; seven contexts from 256 to 131072). Every form of `full-snc4` builds its command on a synthetic SNC4 node.
 *Limits.* The engine picks the DDR core count of `split` by a rule fitted to 70B gs32 on one socket. No cell of `full-snc4` has run from this
-harness; stock vLLM with domain ranks on DDR has not run at all. In `full` the vLLM HBM cells use every core, while `full-snc4` keeps one
-spare core per domain (ADR-048): until `full` follows, vLLM on HBM is not comparable between the two files.
+harness; stock vLLM with domain ranks on DDR has not run at all. `core`, `pilot` and `smoke` still run vLLM on HBM with every core.
